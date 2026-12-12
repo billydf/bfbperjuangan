@@ -1,0 +1,357 @@
+import { ProductCategory, QuotationRequest, RFQ, RfqItem, RfqStatus } from '../types/rfq';
+
+export function formatIdr(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(safe);
+}
+
+export function formatNumber(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return new Intl.NumberFormat('id-ID').format(safe);
+}
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getOffsetIsoDate(daysOffset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getHoursAgoIso(hoursAgo: number): string {
+  return new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString();
+}
+
+export function formatDisplayDate(isoDate: string): string {
+  if (!isoDate) return '-';
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  return dateObj.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function formatCompactTimestamp(isoString: string): string {
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return isoString;
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export interface EditWindowInfo {
+  isEditable: boolean;
+  isClosed: boolean;
+  label: string;
+}
+
+export function getEditWindowInfo(
+  createdAtIso: string,
+  status: RfqStatus,
+  nowMs: number = Date.now(),
+): EditWindowInfo {
+  if (status === 'Win' || status === 'Loss') {
+    return {
+      isEditable: false,
+      isClosed: true,
+      label: `Closed (${status})`,
+    };
+  }
+
+  const createdMs = new Date(createdAtIso).getTime();
+  if (Number.isNaN(createdMs)) {
+    return {
+      isEditable: false,
+      isClosed: false,
+      label: 'Edit Window Expired (>24h)',
+    };
+  }
+
+  const deadlineMs = createdMs + 24 * 60 * 60 * 1000;
+  const remainingMs = deadlineMs - nowMs;
+
+  if (remainingMs <= 0) {
+    return {
+      isEditable: false,
+      isClosed: false,
+      label: 'Edit Window Expired (>24h)',
+    };
+  }
+
+  const hours = Math.floor(remainingMs / (60 * 60 * 1000));
+  const minutes = Math.floor((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
+  return {
+    isEditable: true,
+    isClosed: false,
+    label: `Edit Window: ${hours}h ${minutes}m left`,
+  };
+}
+
+export function generateNextRfqNumber(existingRfqs: RFQ[], dateIso: string = getTodayIsoDate()): string {
+  const compactDate = dateIso.replace(/-/g, '');
+  const prefix = `RFQ-${compactDate}-`;
+  let maxSeq = 0;
+
+  for (const r of existingRfqs) {
+    if (r.rfqNumber.startsWith(prefix)) {
+      const seqPart = Number.parseInt(r.rfqNumber.slice(prefix.length), 10);
+      if (!Number.isNaN(seqPart) && seqPart > maxSeq) {
+        maxSeq = seqPart;
+      }
+    }
+  }
+
+  return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+export function generateBatchQuotationNumber(rfqNumber: string, batchNumber: number): string {
+  const core = rfqNumber.replace(/^RFQ-/, '');
+  return `QUO-${core}-B${batchNumber}`;
+}
+
+export function deriveRfqStatusFromItems(
+  currentStatus: RfqStatus,
+  items: RfqItem[],
+  hasQuotations: boolean,
+  hasAnyAcceptedPic: boolean = true,
+  quotationRequests?: QuotationRequest[],
+): RfqStatus {
+  if (currentStatus === 'Win' || currentStatus === 'Loss') {
+    return currentStatus;
+  }
+
+  const hasInProgressReq = quotationRequests?.some((q) => q.status === 'Quotation In Progress');
+  if (hasInProgressReq) {
+    return 'Quotation In Progress';
+  }
+
+  const hasWaitingReq = quotationRequests?.some((q) => q.status === 'Waiting Sales Admin');
+  if (hasWaitingReq) {
+    return 'Waiting Sales Admin';
+  }
+
+  const quotedCount = items.filter((i) => i.pricingStatus === 'Quoted').length;
+  const pricedCount = items.filter((i) => i.pricingStatus === 'Priced').length;
+  const pendingOrDelayedCount = items.filter(
+    (i) => i.pricingStatus === 'Pending Pricing' || i.pricingStatus === 'Unable to Quote / Delayed',
+  ).length;
+
+  if (hasQuotations || quotedCount > 0) {
+    if (quotedCount === items.length && items.length > 0) {
+      return currentStatus === 'On-Going Negotiation'
+        ? 'On-Going Negotiation'
+        : 'Quotation Ready / On-Going Negotiation';
+    }
+    if (currentStatus === 'Quotation Ready / On-Going Negotiation') {
+      return 'Quotation Ready / On-Going Negotiation';
+    }
+    return 'On-Going Negotiation (Partial)';
+  }
+
+  if (pricedCount > 0 && pendingOrDelayedCount > 0) {
+    return 'Partially Priced';
+  }
+
+  if (pricedCount === items.length && items.length > 0) {
+    return 'Priced / On Process';
+  }
+
+  if (currentStatus === 'Submitted' && !hasAnyAcceptedPic) {
+    return 'Submitted';
+  }
+
+  return 'Accepted';
+}
+
+export function generateNextCustomerId(existingIds: string[]): string {
+  let maxSeq = 0;
+  for (const id of existingIds) {
+    if (id.startsWith('CUST-')) {
+      const num = Number.parseInt(id.slice(5), 10);
+      if (!Number.isNaN(num) && num > maxSeq) {
+        maxSeq = num;
+      }
+    }
+  }
+  return `CUST-${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+export function calculateVolumetricWeightKg(
+  lengthCm: number,
+  widthCm: number,
+  heightCm: number,
+): number {
+  const l = Math.max(0, lengthCm || 0);
+  const w = Math.max(0, widthCm || 0);
+  const h = Math.max(0, heightCm || 0);
+  return (l * w * h) / 6000;
+}
+
+export function calculateChargeableWeightKg(item: RfqItem): number {
+  if (item.isNonPhysical || item.shippingType === 'NON_PHYSICAL' || item.shippingType === 'DIRECT_DROPSHIP') {
+    return 0;
+  }
+  const vol = calculateVolumetricWeightKg(item.lengthCm, item.widthCm, item.heightCm);
+  const unitChargeable = Math.max(item.weightKg || 0, vol);
+  return unitChargeable * (item.quantity || 0);
+}
+
+export function getItemProjectValue(item: RfqItem): number {
+  if (item.finalLineTotalIdr && item.finalLineTotalIdr > 0) {
+    return item.finalLineTotalIdr;
+  }
+  const unitVal =
+    item.sellingPriceIdr && item.sellingPriceIdr > 0
+      ? item.sellingPriceIdr
+      : item.cogsIdr || 0;
+  return unitVal * (item.quantity || 0) + (item.shippingCostTotalIdr || 0);
+}
+
+export function calculateRfqTotalCogs(rfq: RFQ, scopedCategories?: ProductCategory[]): number {
+  const items = scopedCategories
+    ? rfq.items.filter((i) => scopedCategories.includes(i.category))
+    : rfq.items;
+  return items.reduce((sum, item) => sum + (item.cogsIdr || 0) * (item.quantity || 0), 0);
+}
+
+export function calculateRfqTotalSelling(rfq: RFQ, scopedCategories?: ProductCategory[]): number {
+  const items = scopedCategories
+    ? rfq.items.filter((i) => scopedCategories.includes(i.category))
+    : rfq.items;
+  return items.reduce((sum, item) => {
+    const unitPrice =
+      item.sellingPriceIdr && item.sellingPriceIdr > 0
+        ? item.sellingPriceIdr
+        : Math.round((item.cogsIdr || 0) * (1 + (item.markupPercent ?? 15) / 100));
+    return sum + unitPrice * (item.quantity || 0);
+  }, 0);
+}
+
+export function calculateRfqProjectValue(rfq: RFQ, scopedCategories?: ProductCategory[]): number {
+  const items = scopedCategories
+    ? rfq.items.filter((i) => scopedCategories.includes(i.category))
+    : rfq.items;
+  return items.reduce((sum, item) => sum + getItemProjectValue(item), 0);
+}
+
+export type ReportPeriod = 'Daily' | 'Weekly' | 'Monthly';
+
+export function isDateInPeriod(isoDate: string, period: ReportPeriod): boolean {
+  if (!isoDate) return false;
+  const todayStr = getTodayIsoDate();
+  if (period === 'Daily') {
+    return isoDate === todayStr;
+  }
+
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return false;
+  const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.floor((todayMidnight.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
+
+  if (period === 'Weekly') {
+    return diffDays >= 0 && diffDays <= 6;
+  }
+
+  return (
+    (target.getFullYear() === now.getFullYear() && target.getMonth() === now.getMonth()) ||
+    (diffDays >= 0 && diffDays <= 30)
+  );
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const ONGOING_RFQ_STATUSES: RfqStatus[] = [
+  'Submitted',
+  'Accepted',
+  'Partially Priced',
+  'Priced / On Process',
+  'Waiting Sales Admin',
+  'Quotation In Progress',
+  'Quotation Ready / On-Going Negotiation',
+  'On-Going Negotiation (Partial)',
+  'On-Going Negotiation',
+];
+
+export type UnifiedStatusFilter =
+  | 'All'
+  | RfqStatus
+  | 'ONGOING_ALL'
+  | 'READY_GROUP'
+  | 'IN_PROGRESS_PIC'
+  | 'REVISION';
+
+export const UNIFIED_STATUS_SELECT_OPTIONS: Array<{
+  value: UnifiedStatusFilter;
+  label: string;
+}> = [
+  { value: 'All', label: 'All Statuses' },
+  { value: 'Submitted', label: 'Submitted' },
+  { value: 'Accepted', label: 'Accepted' },
+  { value: 'Partially Priced', label: 'Partially Priced' },
+  { value: 'Priced / On Process', label: 'Priced / On Process' },
+  { value: 'Waiting Sales Admin', label: 'Waiting Sales Admin' },
+  { value: 'Quotation In Progress', label: 'Quotation In Progress' },
+  {
+    value: 'Quotation Ready / On-Going Negotiation',
+    label: 'Quotation Ready / On-Going Negotiation',
+  },
+  { value: 'On-Going Negotiation', label: 'On-Going Negotiation' },
+  { value: 'On-Going Negotiation (Partial)', label: 'On-Going Negotiation (Partial)' },
+  { value: 'Win', label: 'Win' },
+  { value: 'Loss', label: 'Loss' },
+];
+
+export function matchesUnifiedStatusFilter(
+  rfqStatus: RfqStatus,
+  filter: UnifiedStatusFilter,
+  hasRevisionRequest?: boolean,
+): boolean {
+  if (filter === 'All') return true;
+  if (filter === 'ONGOING_ALL') return ONGOING_RFQ_STATUSES.includes(rfqStatus);
+  if (filter === 'READY_GROUP') {
+    return rfqStatus === 'Priced / On Process' || rfqStatus === 'Partially Priced';
+  }
+  if (filter === 'IN_PROGRESS_PIC') {
+    return (
+      rfqStatus === 'Accepted' ||
+      rfqStatus === 'Partially Priced' ||
+      rfqStatus === 'On-Going Negotiation (Partial)'
+    );
+  }
+  if (filter === 'REVISION') return Boolean(hasRevisionRequest);
+  if (filter === 'On-Going Negotiation') {
+    return (
+      rfqStatus === 'On-Going Negotiation' ||
+      rfqStatus === 'On-Going Negotiation (Partial)' ||
+      rfqStatus === 'Quotation Ready / On-Going Negotiation'
+    );
+  }
+  return rfqStatus === filter;
+}
+

@@ -1,0 +1,1701 @@
+import { useMemo, useState } from 'react';
+import {
+  Check,
+  Download,
+  Edit3,
+  Eye,
+  FolderPlus,
+  Plus,
+  Search,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import {
+  getProductGroupForCategory,
+  PRODUCT_GROUPS,
+  SALES_SECTORS,
+} from '../data/seedData';
+import {
+  AppUser,
+  ProductCategoryConfig,
+  ProductGroup,
+  RFQ,
+  SalesSector,
+  SectorAccessMode,
+  UserRole,
+} from '../types/rfq';
+import {
+  calculateRfqProjectValue,
+  formatDisplayDate,
+  formatIdr,
+  matchesUnifiedStatusFilter,
+  ONGOING_RFQ_STATUSES,
+  UNIFIED_STATUS_SELECT_OPTIONS,
+  UnifiedStatusFilter,
+} from '../utils/formatters';
+import { StatusBadge } from './StatusBadge';
+
+export type SuperAdminTab = 'overview' | 'users' | 'categories';
+
+interface SuperAdminConsoleProps {
+  activeTab: SuperAdminTab;
+  readOnly?: boolean;
+  allRfqs: RFQ[];
+  users: AppUser[];
+  categoryConfigs: ProductCategoryConfig[];
+  onSelectRfq: (rfq: RFQ) => void;
+  onSaveUser: (user: AppUser, isNew: boolean) => void;
+  onSaveCategory: (
+    category: ProductCategoryConfig,
+    assignedPicIds: string[],
+    isNew: boolean,
+  ) => void;
+  onOpenExport?: () => void;
+}
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  SALES: 'Sales Rep',
+  SALES_ADMIN: 'Sales Admin',
+  PRODUCT_PIC: 'Product PIC',
+  SALES_MANAGER: 'Sales Manager',
+  VP_SALES: 'VP Sales',
+  PRODUCT_MANAGER: 'Product Manager',
+  VP_PRODUCT: 'VP Product',
+  B2B_HEAD: 'B2B Head (Read-Only)',
+  SUPER_ADMIN: 'Super Admin',
+};
+
+const QUICK_STATUS_BUTTONS: Array<{ value: UnifiedStatusFilter; label: string }> = [
+  { value: 'All', label: 'All' },
+  { value: 'Submitted', label: 'Submitted' },
+  { value: 'Accepted', label: 'Accepted' },
+  { value: 'Partially Priced', label: 'Partially Priced' },
+  { value: 'Priced / On Process', label: 'Priced / On Process' },
+  { value: 'Waiting Sales Admin', label: 'Waiting Sales Admin' },
+  { value: 'Quotation In Progress', label: 'Quotation In Progress' },
+  { value: 'On-Going Negotiation', label: 'On-Going Negotiation' },
+  { value: 'Win', label: 'Win' },
+  { value: 'Loss', label: 'Loss' },
+];
+
+export function SuperAdminConsole({
+  activeTab,
+  readOnly = false,
+  allRfqs,
+  users,
+  categoryConfigs,
+  onSelectRfq,
+  onSaveUser,
+  onSaveCategory,
+  onOpenExport,
+}: SuperAdminConsoleProps) {
+  // === TAB 1: GLOBAL DASHBOARD STATE ===
+  const [sectorFilter, setSectorFilter] = useState<string>('All');
+  const [productGroupFilter, setProductGroupFilter] = useState<'All' | ProductGroup>('All');
+  const [categoryFilter, setCategoryFilter] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<UnifiedStatusFilter>('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [perfView, setPerfView] = useState<'sales' | 'product'>('sales');
+  const [selectedMemberId, setSelectedMemberId] = useState<string>('All');
+
+  // === TAB 2: MANAGE USERS STATE ===
+  const [userRoleFilter, setUserRoleFilter] = useState<'All' | UserRole>('All');
+  const [userSearch, setUserSearch] = useState('');
+  const [editingUser, setEditingUser] = useState<AppUser | null>(null);
+  const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+
+  // User Form State
+  const [uName, setUName] = useState('');
+  const [uEmail, setUEmail] = useState('');
+  const [uRole, setURole] = useState<UserRole>('SALES');
+  const [uTitle, setUTitle] = useState('');
+  const [uSector, setUSector] = useState<SalesSector>('FMCG');
+  const [uCustomSector, setUCustomSector] = useState('');
+  const [uSectors, setUSectors] = useState<SalesSector[]>(['FMCG']);
+  const [uProductGroup, setUProductGroup] = useState<ProductGroup>('HICE');
+  const [uProductGroups, setUProductGroups] = useState<ProductGroup[]>(['HICE']);
+  const [uAssignedCategories, setUAssignedCategories] = useState<string[]>([]);
+  const [uFormError, setUFormError] = useState('');
+
+  // === TAB 3: MANAGE CATEGORIES STATE ===
+  const [isCatModalOpen, setIsCatModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<ProductCategoryConfig | null>(null);
+  const [cName, setCName] = useState('');
+  const [cGroup, setCGroup] = useState<ProductGroup>('HICE');
+  const [cSectorAccess, setCSectorAccess] = useState<SectorAccessMode>('NON_PUPUK');
+  const [cRestrictedSector, setCRestrictedSector] = useState<SalesSector>('Pupuk');
+  const [cAssignedPicIds, setCAssignedPicIds] = useState<string[]>([]);
+  const [cFormError, setCFormError] = useState('');
+
+  // Dynamic sector list across seed + users + RFQs + categories
+  const availableSectors = useMemo(() => {
+    const set = new Set<string>(SALES_SECTORS);
+    for (const u of users) {
+      if (u.sector) set.add(u.sector);
+      u.sectors?.forEach((s) => set.add(s));
+    }
+    for (const r of allRfqs) {
+      if (r.salesSector) set.add(r.salesSector);
+    }
+    for (const c of categoryConfigs) {
+      if (c.restrictedSector) set.add(c.restrictedSector);
+    }
+    return Array.from(set);
+  }, [users, allRfqs, categoryConfigs]);
+
+  const productPics = useMemo(
+    () => users.filter((u) => u.role === 'PRODUCT_PIC'),
+    [users],
+  );
+  const salesReps = useMemo(() => users.filter((u) => u.role === 'SALES'), [users]);
+
+  const categoriesForSelectedGroup = useMemo(() => {
+    if (productGroupFilter === 'All') return categoryConfigs;
+    return categoryConfigs.filter((c) => c.productGroup === productGroupFilter);
+  }, [categoryConfigs, productGroupFilter]);
+
+  // Helper: does an RFQ match current Product Group / Category filter?
+  const rfqMatchesProductFilter = (rfq: RFQ): boolean => {
+    if (productGroupFilter === 'All' && categoryFilter === 'All') return true;
+    return rfq.items.some((item) => {
+      if (categoryFilter !== 'All' && item.category !== categoryFilter) return false;
+      if (
+        productGroupFilter !== 'All' &&
+        getProductGroupForCategory(item.category, categoryConfigs) !== productGroupFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  };
+
+  // Compute scoped value for an RFQ respecting Product Group / Category filters
+  const getScopedValue = (rfq: RFQ, specificMember?: AppUser): number => {
+    if (!specificMember && productGroupFilter === 'All' && categoryFilter === 'All') {
+      return calculateRfqProjectValue(rfq);
+    }
+
+    const relevantItems = rfq.items.filter((item) => {
+      if (categoryFilter !== 'All' && item.category !== categoryFilter) return false;
+      if (
+        productGroupFilter !== 'All' &&
+        getProductGroupForCategory(item.category, categoryConfigs) !== productGroupFilter
+      ) {
+        return false;
+      }
+      if (specificMember && specificMember.role === 'PRODUCT_PIC') {
+        const picCats = specificMember.assignedCategories ?? [];
+        return (
+          item.assignedPicId === specificMember.id ||
+          (item.assignedPicIds?.includes(specificMember.id) ?? false) ||
+          picCats.includes(item.category)
+        );
+      }
+      return true;
+    });
+
+    return relevantItems.reduce((sum, item) => {
+      const unitVal =
+        item.sellingPriceIdr && item.sellingPriceIdr > 0
+          ? item.sellingPriceIdr
+          : item.cogsIdr || 0;
+      return sum + unitVal * (item.quantity || 0);
+    }, 0);
+  };
+
+  // Base RFQs filtered by Sector + Product Group + Category (used for KPI strip)
+  const dimensionFilteredRfqs = useMemo(() => {
+    return allRfqs
+      .filter((rfq) => {
+        if (sectorFilter !== 'All' && rfq.salesSector !== sectorFilter) return false;
+        if (!rfqMatchesProductFilter(rfq)) return false;
+        if (selectedMemberId !== 'All') {
+          const member = users.find((u) => u.id === selectedMemberId);
+          if (member?.role === 'SALES' && rfq.salesId !== member.id) return false;
+          if (member?.role === 'PRODUCT_PIC') {
+            const picCats = member.assignedCategories ?? [];
+            const hasPicItem = rfq.items.some(
+              (item) =>
+                item.assignedPicId === member.id ||
+                (item.assignedPicIds?.includes(member.id) ?? false) ||
+                picCats.includes(item.category),
+            );
+            if (!hasPicItem) return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, [allRfqs, sectorFilter, productGroupFilter, categoryFilter, selectedMemberId, users, categoryConfigs]);
+
+  // KPI Metrics (from dimensionFilteredRfqs)
+  const totalCount = dimensionFilteredRfqs.length;
+  const ongoingCount = dimensionFilteredRfqs.filter((r) =>
+    ONGOING_RFQ_STATUSES.includes(r.status),
+  ).length;
+  const winRfqs = dimensionFilteredRfqs.filter((r) => r.status === 'Win');
+  const lossCount = dimensionFilteredRfqs.filter((r) => r.status === 'Loss').length;
+  const closedCount = winRfqs.length + lossCount;
+  const winRate = closedCount > 0 ? Math.round((winRfqs.length / closedCount) * 100) : 0;
+  const totalProjectValue = dimensionFilteredRfqs.reduce(
+    (sum, rfq) => sum + getScopedValue(rfq),
+    0,
+  );
+  const totalWinValue = winRfqs.reduce((sum, rfq) => sum + getScopedValue(rfq), 0);
+
+  // Visible RFQs in table (dimensionFilteredRfqs + statusFilter + searchQuery)
+  const visibleRfqs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return dimensionFilteredRfqs.filter((rfq) => {
+      if (!matchesUnifiedStatusFilter(rfq.status, statusFilter, rfq.hasRevisionRequest)) {
+        return false;
+      }
+      if (!q) return true;
+      const picText = rfq.items
+        .map((i) => `${i.assignedPicName} ${(i.assignedPicIds ?? []).join(' ')}`)
+        .join(' ')
+        .toLowerCase();
+      return (
+        rfq.rfqNumber.toLowerCase().includes(q) ||
+        rfq.title.toLowerCase().includes(q) ||
+        rfq.customerName.toLowerCase().includes(q) ||
+        rfq.salesName.toLowerCase().includes(q) ||
+        picText.includes(q)
+      );
+    });
+  }, [dimensionFilteredRfqs, statusFilter, searchQuery]);
+
+  // Individual Performance Breakdown (Sales & Product)
+  const salesPerfStats = useMemo(() => {
+    const filteredReps =
+      sectorFilter === 'All'
+        ? salesReps
+        : salesReps.filter((rep) => rep.sector === sectorFilter);
+
+    return filteredReps.map((rep) => {
+      const repRfqs = allRfqs.filter(
+        (r) =>
+          r.salesId === rep.id &&
+          rfqMatchesProductFilter(r) &&
+          matchesUnifiedStatusFilter(r.status, statusFilter, r.hasRevisionRequest),
+      );
+      const total = repRfqs.length;
+      const ongoing = repRfqs.filter((r) => ONGOING_RFQ_STATUSES.includes(r.status)).length;
+      const wins = repRfqs.filter((r) => r.status === 'Win');
+      const losses = repRfqs.filter((r) => r.status === 'Loss').length;
+      const closed = wins.length + losses;
+      const rate = closed > 0 ? Math.round((wins.length / closed) * 100) : 0;
+      const projectVal = repRfqs.reduce((s, r) => s + getScopedValue(r), 0);
+      const winVal = wins.reduce((s, r) => s + getScopedValue(r), 0);
+      return { member: rep, total, ongoing, winCount: wins.length, lossCount: losses, rate, projectVal, winVal };
+    });
+  }, [salesReps, sectorFilter, allRfqs, productGroupFilter, categoryFilter, statusFilter, categoryConfigs]);
+
+  const productPerfStats = useMemo(() => {
+    const filteredPics = productPics.filter((pic) => {
+      const picCats = pic.assignedCategories ?? [];
+      if (categoryFilter !== 'All' && !picCats.includes(categoryFilter)) return false;
+      if (productGroupFilter !== 'All') {
+        const matchesGroup =
+          pic.productGroup === productGroupFilter ||
+          picCats.some(
+            (cat) => getProductGroupForCategory(cat, categoryConfigs) === productGroupFilter,
+          );
+        if (!matchesGroup) return false;
+      }
+      return true;
+    });
+
+    return filteredPics.map((pic) => {
+      const picCats = pic.assignedCategories ?? [];
+      const picRfqs = allRfqs.filter((r) => {
+        if (sectorFilter !== 'All' && r.salesSector !== sectorFilter) return false;
+        if (!rfqMatchesProductFilter(r)) return false;
+        if (!matchesUnifiedStatusFilter(r.status, statusFilter, r.hasRevisionRequest)) return false;
+        return r.items.some(
+          (item) =>
+            item.assignedPicId === pic.id ||
+            (item.assignedPicIds?.includes(pic.id) ?? false) ||
+            picCats.includes(item.category),
+        );
+      });
+      const total = picRfqs.length;
+      const ongoing = picRfqs.filter((r) => ONGOING_RFQ_STATUSES.includes(r.status)).length;
+      const wins = picRfqs.filter((r) => r.status === 'Win');
+      const losses = picRfqs.filter((r) => r.status === 'Loss').length;
+      const closed = wins.length + losses;
+      const rate = closed > 0 ? Math.round((wins.length / closed) * 100) : 0;
+      const projectVal = picRfqs.reduce((s, r) => s + getScopedValue(r, pic), 0);
+      const winVal = wins.reduce((s, r) => s + getScopedValue(r, pic), 0);
+      return { member: pic, total, ongoing, winCount: wins.length, lossCount: losses, rate, projectVal, winVal };
+    });
+  }, [productPics, categoryFilter, productGroupFilter, sectorFilter, statusFilter, allRfqs, categoryConfigs]);
+
+  // === USER MODAL HANDLERS ===
+  const openCreateUserModal = () => {
+    setEditingUser(null);
+    setUName('');
+    setUEmail('');
+    setURole('SALES');
+    setUTitle('');
+    setUSector('FMCG');
+    setUCustomSector('');
+    setUSectors(['FMCG']);
+    setUProductGroup('HICE');
+    setUProductGroups(['HICE']);
+    setUAssignedCategories(categoryConfigs[0] ? [categoryConfigs[0].name] : []);
+    setUFormError('');
+    setIsUserModalOpen(true);
+  };
+
+  const openEditUserModal = (user: AppUser) => {
+    setEditingUser(user);
+    setUName(user.name);
+    setUEmail(user.email);
+    setURole(user.role);
+    setUTitle(user.title);
+    setUSector(user.sector ?? 'FMCG');
+    setUCustomSector('');
+    setUSectors(user.sectors ?? (user.sector ? [user.sector] : ['FMCG']));
+    setUProductGroup(user.productGroup ?? 'HICE');
+    setUProductGroups(
+      user.productGroups ?? (user.productGroup ? [user.productGroup] : ['HICE']),
+    );
+    setUAssignedCategories(user.assignedCategories ?? []);
+    setUFormError('');
+    setIsUserModalOpen(true);
+  };
+
+  const toggleAssignedCategory = (catName: string) => {
+    setUAssignedCategories((prev) =>
+      prev.includes(catName) ? prev.filter((c) => c !== catName) : [...prev, catName],
+    );
+  };
+
+  const toggleMultiSector = (sector: string) => {
+    setUSectors((prev) =>
+      prev.includes(sector) ? prev.filter((s) => s !== sector) : [...prev, sector],
+    );
+  };
+
+  const toggleMultiGroup = (grp: ProductGroup) => {
+    setUProductGroups((prev) =>
+      prev.includes(grp) ? prev.filter((g) => g !== grp) : [...prev, grp],
+    );
+  };
+
+  const handleSaveUserSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setUFormError('');
+
+    const trimmedName = uName.trim();
+    const trimmedEmail = uEmail.trim().toLowerCase();
+    if (!trimmedName || !trimmedEmail) {
+      setUFormError('Full name and email address are required.');
+      return;
+    }
+
+    const emailTaken = users.some(
+      (u) => u.email.toLowerCase() === trimmedEmail && u.id !== editingUser?.id,
+    );
+    if (emailTaken) {
+      setUFormError('Another user already uses this email address.');
+      return;
+    }
+
+    const effectiveSector =
+      uSector === '__CUSTOM__' ? uCustomSector.trim() : uSector;
+
+    if (uRole === 'SALES' && !effectiveSector) {
+      setUFormError('Please select or enter a Sales Team Sector.');
+      return;
+    }
+    if (uRole === 'PRODUCT_PIC' && uAssignedCategories.length === 0) {
+      setUFormError('Select at least 1 Product Category for this Product PIC.');
+      return;
+    }
+    if ((uRole === 'SALES_MANAGER' || uRole === 'VP_SALES') && uSectors.length === 0) {
+      setUFormError('Select at least 1 Sales Sector scope.');
+      return;
+    }
+    if (
+      (uRole === 'PRODUCT_MANAGER' || uRole === 'VP_PRODUCT') &&
+      uProductGroups.length === 0
+    ) {
+      setUFormError('Select at least 1 Product Group scope.');
+      return;
+    }
+
+    const defaultTitle =
+      uRole === 'SALES'
+        ? `Sales Representative — ${effectiveSector}`
+        : uRole === 'SALES_ADMIN'
+        ? 'Sales Admin — Quotation & Commercial Ops'
+        : uRole === 'PRODUCT_PIC'
+        ? `Product PIC — ${uAssignedCategories.join(' & ')} (${uProductGroup})`
+        : uRole === 'SALES_MANAGER'
+        ? `Sales Manager — ${uSectors.join(', ')}`
+        : uRole === 'VP_SALES'
+        ? `VP Sales — ${uSectors.join(' & ')}`
+        : uRole === 'PRODUCT_MANAGER'
+        ? `Product Manager — ${uProductGroups.join(' & ')}`
+        : uRole === 'VP_PRODUCT'
+        ? 'VP Product — All Divisions'
+        : uRole === 'B2B_HEAD'
+        ? 'Head of B2B — Global Executive Overview (Read-Only)'
+        : 'Global System & Procurement Administrator';
+
+    const nextUser: AppUser = {
+      id: editingUser?.id ?? `user-${Date.now()}`,
+      name: trimmedName,
+      email: trimmedEmail,
+      role: uRole,
+      title: uTitle.trim() || defaultTitle,
+      sector: uRole === 'SALES' ? effectiveSector : uRole === 'SALES_MANAGER' ? uSectors[0] : undefined,
+      sectors:
+        uRole === 'SALES_MANAGER' || uRole === 'VP_SALES' ? uSectors : undefined,
+      productGroup:
+        uRole === 'PRODUCT_PIC'
+          ? uProductGroup
+          : uRole === 'PRODUCT_MANAGER'
+          ? uProductGroups[0]
+          : undefined,
+      productGroups:
+        uRole === 'PRODUCT_MANAGER' || uRole === 'VP_PRODUCT'
+          ? uProductGroups
+          : undefined,
+      assignedCategories: uRole === 'PRODUCT_PIC' ? uAssignedCategories : undefined,
+    };
+
+    onSaveUser(nextUser, !editingUser);
+    setIsUserModalOpen(false);
+  };
+
+  // === CATEGORY MODAL HANDLERS ===
+  const openCreateCategoryModal = () => {
+    setEditingCategory(null);
+    setCName('');
+    setCGroup('HICE');
+    setCSectorAccess('NON_PUPUK');
+    setCRestrictedSector('Pupuk');
+    setCAssignedPicIds([]);
+    setCFormError('');
+    setIsCatModalOpen(true);
+  };
+
+  const openEditCategoryModal = (cat: ProductCategoryConfig) => {
+    setEditingCategory(cat);
+    setCName(cat.name);
+    setCGroup(cat.productGroup);
+    setCSectorAccess(cat.sectorAccess);
+    setCRestrictedSector(cat.restrictedSector ?? 'Pupuk');
+    setCAssignedPicIds(
+      productPics
+        .filter((u) => (u.assignedCategories ?? []).includes(cat.name))
+        .map((u) => u.id),
+    );
+    setCFormError('');
+    setIsCatModalOpen(true);
+  };
+
+  const toggleCategoryPic = (picId: string) => {
+    setCAssignedPicIds((prev) =>
+      prev.includes(picId) ? prev.filter((id) => id !== picId) : [...prev, picId],
+    );
+  };
+
+  const handleSaveCategorySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCFormError('');
+
+    const trimmedName = cName.trim();
+    if (!trimmedName) {
+      setCFormError('Category Name is required.');
+      return;
+    }
+
+    const duplicate = categoryConfigs.some(
+      (c) =>
+        c.name.toLowerCase() === trimmedName.toLowerCase() &&
+        c.id !== editingCategory?.id,
+    );
+    if (duplicate) {
+      setCFormError('A category with this name already exists.');
+      return;
+    }
+
+    if (cSectorAccess === 'RESTRICTED_SECTOR' && !cRestrictedSector.trim()) {
+      setCFormError('Please specify the restricted sales sector.');
+      return;
+    }
+
+    const nextCat: ProductCategoryConfig = {
+      id: editingCategory?.id ?? `cat-${Date.now()}`,
+      name: editingCategory ? editingCategory.name : trimmedName,
+      productGroup: cGroup,
+      sectorAccess: cSectorAccess,
+      restrictedSector:
+        cSectorAccess === 'RESTRICTED_SECTOR' ? cRestrictedSector : undefined,
+    };
+
+    onSaveCategory(nextCat, cAssignedPicIds, !editingCategory);
+    setIsCatModalOpen(false);
+  };
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      if (userRoleFilter !== 'All' && u.role !== userRoleFilter) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        (u.sector ?? '').toLowerCase().includes(q) ||
+        (u.assignedCategories ?? []).join(' ').toLowerCase().includes(q)
+      );
+    });
+  }, [users, userRoleFilter, userSearch]);
+
+  // ================= TAB 1: GLOBAL DASHBOARD =================
+  if (activeTab === 'overview' || readOnly) {
+    const activeStats = perfView === 'sales' ? salesPerfStats : productPerfStats;
+
+    return (
+      <div className="space-y-6">
+        {/* Multi-Dimensional Filter Bar */}
+        <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label
+                htmlFor="sa-sector-filter"
+                className="block text-[11px] font-medium text-slate-500 mb-1"
+              >
+                Sales Team / Sector
+              </label>
+              <select
+                id="sa-sector-filter"
+                value={sectorFilter}
+                onChange={(e) => {
+                  setSectorFilter(e.target.value);
+                  setSelectedMemberId('All');
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="All">All Sectors ({availableSectors.length})</option>
+                {availableSectors.map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sa-group-filter"
+                className="block text-[11px] font-medium text-slate-500 mb-1"
+              >
+                Product Group
+              </label>
+              <select
+                id="sa-group-filter"
+                value={productGroupFilter}
+                onChange={(e) => {
+                  setProductGroupFilter(e.target.value as 'All' | ProductGroup);
+                  setCategoryFilter('All');
+                  setSelectedMemberId('All');
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="All">All Groups (HICE & General Industrial)</option>
+                {PRODUCT_GROUPS.map((grp) => (
+                  <option key={grp} value={grp}>
+                    {grp}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sa-category-filter"
+                className="block text-[11px] font-medium text-slate-500 mb-1"
+              >
+                Product Category
+              </label>
+              <select
+                id="sa-category-filter"
+                value={categoryFilter}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  setSelectedMemberId('All');
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="All">
+                  All Categories ({categoriesForSelectedGroup.length})
+                </option>
+                {categoriesForSelectedGroup.map((cat) => (
+                  <option key={cat.id} value={cat.name}>
+                    {cat.name} ({cat.productGroup})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sa-status-filter"
+                className="block text-[11px] font-medium text-slate-500 mb-1"
+              >
+                Filter by RFQ Status
+              </label>
+              <select
+                id="sa-status-filter"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as UnifiedStatusFilter)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                {UNIFIED_STATUS_SELECT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+                <option value="ONGOING_ALL">All Active / On-Going</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sa-search"
+                className="block text-[11px] font-medium text-slate-500 mb-1"
+              >
+                Search RFQs
+              </label>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="sa-search"
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="RFQ #, title, customer, Sales/PIC..."
+                  className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {QUICK_STATUS_BUTTONS.map((btn) => (
+                <button
+                  key={btn.value}
+                  type="button"
+                  onClick={() => setStatusFilter(btn.value)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    statusFilter === btn.value
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
+
+            {(sectorFilter !== 'All' ||
+              productGroupFilter !== 'All' ||
+              categoryFilter !== 'All' ||
+              statusFilter !== 'All' ||
+              selectedMemberId !== 'All' ||
+              searchQuery.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSectorFilter('All');
+                  setProductGroupFilter('All');
+                  setCategoryFilter('All');
+                  setStatusFilter('All');
+                  setSelectedMemberId('All');
+                  setSearchQuery('');
+                }}
+                className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+              >
+                Reset All Filters
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* Global Clickable KPI Strip */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+          <button
+            type="button"
+            onClick={() => setStatusFilter('All')}
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+              statusFilter === 'All'
+                ? 'border-blue-500 ring-2 ring-blue-100'
+                : 'border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <div className="text-xs font-medium text-slate-500">Global RFQs</div>
+            <div className="text-2xl font-display font-bold text-slate-900 mt-1.5 tabular-nums">
+              {totalCount}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('ONGOING_ALL')}
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+              statusFilter === 'ONGOING_ALL'
+                ? 'border-blue-500 ring-2 ring-blue-100'
+                : 'border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <div className="text-xs font-medium text-slate-500">Active / On-Going</div>
+            <div className="text-2xl font-display font-bold text-blue-700 mt-1.5 tabular-nums">
+              {ongoingCount}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('Win')}
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+              statusFilter === 'Win'
+                ? 'border-emerald-500 ring-2 ring-emerald-100'
+                : 'border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <div className="text-xs font-medium text-slate-500">Win Count & Rate</div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-2xl font-display font-bold text-emerald-700 tabular-nums">
+                {winRfqs.length}
+              </span>
+              <span className="text-xs font-mono font-medium text-emerald-700 tabular-nums">
+                ({winRate}%)
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('Loss')}
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+              statusFilter === 'Loss'
+                ? 'border-rose-500 ring-2 ring-rose-100'
+                : 'border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <div className="text-xs font-medium text-slate-500">Loss Count</div>
+            <div className="text-2xl font-display font-bold text-rose-700 mt-1.5 tabular-nums">
+              {lossCount}
+            </div>
+          </button>
+
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
+            <div className="text-xs font-medium text-slate-500">Total Project Value</div>
+            <div className="text-base font-mono font-bold text-slate-900 mt-2 tabular-nums truncate">
+              {formatIdr(totalProjectValue)}
+            </div>
+          </div>
+
+          <div className="bg-emerald-50/40 border border-emerald-200 rounded-xl px-4 py-3.5">
+            <div className="text-xs font-medium text-emerald-800">Total Win Value</div>
+            <div className="text-base font-mono font-bold text-emerald-800 mt-2 tabular-nums truncate">
+              {formatIdr(totalWinValue)}
+            </div>
+          </div>
+        </section>
+
+        {/* Cross-Organization Performance Breakdown */}
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-display font-semibold text-slate-900">
+                Cross-Organization Individual Performance
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Click any Sales Rep or Product PIC row to isolate their RFQs below.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {selectedMemberId !== 'All' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMemberId('All')}
+                  className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
+                >
+                  Clear member filter
+                </button>
+              )}
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPerfView('sales');
+                    setSelectedMemberId('All');
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    perfView === 'sales'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Sales Team ({salesPerfStats.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPerfView('product');
+                    setSelectedMemberId('All');
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    perfView === 'product'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Product PICs ({productPerfStats.length})
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                  <th className="py-2.5 px-4">
+                    {perfView === 'sales' ? 'Sales Representative' : 'Product PIC'}
+                  </th>
+                  <th className="py-2.5 px-4">
+                    {perfView === 'sales' ? 'Sector' : 'Assigned Categories'}
+                  </th>
+                  <th className="py-2.5 px-4 text-right">Total RFQs</th>
+                  <th className="py-2.5 px-4 text-right">On-Going</th>
+                  <th className="py-2.5 px-4 text-right">Win</th>
+                  <th className="py-2.5 px-4 text-right">Loss</th>
+                  <th className="py-2.5 px-4 text-right">Win Rate</th>
+                  <th className="py-2.5 px-4 text-right">Total Project Value</th>
+                  <th className="py-2.5 px-4 text-right">Total Win Value</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-xs">
+                {activeStats.map((row) => {
+                  const isSelected = selectedMemberId === row.member.id;
+                  return (
+                    <tr
+                      key={row.member.id}
+                      onClick={() =>
+                        setSelectedMemberId((prev) =>
+                          prev === row.member.id ? 'All' : row.member.id,
+                        )
+                      }
+                      className={`cursor-pointer transition-colors ${
+                        isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">{row.member.name}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {row.member.email}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-700">
+                        {perfView === 'sales'
+                          ? row.member.sector
+                          : `${(row.member.assignedCategories ?? []).join(', ')} · ${row.member.productGroup}`}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        {row.total}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-blue-700 tabular-nums">
+                        {row.ongoing}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-medium text-emerald-700 tabular-nums">
+                        {row.winCount}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-medium text-rose-700 tabular-nums">
+                        {row.lossCount}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-slate-700 tabular-nums">
+                        {row.rate}%
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                        {formatIdr(row.projectVal)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                        {formatIdr(row.winVal)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Global RFQs Table */}
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-display font-semibold text-slate-900">
+                Global Enterprise RFQs ({visibleRfqs.length})
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {readOnly
+                  ? 'Full cross-company executive visibility across all Sales sectors and Product divisions (Read-Only).'
+                  : 'Full cross-company visibility across all Sales sectors and Product divisions.'}
+              </p>
+            </div>
+
+            {onOpenExport && (
+              <button
+                type="button"
+                onClick={onOpenExport}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Report</span>
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                  <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
+                  <th className="py-2.5 px-4">Title & Categories</th>
+                  <th className="py-2.5 px-4">Customer</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Sales Rep / Sector</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Created Date</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Project Value (IDR)</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Inspect</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-xs">
+                {visibleRfqs.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 text-center text-slate-500">
+                      No RFQs match the selected global filters.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleRfqs.map((rfq) => (
+                    <tr
+                      key={rfq.id}
+                      onClick={() => onSelectRfq(rfq)}
+                      className="hover:bg-slate-50 cursor-pointer transition-colors"
+                    >
+                      <td className="py-3 px-4 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+                        {rfq.rfqNumber}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900 line-clamp-1">{rfq.title}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {rfq.items.map((i) => i.category).join(' · ')}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
+                        {rfq.customerName}
+                      </td>
+                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                        {rfq.salesName} ({rfq.salesSector})
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                        {formatDisplayDate(rfq.createdDate)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                        {formatIdr(getScopedValue(rfq))}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <StatusBadge
+                          status={rfq.status}
+                          hasRevisionRequest={rfq.hasRevisionRequest}
+                        />
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectRfq(rfq);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Inspect</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // ================= TAB 2: MANAGE USERS =================
+  if (activeTab === 'users') {
+    return (
+      <div className="space-y-6">
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-display font-semibold text-slate-900">
+                User & Role Directory ({filteredUsers.length})
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Add or edit Sales Reps, multi-category Product PICs, Managers, and VPs. Changes update the Quick-Login Switcher and active RFQ routing immediately.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={openCreateUserModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Add New User</span>
+            </button>
+          </div>
+
+          <div className="px-6 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <label htmlFor="sa-user-role-filter" className="text-xs font-medium text-slate-600">
+                Filter Role:
+              </label>
+              <select
+                id="sa-user-role-filter"
+                value={userRoleFilter}
+                onChange={(e) => setUserRoleFilter(e.target.value as 'All' | UserRole)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="All">All Roles ({users.length})</option>
+                {(Object.keys(ROLE_LABELS) as UserRole[]).map((role) => (
+                  <option key={role} value={role}>
+                    {ROLE_LABELS[role]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search name, email, sector, category..."
+                className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-500">
+                  <th className="py-2.5 px-4">Name & Title</th>
+                  <th className="py-2.5 px-4">Email</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Role</th>
+                  <th className="py-2.5 px-4">Sector / Division</th>
+                  <th className="py-2.5 px-4">Assigned Categories / Scope</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-xs">
+                {filteredUsers.map((user) => {
+                  const scopeText =
+                    user.role === 'PRODUCT_PIC'
+                      ? (user.assignedCategories ?? []).join(' · ') || 'Unassigned'
+                      : user.role === 'SALES'
+                      ? `Sector: ${user.sector}`
+                      : user.role === 'SALES_ADMIN'
+                      ? 'Quotation Pool & Margin/Shipping Calculation'
+                      : user.role === 'SALES_MANAGER' || user.role === 'VP_SALES'
+                      ? `Sectors: ${(user.sectors ?? []).join(' · ')}`
+                      : user.role === 'PRODUCT_MANAGER' || user.role === 'VP_PRODUCT'
+                      ? `Groups: ${(user.productGroups ?? []).join(' · ')}`
+                      : 'All Organization Scope';
+
+                  return (
+                    <tr key={user.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">{user.name}</div>
+                        <div className="text-[11px] text-slate-500">{user.title}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                        {user.email}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-medium text-slate-800">
+                        {ROLE_LABELS[user.role]}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                        {user.sector || user.productGroup || 'Global'}
+                      </td>
+                      <td className="py-3 px-4 text-slate-700">{scopeText}</td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openEditUserModal(user)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Add / Edit User Modal */}
+        {isUserModalOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+              <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-display font-semibold text-slate-900">
+                    {editingUser ? `Edit User — ${editingUser.name}` : 'Add New User'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Configure account credentials, role hierarchy, and multi-category assignments.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsUserModalOpen(false)}
+                  aria-label="Close user modal"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveUserSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
+                {uFormError && (
+                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg px-3.5 py-2.5 text-xs">
+                    {uFormError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="u-name" className="block text-xs font-medium text-slate-700 mb-1">
+                      Full Name <span className="text-rose-600">*</span>
+                    </label>
+                    <input
+                      id="u-name"
+                      type="text"
+                      value={uName}
+                      onChange={(e) => setUName(e.target.value)}
+                      placeholder="e.g., Rina Wijaya"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="u-email" className="block text-xs font-medium text-slate-700 mb-1">
+                      Corporate Email <span className="text-rose-600">*</span>
+                    </label>
+                    <input
+                      id="u-email"
+                      type="email"
+                      value={uEmail}
+                      onChange={(e) => setUEmail(e.target.value)}
+                      placeholder="name@company.com"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="u-role" className="block text-xs font-medium text-slate-700 mb-1">
+                      Role <span className="text-rose-600">*</span>
+                    </label>
+                    <select
+                      id="u-role"
+                      value={uRole}
+                      disabled={editingUser?.role === 'SUPER_ADMIN'}
+                      onChange={(e) => setURole(e.target.value as UserRole)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      <option value="SALES">Sales Rep</option>
+                      <option value="SALES_ADMIN">Sales Admin (Quotation Desk)</option>
+                      <option value="PRODUCT_PIC">Product PIC (Multi-Category)</option>
+                      <option value="SALES_MANAGER">Sales Manager</option>
+                      <option value="VP_SALES">VP Sales</option>
+                      <option value="PRODUCT_MANAGER">Product Manager</option>
+                      <option value="VP_PRODUCT">VP Product</option>
+                      <option value="B2B_HEAD">B2B Head (Global Read-Only)</option>
+                      {editingUser?.role === 'SUPER_ADMIN' && (
+                        <option value="SUPER_ADMIN">Super Admin</option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="u-title" className="block text-xs font-medium text-slate-700 mb-1">
+                      Job Title (Optional)
+                    </label>
+                    <input
+                      id="u-title"
+                      type="text"
+                      value={uTitle}
+                      onChange={(e) => setUTitle(e.target.value)}
+                      placeholder="Auto-filled from role if left blank"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                </div>
+
+                {/* Role-Specific Assignment */}
+                {uRole === 'SALES' && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                    <label htmlFor="u-sector" className="block text-xs font-semibold text-slate-900">
+                      Assign Sales Team Sector <span className="text-rose-600">*</span>
+                    </label>
+                    <select
+                      id="u-sector"
+                      value={availableSectors.includes(uSector) ? uSector : '__CUSTOM__'}
+                      onChange={(e) => setUSector(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      {availableSectors.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec}
+                        </option>
+                      ))}
+                      <option value="__CUSTOM__">+ Enter New Sales Sector...</option>
+                    </select>
+                    {uSector === '__CUSTOM__' && (
+                      <input
+                        type="text"
+                        value={uCustomSector}
+                        onChange={(e) => setUCustomSector(e.target.value)}
+                        placeholder="e.g., Healthcare or Energy"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {uRole === 'PRODUCT_PIC' && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
+                    <div>
+                      <label
+                        htmlFor="u-prod-group"
+                        className="block text-xs font-semibold text-slate-900 mb-1.5"
+                      >
+                        Primary Product Division
+                      </label>
+                      <select
+                        id="u-prod-group"
+                        value={uProductGroup}
+                        onChange={(e) => setUProductGroup(e.target.value as ProductGroup)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      >
+                        {PRODUCT_GROUPS.map((grp) => (
+                          <option key={grp} value={grp}>
+                            {grp}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-semibold text-slate-900">
+                          Assigned Product Categories (Select 1 or Multiple){' '}
+                          <span className="text-rose-600">*</span>
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+                          {uAssignedCategories.length} selected
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {PRODUCT_GROUPS.map((grp) => {
+                          const groupCats = categoryConfigs.filter((c) => c.productGroup === grp);
+                          return (
+                            <div
+                              key={grp}
+                              className="bg-white border border-slate-200 rounded-lg p-3 space-y-2"
+                            >
+                              <div className="text-[11px] font-semibold text-slate-500">
+                                {grp}
+                              </div>
+                              <div className="space-y-1.5">
+                                {groupCats.map((cat) => (
+                                  <label
+                                    key={cat.id}
+                                    className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={uAssignedCategories.includes(cat.name)}
+                                      onChange={() => toggleAssignedCategory(cat.name)}
+                                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                    />
+                                    <span>{cat.name}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {(uRole === 'SALES_MANAGER' || uRole === 'VP_SALES') && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Managed Sales Sectors <span className="text-rose-600">*</span>
+                    </div>
+                    <div className="flex flex-wrap gap-3 pt-1">
+                      {availableSectors.map((sec) => (
+                        <label
+                          key={sec}
+                          className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={uSectors.includes(sec)}
+                            onChange={() => toggleMultiSector(sec)}
+                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                          />
+                          <span>{sec}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(uRole === 'PRODUCT_MANAGER' || uRole === 'VP_PRODUCT') && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Managed Product Divisions <span className="text-rose-600">*</span>
+                    </div>
+                    <div className="flex flex-wrap gap-4 pt-1">
+                      {PRODUCT_GROUPS.map((grp) => (
+                        <label
+                          key={grp}
+                          className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={uProductGroups.includes(grp)}
+                            onChange={() => toggleMultiGroup(grp)}
+                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                          />
+                          <span>{grp}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsUserModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{editingUser ? 'Save User Changes' : 'Create User'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ================= TAB 3: MANAGE PRODUCT CATEGORIES =================
+  return (
+    <div className="space-y-6">
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-display font-semibold text-slate-900">
+              Product Categories & Routing Matrix ({categoryConfigs.length})
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Create new product categories, set Sales sector access policies, and assign one or more Product PICs.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={openCreateCategoryModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span>Create New Category</span>
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                <th className="py-2.5 px-4">Category Name</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Product Group</th>
+                <th className="py-2.5 px-4">Sales Sector Restriction</th>
+                <th className="py-2.5 px-4">Assigned Product PIC(s)</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-xs">
+              {categoryConfigs.map((cat) => {
+                const assignedPics = productPics.filter((u) =>
+                  (u.assignedCategories ?? []).includes(cat.name),
+                );
+                return (
+                  <tr key={cat.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="py-3 px-4 font-semibold text-slate-900">{cat.name}</td>
+                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                      {cat.productGroup}
+                    </td>
+                    <td className="py-3 px-4 text-slate-700">
+                      {cat.sectorAccess === 'NON_PUPUK'
+                        ? 'All Non-Pupuk Sales'
+                        : `Locked to ${cat.restrictedSector} Sales Only`}
+                    </td>
+                    <td className="py-3 px-4">
+                      {assignedPics.length === 0 ? (
+                        <span className="text-amber-700 font-medium">No Product PIC assigned</span>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {assignedPics.map((pic) => (
+                            <div key={pic.id} className="text-slate-800">
+                              <span className="font-medium">{pic.name}</span>{' '}
+                              <span className="text-[11px] font-mono text-slate-500">
+                                ({pic.email})
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openEditCategoryModal(cat)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Create / Edit Category Modal */}
+      {isCatModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-display font-semibold text-slate-900">
+                  {editingCategory
+                    ? `Edit Category — ${editingCategory.name}`
+                    : 'Create New Product Category'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  New categories immediately appear in Sales RFQ forms and Manager/VP dashboards.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCatModalOpen(false)}
+                aria-label="Close category modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveCategorySubmit}
+              className="flex-1 overflow-y-auto p-6 space-y-4"
+            >
+              {cFormError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg px-3.5 py-2.5 text-xs">
+                  {cFormError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="cat-name"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Category Name <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="cat-name"
+                    type="text"
+                    value={cName}
+                    disabled={Boolean(editingCategory)}
+                    onChange={(e) => setCName(e.target.value)}
+                    placeholder="e.g., Networking, Solar Panel"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="cat-group"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Product Group <span className="text-rose-600">*</span>
+                  </label>
+                  <select
+                    id="cat-group"
+                    value={cGroup}
+                    onChange={(e) => setCGroup(e.target.value as ProductGroup)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {PRODUCT_GROUPS.map((grp) => (
+                      <option key={grp} value={grp}>
+                        {grp}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="text-xs font-semibold text-slate-900">Sales Sector Access</div>
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="sector-access"
+                      checked={cSectorAccess === 'NON_PUPUK'}
+                      onChange={() => setCSectorAccess('NON_PUPUK')}
+                      className="text-blue-600 focus:ring-blue-600"
+                    />
+                    <span>Standard — All Non-Pupuk Sales (FMCG, FSI, Services)</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="sector-access"
+                      checked={cSectorAccess === 'RESTRICTED_SECTOR'}
+                      onChange={() => setCSectorAccess('RESTRICTED_SECTOR')}
+                      className="text-blue-600 focus:ring-blue-600"
+                    />
+                    <span>Restricted to Specific Sales Sector</span>
+                  </label>
+
+                  {cSectorAccess === 'RESTRICTED_SECTOR' && (
+                    <div className="pl-6">
+                      <select
+                        value={cRestrictedSector}
+                        onChange={(e) => setCRestrictedSector(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      >
+                        {availableSectors.map((sec) => (
+                          <option key={sec} value={sec}>
+                            {sec} Sales Only
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900">
+                    Assign Product PIC(s)
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                    {cAssignedPicIds.length} assigned
+                  </span>
+                </div>
+                <div className="max-h-52 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
+                  {productPics.map((pic) => (
+                    <label
+                      key={pic.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-slate-50 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={cAssignedPicIds.includes(pic.id)}
+                          onChange={() => toggleCategoryPic(pic.id)}
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 truncate">{pic.name}</div>
+                          <div className="text-[11px] font-mono text-slate-500 truncate">
+                            {pic.email}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-[11px] text-slate-500 shrink-0">
+                        {(pic.assignedCategories ?? []).join(', ') || 'None'}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCatModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{editingCategory ? 'Save Category' : 'Create Category'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

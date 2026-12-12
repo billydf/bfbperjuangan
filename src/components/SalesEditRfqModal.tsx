@@ -1,0 +1,473 @@
+import { useEffect, useState } from 'react';
+import { Clock, Plus, Save, Trash2, X } from 'lucide-react';
+import {
+  getAllowedCategoriesForSalesSector,
+  getPrimaryPicForCategory,
+} from '../data/seedData';
+import { AppUser, ProductCategory, ProductCategoryConfig, RFQ, RfqItem } from '../types/rfq';
+import { getEditWindowInfo, getOffsetIsoDate } from '../utils/formatters';
+import { ItemStatusBadge } from './StatusBadge';
+
+interface EditableRow {
+  id: string;
+  isNew: boolean;
+  originalCategory: ProductCategory;
+  originalQuantity: number;
+  wasPricedOrQuoted: boolean;
+  category: ProductCategory;
+  title: string;
+  quantity: number;
+  estimatedQuotationDate: string;
+  originalItem?: RfqItem;
+}
+
+interface SalesEditRfqModalProps {
+  rfq: RFQ;
+  users: AppUser[];
+  categoryConfigs: ProductCategoryConfig[];
+  onClose: () => void;
+  onSaveEdit: (rfqId: string, updatedTitle: string, nextItems: RfqItem[]) => void;
+}
+
+export function SalesEditRfqModal({
+  rfq,
+  users,
+  categoryConfigs,
+  onClose,
+  onSaveEdit,
+}: SalesEditRfqModalProps) {
+  const defaultEstDate = getOffsetIsoDate(3);
+  const allowedCategories = getAllowedCategoriesForSalesSector(rfq.salesSector, categoryConfigs);
+  const defaultCategory = allowedCategories.all[0] ?? 'Server Storage';
+  const [title, setTitle] = useState(rfq.title);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const editWindow = getEditWindowInfo(rfq.createdAt, rfq.status, nowMs);
+
+  const [rows, setRows] = useState<EditableRow[]>(() =>
+    rfq.items.map((item) => ({
+      id: item.id,
+      isNew: false,
+      originalCategory: item.category,
+      originalQuantity: item.quantity,
+      wasPricedOrQuoted:
+        item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted',
+      category: item.category,
+      title: item.title,
+      quantity: item.quantity,
+      estimatedQuotationDate: item.estimatedQuotationDate,
+      originalItem: item,
+    })),
+  );
+
+  const handleRowChange = <K extends keyof EditableRow>(
+    rowId: string,
+    field: K,
+    value: EditableRow[K],
+  ) => {
+    setRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, [field]: value } : r)));
+  };
+
+  const handleAddRow = () => {
+    setRows((prev) => [
+      ...prev,
+      {
+        id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        isNew: true,
+        originalCategory: defaultCategory,
+        originalQuantity: 1,
+        wasPricedOrQuoted: false,
+        category: defaultCategory,
+        title: '',
+        quantity: 1,
+        estimatedQuotationDate: defaultEstDate,
+      },
+    ]);
+  };
+
+  const handleRemoveNewRow = (rowId: string) => {
+    setRows((prev) => prev.filter((r) => !(r.id === rowId && r.isNew)));
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    if (!editWindow.isEditable) {
+      setErrorMsg('The 24-hour edit window for this RFQ has expired.');
+      return;
+    }
+
+    if (!title.trim()) {
+      setErrorMsg('RFQ Title cannot be empty.');
+      return;
+    }
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      if (!r.title.trim()) {
+        setErrorMsg(`Row #${i + 1} requires an Item Request Title / Spec.`);
+        return;
+      }
+      if (!r.quantity || r.quantity < 1) {
+        setErrorMsg(`Row #${i + 1} quantity must be at least 1.`);
+        return;
+      }
+    }
+
+    const nextItems: RfqItem[] = rows.map((row) => {
+      const { primary, all } = getPrimaryPicForCategory(row.category, users);
+      const isCloud = row.category === 'Cloud';
+      const picNamesStr = all.length > 0 ? all.map((p) => p.name).join(', ') : 'Unassigned';
+
+      if (row.isNew || !row.originalItem) {
+        return {
+          id: row.id,
+          category: row.category,
+          assignedPicId: primary?.id ?? '',
+          assignedPicName: picNamesStr,
+          assignedPicIds: all.map((p) => p.id),
+          assignedPicNames: all.map((p) => p.name),
+          title: row.title.trim(),
+          quantity: Number(row.quantity),
+          estimatedQuotationDate: row.estimatedQuotationDate,
+          pricingStatus: 'Pending Pricing',
+          cogsIdr: 0,
+          lengthCm: isCloud ? 0 : 1,
+          widthCm: isCloud ? 0 : 1,
+          heightCm: isCloud ? 0 : 1,
+          weightKg: isCloud ? 0 : 1,
+          isNonPhysical: isCloud,
+          priceValidUntil: '',
+          productNotes: '',
+          attachments: [],
+          isPriced: false,
+          revisionRequested: false,
+          revisionNote: '',
+          qtyModifiedReverify: false,
+        };
+      }
+
+      const categoryChanged = row.category !== row.originalCategory;
+      const qtyChanged = Number(row.quantity) !== row.originalQuantity;
+
+      // Rule 1: Category changed -> reassign PIC(s), reset COGS/pricing, set Pending Pricing
+      if (categoryChanged) {
+        return {
+          ...row.originalItem,
+          category: row.category,
+          assignedPicId: primary?.id ?? '',
+          assignedPicName: picNamesStr,
+          assignedPicIds: all.map((p) => p.id),
+          assignedPicNames: all.map((p) => p.name),
+          title: row.title.trim(),
+          quantity: Number(row.quantity),
+          estimatedQuotationDate: row.estimatedQuotationDate,
+          pricingStatus: 'Pending Pricing',
+          cogsIdr: 0,
+          sellingPriceIdr: undefined,
+          markupPercent: undefined,
+          isPriced: false,
+          pricedByPicName: undefined,
+          priceValidUntil: '',
+          productNotes: '',
+          attachments: [],
+          quotedBatchNumber: undefined,
+          qtyModifiedReverify: false,
+          isNonPhysical: isCloud,
+          lengthCm: isCloud ? 0 : 1,
+          widthCm: isCloud ? 0 : 1,
+          heightCm: isCloud ? 0 : 1,
+          weightKg: isCloud ? 0 : 1,
+        };
+      }
+
+      // Rule 2: Quantity changed on already Priced/Quoted item -> revert to Pending Pricing + re-verify flag
+      if (qtyChanged && row.wasPricedOrQuoted) {
+        return {
+          ...row.originalItem,
+          title: row.title.trim(),
+          quantity: Number(row.quantity),
+          estimatedQuotationDate: row.estimatedQuotationDate,
+          pricingStatus: 'Pending Pricing',
+          isPriced: false,
+          quotedBatchNumber: undefined,
+          qtyModifiedReverify: true,
+        };
+      }
+
+      // Otherwise keep existing pricing state
+      return {
+        ...row.originalItem,
+        title: row.title.trim(),
+        quantity: Number(row.quantity),
+        estimatedQuotationDate: row.estimatedQuotationDate,
+      };
+    });
+
+    onSaveEdit(rfq.id, title.trim(), nextItems);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="text-base font-display font-semibold text-slate-900">
+                Edit RFQ — {rfq.rfqNumber}
+              </h3>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium border rounded-md ${
+                  editWindow.isEditable
+                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                }`}
+              >
+                <Clock className="w-3 h-3" />
+                <span>{editWindow.label}</span>
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              Changing category re-routes to the new Product PIC and resets COGS. Modifying quantity on priced items triggers re-verification.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close edit modal"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+          {errorMsg && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg px-4 py-2.5 text-xs">
+              {errorMsg}
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="edit-rfq-title" className="block text-xs font-medium text-slate-700 mb-1">
+              RFQ Title
+            </label>
+            <input
+              id="edit-rfq-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-display font-semibold text-slate-900">
+                  Line Items ({rows.length})
+                </span>
+                {allowedCategories.isPupukLocked && (
+                  <span className="text-[11px] text-slate-500">
+                    · Pupuk sector restricted to Pupuk category
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleAddRow}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Item Row</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-500">
+                    <th className="py-2.5 px-3 w-44">Category</th>
+                    <th className="py-2.5 px-3 w-44">Assigned PIC</th>
+                    <th className="py-2.5 px-3 min-w-[220px]">Item Request Title / Spec</th>
+                    <th className="py-2.5 px-3 w-24">Qty</th>
+                    <th className="py-2.5 px-3 w-40">Est. Quote Date</th>
+                    <th className="py-2.5 px-3 w-48">Impact / Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {rows.map((row) => {
+                    const { all: assignedPics } = getPrimaryPicForCategory(row.category, users);
+                    const categoryChanged = !row.isNew && row.category !== row.originalCategory;
+                    const qtyChanged = !row.isNew && Number(row.quantity) !== row.originalQuantity;
+
+                    return (
+                      <tr key={row.id} className="align-top">
+                        <td className="py-3 px-3">
+                          <select
+                            value={row.category}
+                            onChange={(e) =>
+                              handleRowChange(
+                                row.id,
+                                'category',
+                                e.target.value as ProductCategory,
+                              )
+                            }
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            {!allowedCategories.all.includes(row.category) && (
+                              <option value={row.category} disabled>
+                                {row.category} (Legacy)
+                              </option>
+                            )}
+                            {allowedCategories.hice.length > 0 && (
+                              <optgroup label="HICE">
+                                {allowedCategories.hice.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {allowedCategories.generalIndustrial.length > 0 && (
+                              <optgroup label="General Industrial">
+                                {allowedCategories.generalIndustrial.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </select>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          {assignedPics.length === 0 ? (
+                            <div className="text-amber-700 font-medium">No PIC assigned</div>
+                          ) : (
+                            <div className="space-y-1">
+                              {assignedPics.map((pic) => (
+                                <div key={pic.id}>
+                                  <div className="font-medium text-slate-900">{pic.name}</div>
+                                  <div className="text-[11px] text-slate-500 font-mono truncate">
+                                    {pic.email}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <input
+                            type="text"
+                            value={row.title}
+                            onChange={(e) => handleRowChange(row.id, 'title', e.target.value)}
+                            placeholder="Item specification..."
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <input
+                            type="number"
+                            min={1}
+                            value={row.quantity}
+                            onChange={(e) =>
+                              handleRowChange(
+                                row.id,
+                                'quantity',
+                                Math.max(1, Number.parseInt(e.target.value, 10) || 1),
+                              )
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <input
+                            type="date"
+                            value={row.estimatedQuotationDate}
+                            onChange={(e) =>
+                              handleRowChange(row.id, 'estimatedQuotationDate', e.target.value)
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </td>
+
+                        <td className="py-3 px-3">
+                          {row.isNew ? (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex px-2 py-0.5 text-[11px] font-medium rounded-md border bg-blue-50 text-blue-700 border-blue-200">
+                                New Item (Notify PIC)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveNewRow(row.id)}
+                                className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                title="Remove new row"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : categoryChanged ? (
+                            <span className="inline-flex px-2 py-0.5 text-[11px] font-medium rounded-md border bg-amber-50 text-amber-800 border-amber-200">
+                              Re-routes to{' '}
+                              {assignedPics.length > 0
+                                ? assignedPics.map((p) => p.name).join(', ')
+                                : 'Unassigned'}{' '}
+                              & Resets COGS
+                            </span>
+                          ) : qtyChanged && row.wasPricedOrQuoted ? (
+                            <span className="inline-flex px-2 py-0.5 text-[11px] font-medium rounded-md border bg-orange-50 text-orange-800 border-orange-200">
+                              Qty Changed — Re-verify Price
+                            </span>
+                          ) : (
+                            row.originalItem && (
+                              <ItemStatusBadge
+                                status={row.originalItem.pricingStatus}
+                                quotedBatchNumber={row.originalItem.quotedBatchNumber}
+                              />
+                            )
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!editWindow.isEditable}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-medium cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save Changes & Sync PICs</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
