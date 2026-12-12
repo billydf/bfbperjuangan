@@ -37,6 +37,7 @@ interface SalesAdminPortalProps {
     requestId: string;
     updatedItems: RfqItem[];
     includeTaxPpn: boolean;
+    ppnRate: number;
     subtotalIdr: number;
     shippingTotalIdr: number;
     ppnIdr: number;
@@ -52,8 +53,11 @@ interface RequestWithRfq {
 
 interface BuilderItemDraft {
   marginPercent: number;
+  unitMarginIdr: number;
   unitSellingPriceIdr: number;
   shippingRatePerKgIdr: number;
+  useManualShippingOverride: boolean;
+  manualShippingCostIdr: number;
 }
 
 export function SalesAdminPortal({
@@ -160,7 +164,7 @@ export function SalesAdminPortal({
   }, [myInProgressRows, selectedRequestId]);
 
   const [itemDrafts, setItemDrafts] = useState<Record<string, BuilderItemDraft>>({});
-  const [includeTaxPpn, setIncludeTaxPpn] = useState<boolean>(true);
+  const [ppnRate, setPpnRate] = useState<number>(11);
   const [publishNotice, setPublishNotice] = useState<string>('');
 
   // Initialize drafts whenever activeBuilderTarget changes
@@ -172,23 +176,29 @@ export function SalesAdminPortal({
     for (const item of rfq.items) {
       if (!request.itemIds.includes(item.id)) continue;
       const cfg = request.itemConfigs.find((c) => c.itemId === item.id);
-      const marginPct = cfg?.requestedMarginPercent ?? item.requestedMarginPercent ?? item.markupPercent ?? 15;
+      const cogs = item.cogsIdr || 0;
+      const marginPct =
+        cfg?.requestedMarginPercent ?? item.requestedMarginPercent ?? item.markupPercent ?? 15;
       const targetAmt = cfg?.targetMarginAmountIdr ?? item.targetMarginAmountIdr;
-      const unitSell =
-        targetAmt !== undefined
-          ? (item.cogsIdr || 0) + targetAmt
-          : Math.round((item.cogsIdr || 0) * (1 + marginPct / 100));
+      const unitMargin =
+        targetAmt !== undefined ? targetAmt : Math.round(cogs * (marginPct / 100));
+      const computedPct =
+        cogs > 0 ? Number(((unitMargin / cogs) * 100).toFixed(2)) : marginPct;
+      const unitSell = cogs + unitMargin;
       const needsShipping = !item.isNonPhysical && item.shippingType === 'VIA_WAREHOUSE';
 
       nextDrafts[item.id] = {
-        marginPercent: marginPct,
+        marginPercent: computedPct,
+        unitMarginIdr: unitMargin,
         unitSellingPriceIdr: unitSell,
         shippingRatePerKgIdr: needsShipping ? item.shippingRatePerKgIdr ?? 15000 : 0,
+        useManualShippingOverride: Boolean(item.shippingManualOverride),
+        manualShippingCostIdr: needsShipping ? item.shippingCostTotalIdr ?? 0 : 0,
       };
     }
 
     setItemDrafts(nextDrafts);
-    setIncludeTaxPpn(request.includeTaxPpn);
+    setPpnRate(request.includeTaxPpn ? 11 : 0);
     setPublishNotice('');
   }, [activeBuilderTarget?.request.id]);
 
@@ -205,28 +215,32 @@ export function SalesAdminPortal({
 
   const handleDraftMarginPctChange = (item: RfqItem, pct: number) => {
     const safePct = Number.isFinite(pct) ? Math.max(0, pct) : 0;
-    const newSell = Math.round((item.cogsIdr || 0) * (1 + safePct / 100));
+    const cogs = item.cogsIdr || 0;
+    const unitMargin = Math.round(cogs * (safePct / 100));
+    const newSell = cogs + unitMargin;
     setItemDrafts((prev) => ({
       ...prev,
       [item.id]: {
         ...prev[item.id],
         marginPercent: safePct,
+        unitMarginIdr: unitMargin,
         unitSellingPriceIdr: newSell,
       },
     }));
   };
 
-  const handleDraftSellPriceChange = (item: RfqItem, sellPrice: number) => {
-    const safeSell = Math.max(0, Math.round(sellPrice) || 0);
+  const handleDraftUnitMarginChange = (item: RfqItem, marginIdr: number) => {
+    const safeMargin = Math.max(0, Math.round(marginIdr) || 0);
+    const cogs = item.cogsIdr || 0;
+    const newSell = cogs + safeMargin;
     const computedPct =
-      item.cogsIdr > 0
-        ? Number((((safeSell - item.cogsIdr) / item.cogsIdr) * 100).toFixed(2))
-        : 0;
+      cogs > 0 ? Number(((safeMargin / cogs) * 100).toFixed(2)) : 0;
     setItemDrafts((prev) => ({
       ...prev,
       [item.id]: {
         ...prev[item.id],
-        unitSellingPriceIdr: safeSell,
+        unitMarginIdr: safeMargin,
+        unitSellingPriceIdr: newSell,
         marginPercent: computedPct,
       },
     }));
@@ -239,6 +253,36 @@ export function SalesAdminPortal({
       [itemId]: {
         ...prev[itemId],
         shippingRatePerKgIdr: safeRate,
+      },
+    }));
+  };
+
+  const handleToggleManualShippingOverride = (
+    itemId: string,
+    checked: boolean,
+    computedRateCost: number,
+  ) => {
+    setItemDrafts((prev) => ({
+      ...prev,
+      [itemId]: {
+        ...prev[itemId],
+        useManualShippingOverride: checked,
+        manualShippingCostIdr: checked
+          ? prev[itemId]?.manualShippingCostIdr > 0
+            ? prev[itemId].manualShippingCostIdr
+            : computedRateCost
+          : prev[itemId]?.manualShippingCostIdr ?? 0,
+      },
+    }));
+  };
+
+  const handleManualShippingCostChange = (itemId: string, costIdr: number) => {
+    const safeCost = Math.max(0, Math.round(costIdr) || 0);
+    setItemDrafts((prev) => ({
+      ...prev,
+      [itemId]: {
+        ...prev[itemId],
+        manualShippingCostIdr: safeCost,
       },
     }));
   };
@@ -502,22 +546,34 @@ export function SalesAdminPortal({
   let totalShippingCost = 0;
 
   const computedRows = builderItems.map((item) => {
+    const cogs = item.cogsIdr || 0;
+    const defaultPct = item.requestedMarginPercent ?? 15;
+    const defaultMargin = Math.round(cogs * (defaultPct / 100));
     const draft = itemDrafts[item.id] ?? {
-      marginPercent: item.requestedMarginPercent ?? 15,
-      unitSellingPriceIdr: Math.round((item.cogsIdr || 0) * 1.15),
+      marginPercent: defaultPct,
+      unitMarginIdr: defaultMargin,
+      unitSellingPriceIdr: cogs + defaultMargin,
       shippingRatePerKgIdr: 0,
+      useManualShippingOverride: false,
+      manualShippingCostIdr: 0,
     };
     const isWarehouse = !item.isNonPhysical && item.shippingType === 'VIA_WAREHOUSE';
     const volumetricWeightUnit = isWarehouse
       ? calculateVolumetricWeightKg(item.lengthCm, item.widthCm, item.heightCm)
       : 0;
     const chargeableWeightTotal = isWarehouse ? calculateChargeableWeightKg(item) : 0;
-    const itemShippingCost = isWarehouse
+    const rateCalculatedShipping = isWarehouse
       ? Math.round(chargeableWeightTotal * (draft.shippingRatePerKgIdr || 0))
       : 0;
+    const itemShippingCost = isWarehouse
+      ? draft.useManualShippingOverride
+        ? Math.max(0, Math.round(draft.manualShippingCostIdr || 0))
+        : rateCalculatedShipping
+      : 0;
 
-    const unitMarginAmount = draft.unitSellingPriceIdr - (item.cogsIdr || 0);
-    const itemsLineTotal = draft.unitSellingPriceIdr * item.quantity;
+    const unitMarginAmount = draft.unitMarginIdr;
+    const unitSellingPriceExclPpn = cogs + unitMarginAmount;
+    const itemsLineTotal = unitSellingPriceExclPpn * item.quantity;
     const finalLineTotal = itemsLineTotal + itemShippingCost;
 
     itemsSellingSubtotal += itemsLineTotal;
@@ -529,15 +585,20 @@ export function SalesAdminPortal({
       isWarehouse,
       volumetricWeightUnit,
       chargeableWeightTotal,
+      rateCalculatedShipping,
       itemShippingCost,
       unitMarginAmount,
+      unitSellingPriceExclPpn,
+      itemsLineTotal,
       finalLineTotal,
     };
   });
 
-  const combinedSubtotal = itemsSellingSubtotal + totalShippingCost;
-  const ppnAmount = includeTaxPpn ? Math.round(combinedSubtotal * 0.11) : 0;
-  const grandTotal = combinedSubtotal + ppnAmount;
+  const combinedSubtotalExclPpn = itemsSellingSubtotal + totalShippingCost;
+  const normalizedPpnRate = Number.isFinite(ppnRate) ? Math.max(0, ppnRate) : 0;
+  const includeTaxPpn = normalizedPpnRate > 0;
+  const ppnAmount = Math.round(combinedSubtotalExclPpn * (normalizedPpnRate / 100));
+  const grandTotalInclPpn = combinedSubtotalExclPpn + ppnAmount;
 
   const handlePublishAndDownload = () => {
     if (!activeBuilderTarget) return;
@@ -549,10 +610,13 @@ export function SalesAdminPortal({
       return {
         ...item,
         markupPercent: row.draft.marginPercent,
-        sellingPriceIdr: row.draft.unitSellingPriceIdr,
+        targetMarginAmountIdr: row.unitMarginAmount,
+        sellingPriceIdr: row.unitSellingPriceExclPpn,
         shippingRatePerKgIdr: row.isWarehouse ? row.draft.shippingRatePerKgIdr : 0,
+        shippingManualOverride: row.isWarehouse ? row.draft.useManualShippingOverride : false,
         chargeableWeightKg: row.isWarehouse ? Number(row.chargeableWeightTotal.toFixed(2)) : 0,
         shippingCostTotalIdr: row.itemShippingCost,
+        shipping_cost: row.itemShippingCost,
         finalLineTotalIdr: row.finalLineTotal,
         pricingStatus: 'Quoted' as const,
         quotedBatchNumber: request.quotationNumber,
@@ -564,10 +628,11 @@ export function SalesAdminPortal({
       requestId: request.id,
       updatedItems,
       includeTaxPpn,
-      subtotalIdr: combinedSubtotal,
+      ppnRate: normalizedPpnRate,
+      subtotalIdr: combinedSubtotalExclPpn,
       shippingTotalIdr: totalShippingCost,
       ppnIdr: ppnAmount,
-      totalIdr: grandTotal,
+      totalIdr: grandTotalInclPpn,
     });
 
     if (result) {
@@ -673,15 +738,13 @@ export function SalesAdminPortal({
                   )}
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeTaxPpn}
-                  onChange={(e) => setIncludeTaxPpn(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Include PPN 11%</span>
-              </label>
+              <div className="text-right shrink-0">
+                <div className="text-[11px] font-medium text-slate-500">Tax Mode</div>
+                <div className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800">
+                  <span>PPN Rate:</span>
+                  <span className="font-mono font-bold text-blue-700">{normalizedPpnRate}%</span>
+                </div>
+              </div>
             </div>
 
             {/* Line-Item Margin & Shipping Calculator Cards */}
@@ -718,7 +781,7 @@ export function SalesAdminPortal({
                       </div>
 
                       <div className="text-right shrink-0">
-                        <div className="text-[11px] text-slate-500">Product Unit COGS</div>
+                        <div className="text-[11px] text-slate-500">Unit COGS (Excl. PPN)</div>
                         <div className="text-sm font-mono font-bold text-slate-900 tabular-nums">
                           {formatIdr(item.cogsIdr)}
                         </div>
@@ -760,12 +823,17 @@ export function SalesAdminPortal({
                       )}
                     </div>
 
-                    {/* Editable Margin + Selling Price + Shipping Grid */}
+                    {/* Step A & Step B Grid */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                      {/* Pricing & Margin Controls */}
+                      {/* Step A: Base Selling Price (Exclude PPN) */}
                       <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
-                        <div className="text-xs font-semibold text-slate-800">
-                          Margin & Selling Price
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-semibold text-slate-800">
+                            Step A — Base Selling Price (Excl. PPN)
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-500">
+                            COGS: {formatIdr(item.cogsIdr)}
+                          </span>
                         </div>
                         <div className="grid grid-cols-2 gap-3">
                           <div>
@@ -788,15 +856,15 @@ export function SalesAdminPortal({
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                              Unit Sell Price (IDR)
+                              Unit Margin (IDR)
                             </label>
                             <input
                               type="number"
                               min={0}
                               step={50000}
-                              value={draft.unitSellingPriceIdr}
+                              value={draft.unitMarginIdr}
                               onChange={(e) =>
-                                handleDraftSellPriceChange(
+                                handleDraftUnitMarginChange(
                                   item,
                                   Number.parseFloat(e.target.value) || 0,
                                 )
@@ -805,36 +873,49 @@ export function SalesAdminPortal({
                             />
                           </div>
                         </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-600 pt-1 border-t border-slate-200">
-                          <span>Unit Margin: {formatIdr(row.unitMarginAmount)}</span>
-                          <span className="font-mono font-medium text-slate-900">
-                            Items: {formatIdr(draft.unitSellingPriceIdr * item.quantity)}
-                          </span>
+
+                        <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-600 font-medium">
+                              Unit Selling Price (Excl. PPN):
+                            </span>
+                            <span className="font-mono font-bold text-slate-900 tabular-nums">
+                              {formatIdr(row.unitSellingPriceExclPpn)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span>
+                              COGS + Margin × {item.quantity} unit{item.quantity === 1 ? '' : 's'}
+                            </span>
+                            <span className="font-mono font-medium text-slate-800 tabular-nums">
+                              {formatIdr(row.itemsLineTotal)}
+                            </span>
+                          </div>
                         </div>
                       </div>
 
-                      {/* Smart Shipping Calculator */}
+                      {/* Step B: Warehouse Shipping Calculation */}
                       <div className="lg:col-span-7 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                             <Truck className="w-3.5 h-3.5 text-slate-600" />
-                            <span>Smart Shipping Cost Calculator</span>
+                            <span>Step B — Warehouse Shipping Calculation</span>
                           </div>
                           {!isWarehouse && (
                             <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-emerald-50 text-emerald-800 border-emerald-200">
-                              Included / Non-Physical — Rp 0
+                              Dropship / Non-Physical (No Extra Shipping)
                             </span>
                           )}
                         </div>
 
                         {!isWarehouse ? (
-                          <div className="flex items-center justify-between py-2 text-xs text-slate-600">
+                          <div className="flex items-center justify-between py-3 px-3 bg-white border border-slate-200 rounded-lg text-xs text-slate-600">
                             <span>
                               {item.isNonPhysical || item.shippingType === 'NON_PHYSICAL'
-                                ? 'Digital / Cloud item requires no physical freight.'
-                                : 'Direct Dropship item already includes vendor shipping in COGS.'}
+                                ? 'Software / Non-Physical item requires no warehouse freight.'
+                                : 'Direct Dropship item includes vendor delivery in Unit COGS.'}
                             </span>
-                            <span className="font-mono font-bold text-slate-900 tabular-nums">
+                            <span className="font-mono font-bold text-slate-900 tabular-nums shrink-0 ml-3">
                               Rp 0
                             </span>
                           </div>
@@ -851,7 +932,7 @@ export function SalesAdminPortal({
                               </div>
                               <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
                                 <span className="text-[10px] text-slate-500 block">
-                                  Actual Weight / Unit
+                                  Actual Weight (kg)
                                 </span>
                                 <span className="font-mono font-medium text-slate-800 tabular-nums">
                                   {item.weightKg.toFixed(2)} kg
@@ -859,7 +940,7 @@ export function SalesAdminPortal({
                               </div>
                               <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
                                 <span className="text-[10px] text-slate-500 block">
-                                  Volumetric / Unit
+                                  Volumetric ((L×W×H)/6000)
                                 </span>
                                 <span className="font-mono font-medium text-slate-800 tabular-nums">
                                   {row.volumetricWeightUnit.toFixed(2)} kg
@@ -867,7 +948,7 @@ export function SalesAdminPortal({
                               </div>
                               <div className="bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1.5">
                                 <span className="text-[10px] text-sky-700 block">
-                                  Chargeable (×{item.quantity})
+                                  Total Chargeable (×{item.quantity})
                                 </span>
                                 <span className="font-mono font-bold text-sky-900 tabular-nums">
                                   {row.chargeableWeightTotal.toFixed(2)} kg
@@ -877,13 +958,31 @@ export function SalesAdminPortal({
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                               <div>
-                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                  Shipping Rate per kg (IDR)
-                                </label>
+                                <div className="flex items-center justify-between gap-2 mb-1">
+                                  <label className="block text-[11px] font-medium text-slate-600">
+                                    Shipping Rate per kg (IDR)
+                                  </label>
+                                  <label className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={draft.useManualShippingOverride}
+                                      onChange={(e) =>
+                                        handleToggleManualShippingOverride(
+                                          item.id,
+                                          e.target.checked,
+                                          row.rateCalculatedShipping,
+                                        )
+                                      }
+                                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                    />
+                                    <span>Lump-Sum Override</span>
+                                  </label>
+                                </div>
                                 <input
                                   type="number"
                                   min={0}
                                   step={1000}
+                                  disabled={draft.useManualShippingOverride}
                                   value={draft.shippingRatePerKgIdr}
                                   onChange={(e) =>
                                     handleDraftShippingRateChange(
@@ -891,17 +990,41 @@ export function SalesAdminPortal({
                                       Number.parseFloat(e.target.value) || 0,
                                     )
                                   }
-                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 tabular-nums disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                                 />
                               </div>
 
-                              <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex items-center justify-between">
-                                <span className="text-[11px] text-slate-500">
-                                  Total Shipping Cost:
-                                </span>
-                                <span className="font-mono font-bold text-slate-900 text-xs tabular-nums">
-                                  {formatIdr(row.itemShippingCost)}
-                                </span>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  {draft.useManualShippingOverride
+                                    ? 'Manual Lump-Sum Shipping Cost (IDR)'
+                                    : 'Item Shipping Cost (Weight × Rate)'}
+                                </label>
+                                {draft.useManualShippingOverride ? (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={50000}
+                                    value={draft.manualShippingCostIdr}
+                                    onChange={(e) =>
+                                      handleManualShippingCostChange(
+                                        item.id,
+                                        Number.parseFloat(e.target.value) || 0,
+                                      )
+                                    }
+                                    className="w-full rounded-lg border border-blue-400 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                  />
+                                ) : (
+                                  <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 flex items-center justify-between">
+                                    <span className="text-[11px] text-slate-500 tabular-nums">
+                                      {row.chargeableWeightTotal.toFixed(2)} kg ×{' '}
+                                      {formatIdr(draft.shippingRatePerKgIdr)}
+                                    </span>
+                                    <span className="font-mono font-bold text-slate-900 text-xs tabular-nums">
+                                      {formatIdr(row.itemShippingCost)}
+                                    </span>
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -909,14 +1032,16 @@ export function SalesAdminPortal({
                       </div>
                     </div>
 
-                    {/* Line Total Footer */}
+                    {/* Step C: Line Item Subtotal (Exclude PPN) */}
                     <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="text-slate-500 font-mono">
-                        ({formatIdr(item.cogsIdr)} COGS + {formatIdr(row.unitMarginAmount)} Margin) ×{' '}
-                        {item.quantity} + {formatIdr(row.itemShippingCost)} Shipping
+                        ({formatIdr(row.unitSellingPriceExclPpn)} Unit Sell × {item.quantity}) +{' '}
+                        {formatIdr(row.itemShippingCost)} Shipping
                       </span>
                       <div className="flex items-center gap-2">
-                        <span className="text-slate-600 font-medium">Final Line Total:</span>
+                        <span className="text-slate-600 font-medium">
+                          Line Subtotal (Excl. PPN):
+                        </span>
                         <span className="text-sm font-mono font-bold text-blue-700 tabular-nums">
                           {formatIdr(row.finalLineTotal)}
                         </span>
@@ -927,53 +1052,127 @@ export function SalesAdminPortal({
               })}
             </div>
 
-            {/* Grand Total & Publish Action Bar */}
-            <div className="pt-4 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
-                <div className="flex items-center gap-1.5">
-                  <Package className="w-4 h-4 text-slate-400" />
-                  <span>
-                    Items Subtotal:{' '}
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {formatIdr(itemsSellingSubtotal)}
-                    </span>
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Truck className="w-4 h-4 text-slate-400" />
-                  <span>
-                    Shipping Total:{' '}
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {formatIdr(totalShippingCost)}
-                    </span>
-                  </span>
-                </div>
-                {includeTaxPpn && (
+            {/* Step D: Quotation Tax (PPN) & Grand Total Summary */}
+            <div className="pt-5 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    PPN 11%:{' '}
+                    <div className="text-xs font-semibold text-slate-900">
+                      Step D — Quotation Tax (PPN / VAT) Configuration
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Default 11% PPN applied on Total Subtotal (Excl. PPN). Set 0% for tax-exempt customers.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="w-36">
+                    <label
+                      htmlFor="builder-ppn-rate"
+                      className="block text-[11px] font-medium text-slate-600 mb-1"
+                    >
+                      PPN (VAT) Rate (%)
+                    </label>
+                    <input
+                      id="builder-ppn-rate"
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.5"
+                      value={ppnRate}
+                      onChange={(e) => {
+                        const val = Number.parseFloat(e.target.value);
+                        setPpnRate(Number.isFinite(val) ? Math.max(0, Math.min(100, val)) : 0);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono font-semibold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setPpnRate(11)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                        normalizedPpnRate === 11
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      11% Standard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPpnRate(0)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                        normalizedPpnRate === 0
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      0% Tax-Exempt
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-200 text-xs text-slate-600">
+                  <div className="flex items-center gap-1.5">
+                    <Package className="w-3.5 h-3.5 text-slate-400" />
+                    <span>
+                      Items Base:{' '}
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                        {formatIdr(itemsSellingSubtotal)}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5 text-slate-400" />
+                    <span>
+                      Shipping Total:{' '}
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                        {formatIdr(totalShippingCost)}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Total Subtotal (Exclude PPN)</span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {formatIdr(combinedSubtotalExclPpn)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>
+                      PPN ({normalizedPpnRate}%{normalizedPpnRate === 0 ? ' — Tax-Exempt' : ''})
+                    </span>
                     <span className="font-mono font-semibold text-slate-900 tabular-nums">
                       {formatIdr(ppnAmount)}
                     </span>
                   </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="text-right">
-                  <div className="text-[11px] text-slate-500">Customer Grand Total (IDR)</div>
-                  <div className="text-xl font-mono font-bold text-blue-700 tabular-nums">
-                    {formatIdr(grandTotal)}
+                  <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between">
+                    <span className="text-sm font-display font-bold text-slate-900">
+                      Grand Total Quotation (Include PPN)
+                    </span>
+                    <span className="text-xl font-mono font-bold text-blue-700 tabular-nums">
+                      {formatIdr(grandTotalInclPpn)}
+                    </span>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handlePublishAndDownload}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shadow-sm"
-                >
-                  <FileDown className="w-4 h-4" />
-                  <span>Generate & Publish Quotation PDF</span>
-                </button>
+                <div className="pt-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handlePublishAndDownload}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shadow-sm"
+                  >
+                    <FileDown className="w-4 h-4" />
+                    <span>Generate & Publish Quotation PDF</span>
+                  </button>
+                </div>
               </div>
             </div>
           </section>

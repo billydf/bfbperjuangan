@@ -115,17 +115,25 @@ export function QuotationPreviewModal({
 
   const isPartialBatch = selectedItems.length > 0 && selectedItems.length < items.length;
 
-  const subtotal = selectedItems.reduce(
-    (acc, item) => acc + (item.sellingPriceIdr || 0) * item.quantity,
-    0,
-  );
+  const activePpnRate = existingBatch
+    ? existingBatch.ppn_rate ?? existingBatch.ppnRate ?? (includePpn ? 11 : 0)
+    : includePpn
+    ? 11
+    : 0;
+
+  const subtotal = selectedItems.reduce((acc, item) => {
+    const ship = item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+    return acc + (item.sellingPriceIdr || 0) * item.quantity + ship;
+  }, 0);
   const totalCogs = selectedItems.reduce(
     (acc, item) => acc + (item.cogsIdr || 0) * item.quantity,
     0,
   );
-  const ppnAmount = includePpn ? Math.round(subtotal * 0.11) : 0;
+  const ppnAmount = includePpn ? Math.round(subtotal * (activePpnRate / 100)) : 0;
   const grandTotal = subtotal + ppnAmount;
-  const estimatedGrossMargin = subtotal - totalCogs;
+  const estimatedGrossMargin =
+    selectedItems.reduce((acc, item) => acc + (item.sellingPriceIdr || 0) * item.quantity, 0) -
+    totalCogs;
 
   const validityDates = selectedItems.map((i) => i.priceValidUntil).filter(Boolean).sort();
   const earliestValidity = validityDates[0] ?? '';
@@ -450,14 +458,16 @@ export function QuotationPreviewModal({
                       <th className="py-2.5 px-3 text-right w-16">Qty</th>
                       <th className="py-2.5 px-3 text-right w-36 no-print">Internal COGS</th>
                       <th className="py-2.5 px-3 text-right w-24 no-print">Margin %</th>
-                      <th className="py-2.5 px-3 text-right w-40">Unit Price (IDR)</th>
-                      <th className="py-2.5 px-3 text-right w-40">Line Total (IDR)</th>
+                      <th className="py-2.5 px-3 text-right w-36">Unit Price (Excl. PPN)</th>
+                      <th className="py-2.5 px-3 text-right w-28">Shipping</th>
+                      <th className="py-2.5 px-3 text-right w-40">Line Total (Excl. PPN)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-xs">
                     {selectedItems.map((item, idx) => {
                       const unitSell = item.sellingPriceIdr || 0;
-                      const lineTotal = unitSell * item.quantity;
+                      const shipCost = item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+                      const lineTotal = unitSell * item.quantity + shipCost;
                       return (
                         <tr key={item.id} className="align-top">
                           <td className="py-3 px-3 font-mono text-slate-500 tabular-nums">
@@ -512,6 +522,13 @@ export function QuotationPreviewModal({
                               className="w-32 text-right rounded border border-slate-300 px-2 py-1 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600 no-print"
                             />
                           </td>
+                          <td className="py-3 px-3 text-right font-mono text-slate-700 tabular-nums">
+                            {shipCost > 0
+                              ? formatIdr(shipCost)
+                              : item.shippingType === 'DIRECT_DROPSHIP'
+                              ? 'Included'
+                              : 'Rp 0'}
+                          </td>
                           <td className="py-3 px-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
                             {formatIdr(lineTotal)}
                           </td>
@@ -527,9 +544,14 @@ export function QuotationPreviewModal({
                 <div className="text-xs text-slate-600 space-y-1.5 max-w-md">
                   <div className="font-semibold text-slate-900">Commercial Terms & Conditions</div>
                   <p>1. All prices quoted in Indonesian Rupiah (IDR).</p>
-                  <p>2. Delivery schedule and warranty follow manufacturer SLA noted per line item.</p>
                   <p>
-                    3. Purchase Order (PO) to be addressed to PT BFBPerjuangan Teknologi Nusantara.
+                    {activePpnRate > 0
+                      ? `2. Line prices exclude PPN; prices include ${activePpnRate}% PPN as detailed above.`
+                      : '2. Prices exclude PPN (0% PPN / Tax-Exempt status applies as detailed above).'}
+                  </p>
+                  <p>3. Delivery schedule and warranty follow manufacturer SLA noted per line item.</p>
+                  <p>
+                    4. Purchase Order (PO) to be addressed to PT BFBPerjuangan Teknologi Nusantara.
                   </p>
 
                   <div className="mt-4 pt-3 border-t border-slate-200 text-[11px] text-slate-500 no-print">
@@ -542,23 +564,23 @@ export function QuotationPreviewModal({
                   </div>
                 </div>
 
-                <div className="w-full sm:w-80 border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50">
+                <div className="w-full sm:w-84 border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50">
                   <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>Subtotal</span>
+                    <span>Subtotal (Exclude PPN)</span>
                     <span className="font-mono font-medium text-slate-900 tabular-nums">
                       {formatIdr(subtotal)}
                     </span>
                   </div>
-                  {includePpn && (
-                    <div className="flex items-center justify-between text-xs text-slate-600">
-                      <span>PPN (11%)</span>
-                      <span className="font-mono font-medium text-slate-900 tabular-nums">
-                        {formatIdr(ppnAmount)}
-                      </span>
-                    </div>
-                  )}
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>
+                      {activePpnRate > 0 ? `PPN (${activePpnRate}%)` : 'PPN (0% - Tax Exempt)'}
+                    </span>
+                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                      {formatIdr(ppnAmount)}
+                    </span>
+                  </div>
                   <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between text-sm font-display font-bold text-slate-900">
-                    <span>Total Quotation</span>
+                    <span>Grand Total (Include PPN)</span>
                     <span className="font-mono text-blue-700 tabular-nums">
                       {formatIdr(grandTotal)}
                     </span>

@@ -115,8 +115,10 @@ export interface RfqItem {
   targetMarginAmountIdr?: number;
   salesAdminRequestNote?: string;
   shippingRatePerKgIdr?: number;
+  shippingManualOverride?: boolean;
   chargeableWeightKg?: number;
   shippingCostTotalIdr?: number;
+  shipping_cost?: number;
   finalLineTotalIdr?: number;
 
   // Sales quotation & negotiation fields
@@ -161,11 +163,16 @@ export interface QuotationBatch {
   createdAt: string;
   validUntil?: string;
   includeTaxPpn: boolean;
+  ppnRate?: number;
   itemIds: string[];
   subtotalIdr: number;
   shippingTotalIdr?: number;
   ppnIdr: number;
   totalIdr: number;
+  subtotal_excl_ppn?: number;
+  ppn_rate?: number;
+  ppn_amount?: number;
+  grand_total_incl_ppn?: number;
   salesAdminId?: string;
   salesAdminName?: string;
   salesAdminEmail?: string;

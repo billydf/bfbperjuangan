@@ -675,6 +675,7 @@ export default function App() {
     requestId: string;
     updatedItems: RfqItem[];
     includeTaxPpn: boolean;
+    ppnRate: number;
     subtotalIdr: number;
     shippingTotalIdr: number;
     ppnIdr: number;
@@ -699,11 +700,16 @@ export default function App() {
       createdAt: now,
       validUntil: validDates[0] || undefined,
       includeTaxPpn: payload.includeTaxPpn,
+      ppnRate: payload.ppnRate,
       itemIds: targetReq.itemIds,
       subtotalIdr: payload.subtotalIdr,
       shippingTotalIdr: payload.shippingTotalIdr,
       ppnIdr: payload.ppnIdr,
       totalIdr: payload.totalIdr,
+      subtotal_excl_ppn: payload.subtotalIdr,
+      ppn_rate: payload.ppnRate,
+      ppn_amount: payload.ppnIdr,
+      grand_total_incl_ppn: payload.totalIdr,
       salesAdminId: currentUser.id,
       salesAdminName: currentUser.name,
       salesAdminEmail: currentUser.email,
@@ -779,11 +785,17 @@ export default function App() {
         );
 
         const batchItems = nextItems.filter((i) => selectedItemIds.includes(i.id));
-        const subtotalIdr = batchItems.reduce(
-          (sum, i) => sum + (i.sellingPriceIdr || 0) * i.quantity,
+        const shippingTotalIdr = batchItems.reduce(
+          (sum, i) => sum + (i.shippingCostTotalIdr || 0),
           0,
         );
-        const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * 0.11) : 0;
+        const subtotalIdr = batchItems.reduce(
+          (sum, i) =>
+            sum + ((i.sellingPriceIdr || 0) * i.quantity + (i.shippingCostTotalIdr || 0)),
+          0,
+        );
+        const ppnRate = includeTaxPpn ? 11 : 0;
+        const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
         const totalIdr = subtotalIdr + ppnIdr;
 
         const newBatch: QuotationBatch = {
@@ -792,10 +804,16 @@ export default function App() {
           batchNumber,
           createdAt: now,
           includeTaxPpn,
+          ppnRate,
           itemIds: selectedItemIds,
           subtotalIdr,
+          shippingTotalIdr,
           ppnIdr,
           totalIdr,
+          subtotal_excl_ppn: subtotalIdr,
+          ppn_rate: ppnRate,
+          ppn_amount: ppnIdr,
+          grand_total_incl_ppn: totalIdr,
         };
 
         const nextQuotations = [...r.quotations, newBatch];
@@ -834,17 +852,30 @@ export default function App() {
         const nextQuotations = r.quotations.map((b) => {
           if (b.id !== batchId) return b;
           const batchItems = updatedItems.filter((i) => b.itemIds.includes(i.id));
-          const subtotalIdr = batchItems.reduce(
-            (sum, i) => sum + (i.sellingPriceIdr || 0) * i.quantity,
+          const shippingTotalIdr = batchItems.reduce(
+            (sum, i) => sum + (i.shippingCostTotalIdr || 0),
             0,
           );
-          const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * 0.11) : 0;
+          const subtotalIdr = batchItems.reduce(
+            (sum, i) =>
+              sum + ((i.sellingPriceIdr || 0) * i.quantity + (i.shippingCostTotalIdr || 0)),
+            0,
+          );
+          const ppnRate = includeTaxPpn ? b.ppnRate && b.ppnRate > 0 ? b.ppnRate : 11 : 0;
+          const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
+          const totalIdr = subtotalIdr + ppnIdr;
           return {
             ...b,
             includeTaxPpn,
+            ppnRate,
+            shippingTotalIdr,
             subtotalIdr,
             ppnIdr,
-            totalIdr: subtotalIdr + ppnIdr,
+            totalIdr,
+            subtotal_excl_ppn: subtotalIdr,
+            ppn_rate: ppnRate,
+            ppn_amount: ppnIdr,
+            grand_total_incl_ppn: totalIdr,
           };
         });
 

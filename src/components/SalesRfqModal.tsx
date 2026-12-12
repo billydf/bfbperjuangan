@@ -464,7 +464,7 @@ export function SalesRfqModal({
                     {item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted' ? (
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100 text-xs">
                         <div>
-                          <span className="text-[11px] text-slate-500 block">Unit COGS (IDR)</span>
+                          <span className="text-[11px] text-slate-500 block">Unit COGS (Excl. PPN)</span>
                           <span className="font-mono font-semibold text-slate-900 tabular-nums">
                             {formatIdr(item.cogsIdr)}
                           </span>

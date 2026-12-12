@@ -135,17 +135,17 @@ export function downloadQuotationPdf(
   y += boxHeight + 7;
 
   // === ITEMIZED QUOTATION TABLE (NO COGS OR MARGIN EXPOSED) ===
-  // Columns: No | Description | Category | Qty | Unit Selling Price | Shipping | Line Total
+  // Columns: No | Description | Category | Qty | Unit Price (Excl. PPN) | Shipping | Line Total (Excl. PPN)
   const colWidths = {
-    no: 8,
-    desc: 64,
-    cat: 26,
-    qty: 12,
-    unit: 26,
-    ship: 22,
-    total: 24,
+    no: 7,
+    desc: 60,
+    cat: 24,
+    qty: 10,
+    unit: 28,
+    ship: 25,
+    total: 28,
   };
-  // Total = 8 + 64 + 26 + 12 + 26 + 22 + 24 = 182mm (matches contentWidth = 210 - 28)
+  // Total = 7 + 60 + 24 + 10 + 28 + 25 + 28 = 182mm (matches contentWidth = 210 - 28)
 
   const colX = {
     no: margin,
@@ -172,37 +172,39 @@ export function downloadQuotationPdf(
 
   const drawTableHeader = (yPos: number) => {
     doc.setFillColor(15, 23, 42);
-    doc.rect(margin, yPos, contentWidth, 8.5, 'F');
+    doc.rect(margin, yPos, contentWidth, 9, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.2);
     doc.setTextColor(255, 255, 255);
-    doc.text('No', colX.no + 2, yPos + 5.5);
-    doc.text('Item Description', colX.desc + 2, yPos + 5.5);
-    doc.text('Category', colX.cat + 2, yPos + 5.5);
-    doc.text('Qty', colX.qty + colWidths.qty - 2, yPos + 5.5, { align: 'right' });
-    doc.text('Unit Selling Price', colX.unit + colWidths.unit - 2, yPos + 5.5, {
+    doc.text('No', colX.no + 2, yPos + 5.8);
+    doc.text('Item Description', colX.desc + 2, yPos + 5.8);
+    doc.text('Category', colX.cat + 2, yPos + 5.8);
+    doc.text('Qty', colX.qty + colWidths.qty - 2, yPos + 5.8, { align: 'right' });
+    doc.text('Unit Price (Excl. PPN)', colX.unit + colWidths.unit - 2, yPos + 5.8, {
       align: 'right',
     });
-    doc.text('Shipping', colX.ship + colWidths.ship - 2, yPos + 5.5, { align: 'right' });
-    doc.text('Line Total', colX.total + colWidths.total - 2, yPos + 5.5, { align: 'right' });
-    return yPos + 8.5;
+    doc.text('Shipping/Handling', colX.ship + colWidths.ship - 2, yPos + 5.8, {
+      align: 'right',
+    });
+    doc.text('Line Total (Excl. PPN)', colX.total + colWidths.total - 2, yPos + 5.8, {
+      align: 'right',
+    });
+    return yPos + 9;
   };
 
   y = drawTableHeader(y);
 
-  let computedSubtotalBeforeTax = 0;
-  let computedShippingTotal = 0;
+  let computedSubtotalExclPpn = 0;
 
   batchItems.forEach((item, idx) => {
     const unitSell = item.sellingPriceIdr || 0;
-    const shipCost = item.shippingCostTotalIdr || 0;
+    const shipCost = item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
     const lineTotal =
       item.finalLineTotalIdr && item.finalLineTotalIdr > 0
         ? item.finalLineTotalIdr
         : unitSell * item.quantity + shipCost;
 
-    computedSubtotalBeforeTax += lineTotal;
-    computedShippingTotal += shipCost;
+    computedSubtotalExclPpn += lineTotal;
 
     const descLines = doc.splitTextToSize(item.title, colWidths.desc - 4);
     const noteLine = item.productNotes
@@ -211,7 +213,7 @@ export function downloadQuotationPdf(
     const totalDescLines = descLines.length + noteLine.length;
     const rowHeight = Math.max(11, totalDescLines * 3.8 + 5);
 
-    if (y + rowHeight > pageHeight - 52) {
+    if (y + rowHeight > pageHeight - 58) {
       doc.addPage();
       y = 18;
       y = drawTableHeader(y);
@@ -242,7 +244,7 @@ export function downloadQuotationPdf(
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
+    doc.setFontSize(7.6);
     doc.setTextColor(51, 65, 85);
     const catLines = doc.splitTextToSize(item.category, colWidths.cat - 3);
     doc.text(catLines, colX.cat + 2, y + 5.2);
@@ -255,8 +257,6 @@ export function downloadQuotationPdf(
         ? formatIdr(shipCost)
         : item.shippingType === 'DIRECT_DROPSHIP'
         ? 'Included'
-        : item.isNonPhysical || item.shippingType === 'NON_PHYSICAL'
-        ? 'Rp 0'
         : 'Rp 0';
     doc.text(shippingLabel, colX.ship + colWidths.ship - 2, y + 5.2, { align: 'right' });
 
@@ -270,16 +270,22 @@ export function downloadQuotationPdf(
   });
 
   y += 8;
-  if (y > pageHeight - 58) {
+  if (y > pageHeight - 62) {
     doc.addPage();
     y = 20;
   }
 
   // === TOTALS & COMMERCIAL TERMS ===
-  const subtotalBeforeShipping = computedSubtotalBeforeTax - computedShippingTotal;
-  const effectiveSubtotal = batch.subtotalIdr || computedSubtotalBeforeTax;
-  const effectivePpn = batch.ppnIdr ?? (batch.includeTaxPpn ? Math.round(effectiveSubtotal * 0.11) : 0);
-  const effectiveTotal = batch.totalIdr || effectiveSubtotal + effectivePpn;
+  const effectiveSubtotal =
+    batch.subtotal_excl_ppn ?? batch.subtotalIdr ?? computedSubtotalExclPpn;
+  const effectivePpnRate =
+    batch.ppn_rate ?? batch.ppnRate ?? (batch.includeTaxPpn ? 11 : 0);
+  const effectivePpn =
+    batch.ppn_amount ??
+    batch.ppnIdr ??
+    Math.round(effectiveSubtotal * (effectivePpnRate / 100));
+  const effectiveTotal =
+    batch.grand_total_incl_ppn ?? batch.totalIdr ?? effectiveSubtotal + effectivePpn;
 
   // Left: Commercial Terms
   doc.setFont('helvetica', 'bold');
@@ -288,62 +294,60 @@ export function downloadQuotationPdf(
   doc.text('Commercial Terms & Conditions', margin, y + 4);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
+  doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
   const terms = [
     '1. All prices are quoted in Indonesian Rupiah (IDR).',
-    '2. Physical Direct Dropship items include standard delivery in unit price.',
-    '3. Delivery schedule & warranty follow principal SLA per line item.',
+    effectivePpnRate > 0
+      ? `2. Line prices exclude PPN; prices include ${effectivePpnRate}% PPN as detailed above.`
+      : '2. Prices exclude PPN (0% PPN / Tax-Exempt status applies as detailed above).',
+    '3. Direct Dropship items include standard delivery; warehouse shipping is itemized.',
+    '4. Delivery schedule & warranty follow principal SLA per line item.',
     validUntil
-      ? `4. Quotation remains valid until ${formatDisplayDate(validUntil)}.`
-      : '4. Quotation validity is subject to principal stock confirmation.',
-    '5. Address Purchase Order (PO) to PT BFBPerjuangan Teknologi Nusantara.',
+      ? `5. Quotation remains valid until ${formatDisplayDate(validUntil)}.`
+      : '5. Quotation validity is subject to principal stock confirmation.',
+    '6. Address Purchase Order (PO) to PT BFBPerjuangan Teknologi Nusantara.',
   ];
   terms.forEach((line, i) => {
-    doc.text(line, margin, y + 10 + i * 4.5);
+    const wrapped = doc.splitTextToSize(line, contentWidth - 88);
+    doc.text(wrapped[0] || line, margin, y + 10 + i * 4.5);
   });
 
   // Right: Financial Summary Box
-  const sumWidth = 76;
+  const sumWidth = 82;
   const sumX = pageWidth - margin - sumWidth;
-  const sumHeight = batch.includeTaxPpn ? 33 : 27;
+  const sumHeight = 30;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
   doc.roundedRect(sumX, y, sumWidth, sumHeight, 2, 2, 'FD');
 
-  let sy = y + 6;
+  let sy = y + 6.5;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.setTextColor(71, 85, 105);
-  doc.text('Items Subtotal', sumX + 4, sy);
+  doc.text('Subtotal (Exclude PPN)', sumX + 4, sy);
   doc.setTextColor(15, 23, 42);
-  doc.text(formatIdr(subtotalBeforeShipping), sumX + sumWidth - 4, sy, { align: 'right' });
+  doc.text(formatIdr(effectiveSubtotal), sumX + sumWidth - 4, sy, { align: 'right' });
 
-  sy += 5.5;
+  sy += 5.8;
   doc.setTextColor(71, 85, 105);
-  doc.text('Shipping & Handling', sumX + 4, sy);
+  doc.text(
+    effectivePpnRate > 0 ? `PPN (${effectivePpnRate}%)` : 'PPN (0% - Tax Exempt)',
+    sumX + 4,
+    sy,
+  );
   doc.setTextColor(15, 23, 42);
-  doc.text(formatIdr(batch.shippingTotalIdr ?? computedShippingTotal), sumX + sumWidth - 4, sy, {
-    align: 'right',
-  });
+  doc.text(formatIdr(effectivePpn), sumX + sumWidth - 4, sy, { align: 'right' });
 
-  if (batch.includeTaxPpn) {
-    sy += 5.5;
-    doc.setTextColor(71, 85, 105);
-    doc.text('PPN (11%)', sumX + 4, sy);
-    doc.setTextColor(15, 23, 42);
-    doc.text(formatIdr(effectivePpn), sumX + sumWidth - 4, sy, { align: 'right' });
-  }
-
-  sy += 3.5;
+  sy += 3.8;
   doc.setDrawColor(203, 213, 225);
   doc.line(sumX + 4, sy, sumX + sumWidth - 4, sy);
 
-  sy += 6;
+  sy += 6.5;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
+  doc.setFontSize(9.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('Grand Total', sumX + 4, sy);
+  doc.text('Grand Total (Include PPN)', sumX + 4, sy);
   doc.setTextColor(29, 78, 216);
   doc.text(formatIdr(effectiveTotal), sumX + sumWidth - 4, sy, { align: 'right' });
 
