@@ -46,6 +46,8 @@ export type RfqStatus =
   | 'Win'
   | 'Loss';
 
+export type UserStatus = 'Active' | 'Pending Activation';
+
 export interface AppUser {
   id: string;
   name: string;
@@ -53,6 +55,7 @@ export interface AppUser {
   password?: string;
   role: UserRole;
   title: string;
+  status?: UserStatus;
   // Sales hierarchy
   sector?: SalesSector;
   sectors?: SalesSector[];
@@ -60,6 +63,21 @@ export interface AppUser {
   assignedCategories?: ProductCategory[];
   productGroup?: ProductGroup;
   productGroups?: ProductGroup[];
+}
+
+export type TeamsWebhookKey =
+  | 'webhook_hice'
+  | 'webhook_genind'
+  | 'webhook_sales_admin'
+  | 'webhook_sales'
+  | 'webhook_global';
+
+export interface TeamsWebhookSettings {
+  webhook_hice: string;
+  webhook_genind: string;
+  webhook_sales_admin: string;
+  webhook_sales: string;
+  webhook_global: string;
 }
 
 export interface Customer {

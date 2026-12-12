@@ -1,13 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Copy,
   Download,
   Edit3,
   Eye,
   EyeOff,
   FolderPlus,
+  Mail,
+  MessageSquareShare,
   Plus,
+  Save,
   Search,
+  Send,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -17,6 +22,12 @@ import {
   PRODUCT_GROUPS,
   SALES_SECTORS,
 } from '../data/seedData';
+import { EMPTY_WEBHOOK_SETTINGS, sendUserEmailInvite } from '../lib/supabaseData';
+import {
+  TEAMS_WEBHOOK_CHANNELS,
+  testTeamsWebhookChannel,
+  validateTeamsWebhookUrl,
+} from '../lib/teamsWebhook';
 import {
   AppUser,
   ProductCategoryConfig,
@@ -24,6 +35,8 @@ import {
   RFQ,
   SalesSector,
   SectorAccessMode,
+  TeamsWebhookKey,
+  TeamsWebhookSettings,
   UserRole,
 } from '../types/rfq';
 import {
@@ -37,7 +50,7 @@ import {
 } from '../utils/formatters';
 import { StatusBadge } from './StatusBadge';
 
-export type SuperAdminTab = 'overview' | 'users' | 'categories';
+export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams';
 
 interface SuperAdminConsoleProps {
   activeTab: SuperAdminTab;
@@ -45,6 +58,10 @@ interface SuperAdminConsoleProps {
   allRfqs: RFQ[];
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
+  webhookSettings?: TeamsWebhookSettings;
+  onSaveWebhookSettings?: (
+    settings: TeamsWebhookSettings,
+  ) => Promise<{ ok: boolean; error?: string }>;
   onSelectRfq: (rfq: RFQ) => void;
   onSaveUser: (user: AppUser, isNew: boolean) => void;
   onSaveCategory: (
@@ -86,6 +103,8 @@ export function SuperAdminConsole({
   allRfqs,
   users,
   categoryConfigs,
+  webhookSettings = EMPTY_WEBHOOK_SETTINGS,
+  onSaveWebhookSettings,
   onSelectRfq,
   onSaveUser,
   onSaveCategory,
@@ -105,6 +124,13 @@ export function SuperAdminConsole({
   const [userSearch, setUserSearch] = useState('');
   const [editingUser, setEditingUser] = useState<AppUser | null>(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+  const [inviteBanner, setInviteBanner] = useState<{
+    email: string;
+    activationUrl: string;
+    sentViaEmail: boolean;
+    note?: string;
+  } | null>(null);
+  const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
 
   // User Form State
   const [uName, setUName] = useState('');
@@ -130,6 +156,22 @@ export function SuperAdminConsole({
   const [cRestrictedSector, setCRestrictedSector] = useState<SalesSector>('Pupuk');
   const [cAssignedPicIds, setCAssignedPicIds] = useState<string[]>([]);
   const [cFormError, setCFormError] = useState('');
+
+  // === TAB 4: MICROSOFT TEAMS INTEGRATION STATE ===
+  const [draftWebhooks, setDraftWebhooks] = useState<TeamsWebhookSettings>(webhookSettings);
+  const [savingWebhooks, setSavingWebhooks] = useState(false);
+  const [webhookSaveStatus, setWebhookSaveStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [testingKey, setTestingKey] = useState<TeamsWebhookKey | null>(null);
+  const [testResults, setTestResults] = useState<
+    Partial<Record<TeamsWebhookKey, { ok: boolean; note: string }>>
+  >({});
+
+  useEffect(() => {
+    setDraftWebhooks(webhookSettings);
+  }, [webhookSettings]);
 
   // Dynamic sector list across seed + users + RFQs + categories
   const availableSectors = useMemo(() => {
@@ -453,6 +495,7 @@ export function SuperAdminConsole({
         ? 'Head of B2B — Global Executive Overview (Read-Only)'
         : 'Global System & Procurement Administrator';
 
+    const isNew = !editingUser;
     const nextUser: AppUser = {
       id: editingUser?.id ?? `user-${Date.now()}`,
       name: trimmedName,
@@ -460,6 +503,7 @@ export function SuperAdminConsole({
       password: uPassword.trim() || DEFAULT_USER_PASSWORD,
       role: uRole,
       title: uTitle.trim() || defaultTitle,
+      status: isNew ? 'Pending Activation' : editingUser?.status ?? 'Active',
       sector: uRole === 'SALES' ? effectiveSector : uRole === 'SALES_MANAGER' ? uSectors[0] : undefined,
       sectors:
         uRole === 'SALES_MANAGER' || uRole === 'VP_SALES' ? uSectors : undefined,
@@ -476,8 +520,80 @@ export function SuperAdminConsole({
       assignedCategories: uRole === 'PRODUCT_PIC' ? uAssignedCategories : undefined,
     };
 
-    onSaveUser(nextUser, !editingUser);
+    onSaveUser(nextUser, isNew);
     setIsUserModalOpen(false);
+
+    if (isNew) {
+      const activationUrl = `${window.location.origin}/activate-account?email=${encodeURIComponent(
+        nextUser.email,
+      )}`;
+      void sendUserEmailInvite(nextUser.email).then((res) => {
+        setInviteBanner({
+          email: nextUser.email,
+          activationUrl,
+          sentViaEmail: res.sent,
+          note: res.error,
+        });
+      });
+    }
+  };
+
+  const getActivationUrlForEmail = (emailAddr: string) =>
+    `${window.location.origin}/activate-account?email=${encodeURIComponent(emailAddr)}`;
+
+  const handleCopyActivationLink = (user: AppUser) => {
+    const url = getActivationUrlForEmail(user.email);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url);
+    }
+    setCopiedUserId(user.id);
+    setTimeout(() => {
+      setCopiedUserId((prev) => (prev === user.id ? null : prev));
+    }, 2500);
+  };
+
+  const handleSaveWebhooksSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWebhookSaveStatus(null);
+    for (const channel of TEAMS_WEBHOOK_CHANNELS) {
+      const check = validateTeamsWebhookUrl(draftWebhooks[channel.key]);
+      if (!check.valid) {
+        setWebhookSaveStatus({
+          ok: false,
+          message: `${channel.label}: ${check.error}`,
+        });
+        return;
+      }
+    }
+
+    setSavingWebhooks(true);
+    if (onSaveWebhookSettings) {
+      const res = await onSaveWebhookSettings(draftWebhooks);
+      setWebhookSaveStatus({
+        ok: res.ok,
+        message: res.ok
+          ? 'Microsoft Teams Webhook URLs saved to system_settings.'
+          : res.error || 'Failed to save webhook URLs.',
+      });
+    } else {
+      setWebhookSaveStatus({
+        ok: true,
+        message: 'Microsoft Teams Webhook URLs saved locally.',
+      });
+    }
+    setSavingWebhooks(false);
+  };
+
+  const handleTestWebhook = async (key: TeamsWebhookKey) => {
+    const channel = TEAMS_WEBHOOK_CHANNELS.find((c) => c.key === key);
+    if (!channel) return;
+    setTestingKey(key);
+    const res = await testTeamsWebhookChannel(channel, draftWebhooks[key]);
+    setTestingKey(null);
+    setTestResults((prev) => ({
+      ...prev,
+      [key]: res,
+    }));
   };
 
   // === CATEGORY MODAL HANDLERS ===
@@ -1057,6 +1173,47 @@ export function SuperAdminConsole({
   if (activeTab === 'users') {
     return (
       <div className="space-y-6">
+        {inviteBanner && (
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-blue-950">
+              <Mail className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">
+                  User Created — {inviteBanner.email} (Pending Activation)
+                </div>
+                <p className="text-blue-800 mt-0.5">
+                  {inviteBanner.sentViaEmail
+                    ? 'Activation invitation email sent via Supabase Auth. You can also copy and share their activation link directly.'
+                    : inviteBanner.note ||
+                      'Share the activation link below so your colleague can set their password.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(inviteBanner.activationUrl);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy Activation Link</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInviteBanner(null)}
+                aria-label="Dismiss invitation banner"
+                className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -1064,7 +1221,7 @@ export function SuperAdminConsole({
                 User & Role Directory ({filteredUsers.length})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Add or edit Sales Reps, multi-category Product PICs, Managers, and VPs. Changes update the Quick-Login Switcher and active RFQ routing immediately.
+                Invite new colleagues via activation link or edit Sales Reps, multi-category Product PICs, Managers, and VPs.
               </p>
             </div>
 
@@ -1117,7 +1274,7 @@ export function SuperAdminConsole({
                   <th className="py-2.5 px-4">Name & Title</th>
                   <th className="py-2.5 px-4">Email</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Role</th>
-                  <th className="py-2.5 px-4">Sector / Division</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
                   <th className="py-2.5 px-4">Assigned Categories / Scope</th>
                   <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
                 </tr>
@@ -1137,6 +1294,8 @@ export function SuperAdminConsole({
                       ? `Groups: ${(user.productGroups ?? []).join(' · ')}`
                       : 'All Organization Scope';
 
+                  const isPending = user.status === 'Pending Activation';
+
                   return (
                     <tr key={user.id} className="hover:bg-slate-50 transition-colors">
                       <td className="py-3 px-4">
@@ -1149,19 +1308,48 @@ export function SuperAdminConsole({
                       <td className="py-3 px-4 whitespace-nowrap font-medium text-slate-800">
                         {ROLE_LABELS[user.role]}
                       </td>
-                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
-                        {user.sector || user.productGroup || 'Global'}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                            isPending
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          }`}
+                        >
+                          {isPending ? 'Pending Activation' : 'Active'}
+                        </span>
                       </td>
                       <td className="py-3 px-4 text-slate-700">{scopeText}</td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openEditUserModal(user)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          {isPending && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyActivationLink(user)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 cursor-pointer"
+                            >
+                              {copiedUserId === user.id ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy Activation Link</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEditUserModal(user)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1476,6 +1664,119 @@ export function SuperAdminConsole({
             </div>
           </div>
         )}
+      </div>
+    );
+  }
+
+  // ================= TAB 4: MICROSOFT TEAMS INTEGRATION =================
+  if (activeTab === 'teams') {
+    return (
+      <div className="space-y-6">
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
+                <MessageSquareShare className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-base font-display font-semibold text-slate-900">
+                  Microsoft Teams Workflows Webhook Integration
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure HTTPS Power Automate / Teams Workflows webhook URLs per division channel. Notifications fire automatically as Adaptive Cards without blocking RFQ updates.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveWebhooksSubmit} className="p-6 space-y-5">
+            {webhookSaveStatus && (
+              <div
+                className={`rounded-lg border px-4 py-3 text-xs font-medium ${
+                  webhookSaveStatus.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {webhookSaveStatus.message}
+              </div>
+            )}
+
+            <div className="space-y-4">
+              {TEAMS_WEBHOOK_CHANNELS.map((channel) => {
+                const value = draftWebhooks[channel.key];
+                const testResult = testResults[channel.key];
+                return (
+                  <div
+                    key={channel.key}
+                    className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor={`teams-${channel.key}`}
+                        className="text-xs font-semibold text-slate-900"
+                      >
+                        {channel.label}
+                      </label>
+                      <span className="text-[11px] font-mono text-slate-500">{channel.key}</span>
+                    </div>
+                    <p className="text-xs text-slate-500">{channel.description}</p>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        id={`teams-${channel.key}`}
+                        type="url"
+                        value={value}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setDraftWebhooks((prev) => ({ ...prev, [channel.key]: nextVal }));
+                          setWebhookSaveStatus(null);
+                        }}
+                        placeholder={channel.placeholder}
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                      <button
+                        type="button"
+                        disabled={!value.trim() || testingKey === channel.key}
+                        onClick={() => void handleTestWebhook(channel.key)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap"
+                      >
+                        <Send className="w-3.5 h-3.5 text-blue-600" />
+                        <span>
+                          {testingKey === channel.key
+                            ? 'Sending...'
+                            : 'Send Test Notification'}
+                        </span>
+                      </button>
+                    </div>
+                    {testResult && (
+                      <div
+                        className={`text-xs font-medium ${
+                          testResult.ok ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {testResult.note}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-4 flex-wrap">
+              <span className="text-xs text-slate-500">
+                Stored securely in <span className="font-mono">system_settings</span>. Only HTTPS Teams/Workflow URLs are permitted.
+              </span>
+              <button
+                type="submit"
+                disabled={savingWebhooks}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingWebhooks ? 'Saving...' : 'Save Webhook Settings'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
       </div>
     );
   }

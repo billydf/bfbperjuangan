@@ -7,6 +7,7 @@ import {
   Inbox,
   LayoutDashboard,
   LogOut,
+  MessageSquareShare,
   RotateCcw,
   UserCog,
   Users,
@@ -173,6 +174,22 @@ export function Sidebar({
             >
               <FolderCog className="w-4 h-4 shrink-0" />
               <span>Manage Categories</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSelectSuperAdminTab('teams');
+                onCloseMobile();
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                superAdminTab === 'teams'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <MessageSquareShare className="w-4 h-4 shrink-0" />
+              <span>Teams Integration</span>
             </button>
           </>
         )}

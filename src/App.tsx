@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivateAccountPage } from './components/ActivateAccountPage';
 import { ExecutiveDashboard } from './components/ExecutiveDashboard';
 import { ExecutiveRfqDetailModal } from './components/ExecutiveRfqDetailModal';
 import { ExportReportModal } from './components/ExportReportModal';
@@ -23,6 +24,25 @@ import {
   INITIAL_CUSTOMERS,
   INITIAL_PRODUCT_CATEGORIES,
 } from './data/seedData';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+import {
+  EMPTY_WEBHOOK_SETTINGS,
+  fetchAllAppData,
+  saveWebhookSettingsInDb,
+  seedDatabaseWithInitialData,
+  subscribeToDatabaseChanges,
+  upsertCategoryInDb,
+  upsertCustomerInDb,
+  upsertRfqAndItemsInDb,
+  upsertUserInDb,
+} from './lib/supabaseData';
+import {
+  notifyTeamsOutcomeClosed,
+  notifyTeamsProductPriced,
+  notifyTeamsQuotationPublished,
+  notifyTeamsQuotationRequested,
+  notifyTeamsRfqSubmittedOrEdited,
+} from './lib/teamsWebhook';
 import {
   AppNotification,
   AppUser,
@@ -33,6 +53,7 @@ import {
   QuotationRequestItemConfig,
   RFQ,
   RfqItem,
+  TeamsWebhookSettings,
 } from './types/rfq';
 import { deriveRfqStatusFromItems, formatIdr, UnifiedStatusFilter } from './utils/formatters';
 
@@ -43,6 +64,7 @@ const STORAGE_KEYS = {
   currentUserId: 'bfbperjuangan_current_user_v7',
   users: 'bfbperjuangan_users_v8',
   categories: 'bfbperjuangan_categories_v5',
+  webhooks: 'bfbperjuangan_teams_webhooks_v1',
 };
 
 function loadFromStorage<T>(key: string, fallback: () => T): T {
@@ -69,6 +91,17 @@ export default function App() {
   const [categoryConfigs, setCategoryConfigs] = useState<ProductCategoryConfig[]>(() =>
     loadFromStorage(STORAGE_KEYS.categories, () => INITIAL_PRODUCT_CATEGORIES),
   );
+  const [webhookSettings, setWebhookSettings] = useState<TeamsWebhookSettings>(() =>
+    loadFromStorage(STORAGE_KEYS.webhooks, () => EMPTY_WEBHOOK_SETTINGS),
+  );
+  const [isDbEmpty, setIsDbEmpty] = useState(false);
+  const [isActivationRoute, setIsActivationRoute] = useState<boolean>(() => {
+    try {
+      return window.location.pathname === '/activate-account';
+    } catch {
+      return false;
+    }
+  });
   const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
     try {
       return localStorage.getItem(STORAGE_KEYS.currentUserId);
@@ -90,6 +123,51 @@ export default function App() {
   const [selectedRfqId, setSelectedRfqId] = useState<string | null>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const hydrateFromSupabase = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    const res = await fetchAllAppData();
+    if (!res.configured || !res.dbReady) return;
+
+    if (res.isEmpty) {
+      setIsDbEmpty(true);
+      setUsers([]);
+      setRfqs([]);
+      setCustomers([]);
+      setCategoryConfigs(res.categoryConfigs ?? []);
+      setWebhookSettings(res.webhookSettings ?? EMPTY_WEBHOOK_SETTINGS);
+      return;
+    }
+
+    setIsDbEmpty(false);
+    if (res.users) setUsers(res.users);
+    if (res.categoryConfigs && res.categoryConfigs.length > 0) {
+      setCategoryConfigs(res.categoryConfigs);
+    }
+    if (res.customers) setCustomers(res.customers);
+    if (res.rfqs) setRfqs(res.rfqs);
+    if (res.webhookSettings) setWebhookSettings(res.webhookSettings);
+  }, []);
+
+  useEffect(() => {
+    void hydrateFromSupabase();
+    const unsubscribe = subscribeToDatabaseChanges(() => {
+      void hydrateFromSupabase();
+    });
+    return unsubscribe;
+  }, [hydrateFromSupabase]);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsActivationRoute(true);
+      }
+    });
+    return () => {
+      authSub.subscription.unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -130,6 +208,14 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [categoryConfigs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.webhooks, JSON.stringify(webhookSettings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [webhookSettings]);
 
   useEffect(() => {
     try {
@@ -233,13 +319,35 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    if (supabase) {
+      void supabase.auth.signOut();
+    }
     setCurrentUserId(null);
     setSelectedRfqId(null);
     setIsExportModalOpen(false);
   };
 
+  const handleSeedDatabase = async (): Promise<{ ok: boolean; error?: string }> => {
+    const seedRfqs = buildSeedRfqs();
+    const res = await seedDatabaseWithInitialData({
+      users: ALL_USERS,
+      categories: INITIAL_PRODUCT_CATEGORIES,
+      customers: INITIAL_CUSTOMERS,
+      rfqs: seedRfqs,
+    });
+    if (!res.ok) return res;
+    setUsers(ALL_USERS);
+    setCategoryConfigs(INITIAL_PRODUCT_CATEGORIES);
+    setCustomers(INITIAL_CUSTOMERS);
+    setRfqs(seedRfqs);
+    setNotifications(buildSeedNotifications());
+    setIsDbEmpty(false);
+    return { ok: true };
+  };
+
   const handleResetDemoData = () => {
-    setRfqs(buildSeedRfqs());
+    const seedRfqs = buildSeedRfqs();
+    setRfqs(seedRfqs);
     setCustomers(INITIAL_CUSTOMERS);
     setNotifications(buildSeedNotifications());
     setUsers(ALL_USERS);
@@ -248,6 +356,15 @@ export default function App() {
     setProductStatusFilter('All');
     setSelectedRfqId(null);
     setIsExportModalOpen(false);
+    setIsDbEmpty(false);
+    if (isSupabaseConfigured) {
+      void seedDatabaseWithInitialData({
+        users: ALL_USERS,
+        categories: INITIAL_PRODUCT_CATEGORIES,
+        customers: INITIAL_CUSTOMERS,
+        rfqs: seedRfqs,
+      });
+    }
   };
 
   const pushNotifications = (newItems: AppNotification[]) => {
@@ -256,12 +373,21 @@ export default function App() {
 
   const handleAddCustomer = (customer: Customer) => {
     setCustomers((prev) => [...prev, customer]);
+    void upsertCustomerInDb(customer);
   };
 
   const handleSaveUser = (savedUser: AppUser, isNew: boolean) => {
     setUsers((prev) =>
       isNew ? [...prev, savedUser] : prev.map((u) => (u.id === savedUser.id ? savedUser : u)),
     );
+    void upsertUserInDb(savedUser);
+  };
+
+  const handleSaveWebhookSettings = async (
+    nextSettings: TeamsWebhookSettings,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setWebhookSettings(nextSettings);
+    return saveWebhookSettingsInDb(nextSettings);
   };
 
   const handleSaveCategory = (
@@ -275,39 +401,52 @@ export default function App() {
     setCategoryConfigs((prev) =>
       isNew ? [...prev, savedCat] : prev.map((c) => (c.id === savedCat.id ? savedCat : c)),
     );
+    void upsertCategoryInDb(savedCat);
 
     // Sync assignedCategories on Product PIC users
-    setUsers((prev) =>
-      prev.map((u) => {
-        if (u.role !== 'PRODUCT_PIC') return u;
-        const currentCats = (u.assignedCategories ?? []).filter(
-          (cat) => cat !== oldName && cat !== savedCat.name,
-        );
-        const nextCats = assignedPicIds.includes(u.id)
-          ? [...currentCats, savedCat.name]
-          : currentCats;
-        return {
-          ...u,
-          assignedCategories: nextCats,
-        };
-      }),
-    );
+    const updatedUsersList = users.map((u) => {
+      if (u.role !== 'PRODUCT_PIC') return u;
+      const currentCats = (u.assignedCategories ?? []).filter(
+        (cat) => cat !== oldName && cat !== savedCat.name,
+      );
+      const nextCats = assignedPicIds.includes(u.id)
+        ? [...currentCats, savedCat.name]
+        : currentCats;
+      const nextUser = {
+        ...u,
+        assignedCategories: nextCats,
+      };
+      void upsertUserInDb(nextUser);
+      return nextUser;
+    });
+    setUsers(updatedUsersList);
 
     // If category was renamed, update existing RFQ items so history stays connected
     if (oldName && oldName !== savedCat.name) {
       setRfqs((prev) =>
-        prev.map((rfq) => ({
-          ...rfq,
-          items: rfq.items.map((item) =>
-            item.category === oldName ? { ...item, category: savedCat.name } : item,
-          ),
-        })),
+        prev.map((rfq) => {
+          const nextRfq = {
+            ...rfq,
+            items: rfq.items.map((item) =>
+              item.category === oldName ? { ...item, category: savedCat.name } : item,
+            ),
+          };
+          void upsertRfqAndItemsInDb(nextRfq);
+          return nextRfq;
+        }),
       );
     }
   };
 
   const handleCreateRfq = (newRfq: RFQ) => {
     setRfqs((prev) => [newRfq, ...prev]);
+    void upsertRfqAndItemsInDb(newRfq);
+    void notifyTeamsRfqSubmittedOrEdited({
+      webhooks: webhookSettings,
+      rfq: newRfq,
+      categoryConfigs,
+      isEdit: false,
+    });
 
     const recipientIds = new Set<string>();
     for (const item of newRfq.items) {
@@ -411,25 +550,28 @@ export default function App() {
       target.quotationRequests,
     );
 
-    setRfqs((prev) =>
-      prev.map((r) =>
-        r.id === rfqId
-          ? {
-              ...r,
-              title: updatedTitle,
-              items: nextItems,
-              status: nextStatus,
-              ...(headerRefImage !== undefined
-                ? {
-                    referenceImageName: headerRefImage.referenceImageName,
-                    referenceImageUrl: headerRefImage.referenceImageUrl,
-                  }
-                : {}),
-              updatedAt: now,
-            }
-          : r,
-      ),
-    );
+    const updatedRfq: RFQ = {
+      ...target,
+      title: updatedTitle,
+      items: nextItems,
+      status: nextStatus,
+      ...(headerRefImage !== undefined
+        ? {
+            referenceImageName: headerRefImage.referenceImageName,
+            referenceImageUrl: headerRefImage.referenceImageUrl,
+          }
+        : {}),
+      updatedAt: now,
+    };
+
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
+    void notifyTeamsRfqSubmittedOrEdited({
+      webhooks: webhookSettings,
+      rfq: updatedRfq,
+      categoryConfigs,
+      isEdit: true,
+    });
 
     if (alerts.length > 0) {
       pushNotifications(alerts);
@@ -442,20 +584,18 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
-    setRfqs((prev) =>
-      prev.map((r) => {
-        if (r.id !== rfqId) return r;
-        const nextAccepted = r.acceptedByPicIds.includes(currentUser.id)
-          ? r.acceptedByPicIds
-          : [...r.acceptedByPicIds, currentUser.id];
-        return {
-          ...r,
-          status: r.status === 'Submitted' ? 'Accepted' : r.status,
-          acceptedByPicIds: nextAccepted,
-          updatedAt: now,
-        };
-      }),
-    );
+    const nextAccepted = target.acceptedByPicIds.includes(currentUser.id)
+      ? target.acceptedByPicIds
+      : [...target.acceptedByPicIds, currentUser.id];
+    const updatedRfq: RFQ = {
+      ...target,
+      status: target.status === 'Submitted' ? 'Accepted' : target.status,
+      acceptedByPicIds: nextAccepted,
+      updatedAt: now,
+    };
+
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
 
     pushNotifications([
       {
@@ -486,18 +626,21 @@ export default function App() {
       target.quotationRequests,
     );
 
-    setRfqs((prev) =>
-      prev.map((r) => {
-        if (r.id !== rfqId) return r;
-        return {
-          ...r,
-          status: nextStatus,
-          hasRevisionRequest: false,
-          items: updatedItems,
-          updatedAt: now,
-        };
-      }),
-    );
+    const updatedRfq: RFQ = {
+      ...target,
+      status: nextStatus,
+      hasRevisionRequest: false,
+      items: updatedItems,
+      updatedAt: now,
+    };
+
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
+    void notifyTeamsProductPriced({
+      webhooks: webhookSettings,
+      rfq: updatedRfq,
+      picName: currentUser.name,
+    });
 
     const isFollowUpAfterPartial =
       target.quotations.length > 0 && target.status === 'On-Going Negotiation (Partial)';
@@ -568,32 +711,38 @@ export default function App() {
     };
 
     const configMap = new Map(payload.itemConfigs.map((c) => [c.itemId, c]));
+    const nextItems = target.items.map((item) => {
+      const cfg = configMap.get(item.id);
+      if (!cfg) return item;
+      return {
+        ...item,
+        requestedMarginPercent: cfg.requestedMarginPercent,
+        targetMarginAmountIdr: cfg.targetMarginAmountIdr,
+        salesAdminRequestNote: cfg.salesNote,
+        markupPercent: cfg.requestedMarginPercent,
+        sellingPriceIdr: (item.cogsIdr || 0) + cfg.targetMarginAmountIdr,
+      };
+    });
 
-    setRfqs((prev) =>
-      prev.map((r) => {
-        if (r.id !== payload.rfqId) return r;
-        const nextItems = r.items.map((item) => {
-          const cfg = configMap.get(item.id);
-          if (!cfg) return item;
-          return {
-            ...item,
-            requestedMarginPercent: cfg.requestedMarginPercent,
-            targetMarginAmountIdr: cfg.targetMarginAmountIdr,
-            salesAdminRequestNote: cfg.salesNote,
-            markupPercent: cfg.requestedMarginPercent,
-            sellingPriceIdr: (item.cogsIdr || 0) + cfg.targetMarginAmountIdr,
-          };
-        });
-        return {
-          ...r,
-          status: 'Waiting Sales Admin',
-          includeTaxPpn: payload.includeTaxPpn,
-          quotationRequests: [...(r.quotationRequests ?? []), newReq],
-          items: nextItems,
-          updatedAt: now,
-        };
-      }),
-    );
+    const updatedRfq: RFQ = {
+      ...target,
+      status: 'Waiting Sales Admin',
+      includeTaxPpn: payload.includeTaxPpn,
+      quotationRequests: [...(target.quotationRequests ?? []), newReq],
+      items: nextItems,
+      updatedAt: now,
+    };
+
+    setRfqs((prev) => prev.map((r) => (r.id === payload.rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
+    void notifyTeamsQuotationRequested({
+      webhooks: webhookSettings,
+      rfq: updatedRfq,
+      quotationNumber: payload.quotationNumber,
+      itemCount: payload.selectedItemIds.length,
+      assignmentMode: payload.assignmentMode,
+      assignedAdminName: assignedSaUser?.name,
+    });
 
     const recipients =
       payload.assignmentMode === 'BROADCAST'
@@ -631,29 +780,26 @@ export default function App() {
     if (!target || !targetReq) return;
 
     const now = new Date().toISOString();
-
-    setRfqs((prev) =>
-      prev.map((r) => {
-        if (r.id !== rfqId) return r;
-        const nextReqs = (r.quotationRequests ?? []).map((q) =>
-          q.id === requestId
-            ? {
-                ...q,
-                status: 'Quotation In Progress' as const,
-                claimedBySalesAdminId: currentUser.id,
-                claimedBySalesAdminName: currentUser.name,
-                acceptedAt: now,
-              }
-            : q,
-        );
-        return {
-          ...r,
-          status: 'Quotation In Progress',
-          quotationRequests: nextReqs,
-          updatedAt: now,
-        };
-      }),
+    const nextReqs = (target.quotationRequests ?? []).map((q) =>
+      q.id === requestId
+        ? {
+            ...q,
+            status: 'Quotation In Progress' as const,
+            claimedBySalesAdminId: currentUser.id,
+            claimedBySalesAdminName: currentUser.name,
+            acceptedAt: now,
+          }
+        : q,
     );
+    const updatedRfq: RFQ = {
+      ...target,
+      status: 'Quotation In Progress',
+      quotationRequests: nextReqs,
+      updatedAt: now,
+    };
+
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
 
     pushNotifications([
       {
@@ -740,6 +886,12 @@ export default function App() {
     };
 
     setRfqs((prev) => prev.map((r) => (r.id === payload.rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
+    void notifyTeamsQuotationPublished({
+      webhooks: webhookSettings,
+      rfq: updatedRfq,
+      batch: newBatch,
+    });
 
     pushNotifications([
       {
@@ -825,7 +977,7 @@ export default function App() {
           r.quotationRequests,
         );
 
-        return {
+        const nextRfq: RFQ = {
           ...r,
           status: nextStatus,
           includeTaxPpn,
@@ -834,6 +986,8 @@ export default function App() {
           items: nextItems,
           updatedAt: now,
         };
+        void upsertRfqAndItemsInDb(nextRfq);
+        return nextRfq;
       }),
     );
   };
@@ -861,7 +1015,7 @@ export default function App() {
               sum + ((i.sellingPriceIdr || 0) * i.quantity + (i.shippingCostTotalIdr || 0)),
             0,
           );
-          const ppnRate = includeTaxPpn ? b.ppnRate && b.ppnRate > 0 ? b.ppnRate : 11 : 0;
+          const ppnRate = includeTaxPpn ? (b.ppnRate && b.ppnRate > 0 ? b.ppnRate : 11) : 0;
           const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
           const totalIdr = subtotalIdr + ppnIdr;
           return {
@@ -879,13 +1033,15 @@ export default function App() {
           };
         });
 
-        return {
+        const nextRfq: RFQ = {
           ...r,
           items: updatedItems,
           includeTaxPpn,
           quotations: nextQuotations,
           updatedAt: now,
         };
+        void upsertRfqAndItemsInDb(nextRfq);
+        return nextRfq;
       }),
     );
   };
@@ -900,18 +1056,14 @@ export default function App() {
     if (keptItems.length === 0) return;
 
     const now = new Date().toISOString();
-    setRfqs((prev) =>
-      prev.map((r) =>
-        r.id === rfqId
-          ? {
-              ...r,
-              items: keptItems,
-              status: 'On-Going Negotiation',
-              updatedAt: now,
-            }
-          : r,
-      ),
-    );
+    const updatedRfq: RFQ = {
+      ...target,
+      items: keptItems,
+      status: 'On-Going Negotiation',
+      updatedAt: now,
+    };
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
 
     const recipientIds = new Set<string>();
     for (const item of droppedItems) {
@@ -945,19 +1097,15 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
-    setRfqs((prev) =>
-      prev.map((r) =>
-        r.id === rfqId
-          ? {
-              ...r,
-              items: updatedItems,
-              hasRevisionRequest: true,
-              revisionSummary,
-              updatedAt: now,
-            }
-          : r,
-      ),
-    );
+    const updatedRfq: RFQ = {
+      ...target,
+      items: updatedItems,
+      hasRevisionRequest: true,
+      revisionSummary,
+      updatedAt: now,
+    };
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
 
     const flaggedItems = updatedItems.filter((i) => i.revisionRequested);
     const itemsToNotify = flaggedItems.length > 0 ? flaggedItems : updatedItems;
@@ -991,19 +1139,21 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
-    setRfqs((prev) =>
-      prev.map((r) =>
-        r.id === rfqId
-          ? {
-              ...r,
-              status: outcome,
-              winLossReason: reason,
-              hasRevisionRequest: false,
-              updatedAt: now,
-            }
-          : r,
-      ),
-    );
+    const updatedRfq: RFQ = {
+      ...target,
+      status: outcome,
+      winLossReason: reason,
+      hasRevisionRequest: false,
+      updatedAt: now,
+    };
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
+    void notifyTeamsOutcomeClosed({
+      webhooks: webhookSettings,
+      rfq: updatedRfq,
+      outcome,
+      reason,
+    });
 
     const recipientIds = new Set<string>();
     for (const item of target.items) {
@@ -1067,8 +1217,46 @@ export default function App() {
     }
   };
 
+  if (isActivationRoute) {
+    return (
+      <ActivateAccountPage
+        users={users}
+        onActivatedLogin={(activatedUser) => {
+          setUsers((prev) => {
+            const exists = prev.some((u) => u.id === activatedUser.id);
+            return exists
+              ? prev.map((u) => (u.id === activatedUser.id ? activatedUser : u))
+              : [...prev, activatedUser];
+          });
+          window.history.replaceState({}, '', '/');
+          setIsActivationRoute(false);
+          handleLogin(activatedUser);
+        }}
+        onBackToLogin={() => {
+          window.history.replaceState({}, '', '/');
+          setIsActivationRoute(false);
+        }}
+      />
+    );
+  }
+
   if (!currentUser) {
-    return <LoginPage users={users} onLogin={handleLogin} />;
+    return (
+      <LoginPage
+        users={users}
+        isDbEmpty={isDbEmpty}
+        onSeedDatabase={handleSeedDatabase}
+        onOpenActivation={(emailAddr) => {
+          window.history.replaceState(
+            {},
+            '',
+            `/activate-account?email=${encodeURIComponent(emailAddr)}`,
+          );
+          setIsActivationRoute(true);
+        }}
+        onLogin={handleLogin}
+      />
+    );
   }
 
   const isSales = currentUser.role === 'SALES';
@@ -1275,7 +1463,9 @@ export default function App() {
       ? 'Global RFQ & Performance Dashboard'
       : superAdminTab === 'users'
       ? 'Manage Users & Role Assignments'
-      : 'Manage Product Categories'
+      : superAdminTab === 'categories'
+      ? 'Manage Product Categories'
+      : 'Microsoft Teams Integration'
     : isB2BHead
     ? executiveTab === 'overview'
       ? 'B2B Head Global Executive Dashboard'
@@ -1495,6 +1685,8 @@ export default function App() {
               allRfqs={rfqs}
               users={users}
               categoryConfigs={categoryConfigs}
+              webhookSettings={webhookSettings}
+              onSaveWebhookSettings={handleSaveWebhookSettings}
               onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
               onSaveUser={handleSaveUser}
               onSaveCategory={handleSaveCategory}

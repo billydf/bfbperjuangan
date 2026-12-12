@@ -6,7 +6,8 @@ import {
 } from '../data/seedData';
 import { AppUser, ProductCategory, ProductCategoryConfig, RFQ, RfqItem } from '../types/rfq';
 import { getEditWindowInfo, getOffsetIsoDate } from '../utils/formatters';
-import { readReferenceImageFile, ReferenceImageLink } from './ReferenceImageModal';
+import { uploadReferenceImage } from '../lib/supabaseData';
+import { ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge } from './StatusBadge';
 
 interface EditableRow {
@@ -94,7 +95,7 @@ export function SalesEditRfqModal({
     if (!file) return;
     setErrorMsg('');
     try {
-      const { name, url } = await readReferenceImageFile(file);
+      const { name, url } = await uploadReferenceImage(file, rfq.rfqNumber);
       setHeaderRefImageName(name);
       setHeaderRefImageUrl(url);
     } catch (err) {
@@ -106,7 +107,7 @@ export function SalesEditRfqModal({
     if (!file) return;
     setErrorMsg('');
     try {
-      const { name, url } = await readReferenceImageFile(file);
+      const { name, url } = await uploadReferenceImage(file, `${rfq.rfqNumber}_items`);
       setRows((prev) =>
         prev.map((r) =>
           r.id === rowId ? { ...r, referenceImageName: name, referenceImageUrl: url } : r,

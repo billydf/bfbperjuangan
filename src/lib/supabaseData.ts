@@ -1,0 +1,924 @@
+import { DEFAULT_USER_PASSWORD } from '../data/seedData';
+import {
+  AppUser,
+  Customer,
+  ItemPricingStatus,
+  ProductCategoryConfig,
+  ProductGroup,
+  QuotationBatch,
+  QuotationRequest,
+  RFQ,
+  RfqAttachment,
+  RfqItem,
+  RfqStatus,
+  ShippingType,
+  TeamsWebhookKey,
+  TeamsWebhookSettings,
+  UserRole,
+  UserStatus,
+} from '../types/rfq';
+import { isSupabaseConfigured, supabase } from './supabase';
+
+export const EMPTY_WEBHOOK_SETTINGS: TeamsWebhookSettings = {
+  webhook_hice: '',
+  webhook_genind: '',
+  webhook_sales_admin: '',
+  webhook_sales: '',
+  webhook_global: '',
+};
+
+const WEBHOOK_KEYS: TeamsWebhookKey[] = [
+  'webhook_hice',
+  'webhook_genind',
+  'webhook_sales_admin',
+  'webhook_sales',
+  'webhook_global',
+];
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+]);
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+// === ROLE MAPPERS (UI UserRole <-> DB app_users.role) ===
+export function mapUserRoleToDbRole(role: UserRole): string {
+  switch (role) {
+    case 'SALES':
+      return 'Sales';
+    case 'PRODUCT_PIC':
+      return 'Product PIC';
+    case 'SALES_ADMIN':
+      return 'Sales Admin';
+    case 'SALES_MANAGER':
+    case 'PRODUCT_MANAGER':
+      return 'Manager';
+    case 'VP_SALES':
+    case 'VP_PRODUCT':
+      return 'VP';
+    case 'B2B_HEAD':
+      return 'B2B Head';
+    case 'SUPER_ADMIN':
+      return 'Super Admin';
+  }
+}
+
+export function mapDbRoleToUserRole(
+  dbRole: string,
+  managedSectors?: string[] | null,
+  managedGroups?: string[] | null,
+  productGroup?: string | null,
+): UserRole {
+  const norm = dbRole.trim();
+  if (
+    norm === 'SALES' ||
+    norm === 'PRODUCT_PIC' ||
+    norm === 'SALES_ADMIN' ||
+    norm === 'SALES_MANAGER' ||
+    norm === 'PRODUCT_MANAGER' ||
+    norm === 'VP_SALES' ||
+    norm === 'VP_PRODUCT' ||
+    norm === 'B2B_HEAD' ||
+    norm === 'SUPER_ADMIN'
+  ) {
+    return norm;
+  }
+
+  switch (norm) {
+    case 'Sales':
+      return 'SALES';
+    case 'Product PIC':
+      return 'PRODUCT_PIC';
+    case 'Sales Admin':
+      return 'SALES_ADMIN';
+    case 'Manager':
+      return (managedGroups && managedGroups.length > 0) || productGroup
+        ? 'PRODUCT_MANAGER'
+        : 'SALES_MANAGER';
+    case 'VP':
+      return (managedGroups && managedGroups.length > 0) || productGroup
+        ? 'VP_PRODUCT'
+        : 'VP_SALES';
+    case 'B2B Head':
+      return 'B2B_HEAD';
+    case 'Super Admin':
+      return 'SUPER_ADMIN';
+    default:
+      return managedSectors && managedSectors.length > 0 ? 'SALES_MANAGER' : 'SALES';
+  }
+}
+
+// === ROW MAPPERS ===
+interface DbAppUser {
+  id: string;
+  name: string;
+  email: string;
+  password?: string | null;
+  role: string;
+  title?: string | null;
+  sector?: string | null;
+  product_group?: string | null;
+  assigned_categories?: string[] | null;
+  managed_sectors?: string[] | null;
+  managed_groups?: string[] | null;
+  status?: string | null;
+}
+
+export function mapDbUserToAppUser(row: DbAppUser): AppUser {
+  const role = mapDbRoleToUserRole(
+    row.role,
+    row.managed_sectors,
+    row.managed_groups,
+    row.product_group,
+  );
+  const status: UserStatus =
+    row.status === 'Pending Activation' ? 'Pending Activation' : 'Active';
+
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    password: row.password || DEFAULT_USER_PASSWORD,
+    role,
+    title: row.title || row.role,
+    status,
+    sector: row.sector ?? undefined,
+    sectors: row.managed_sectors && row.managed_sectors.length > 0 ? row.managed_sectors : undefined,
+    productGroup: (row.product_group as ProductGroup) ?? undefined,
+    productGroups:
+      row.managed_groups && row.managed_groups.length > 0
+        ? (row.managed_groups as ProductGroup[])
+        : undefined,
+    assignedCategories:
+      row.assigned_categories && row.assigned_categories.length > 0
+        ? row.assigned_categories
+        : undefined,
+  };
+}
+
+export function mapAppUserToDbUser(user: AppUser): DbAppUser {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email.toLowerCase(),
+    password: user.password || DEFAULT_USER_PASSWORD,
+    role: mapUserRoleToDbRole(user.role),
+    title: user.title || '',
+    sector: user.sector ?? null,
+    product_group: user.productGroup ?? null,
+    assigned_categories: user.assignedCategories ?? [],
+    managed_sectors: user.sectors ?? [],
+    managed_groups: user.productGroups ?? [],
+    status: user.status ?? 'Active',
+  };
+}
+
+interface DbProductCategory {
+  id: string;
+  name: string;
+  product_group: string;
+  sector_access?: string | null;
+  restricted_sector?: string | null;
+}
+
+export function mapDbCategoryToConfig(row: DbProductCategory): ProductCategoryConfig {
+  const restrictedSector = row.restricted_sector || undefined;
+  const sectorAccess =
+    row.sector_access === 'RESTRICTED_SECTOR' || restrictedSector
+      ? 'RESTRICTED_SECTOR'
+      : 'NON_PUPUK';
+  return {
+    id: row.id,
+    name: row.name,
+    productGroup: (row.product_group as ProductGroup) === 'General Industrial'
+      ? 'General Industrial'
+      : 'HICE',
+    sectorAccess,
+    restrictedSector,
+  };
+}
+
+export function mapConfigToDbCategory(cat: ProductCategoryConfig): DbProductCategory {
+  return {
+    id: cat.id,
+    name: cat.name,
+    product_group: cat.productGroup,
+    sector_access: cat.sectorAccess,
+    restricted_sector: cat.restrictedSector ?? null,
+  };
+}
+
+interface DbCustomer {
+  id: string;
+  company_code?: string | null;
+  company_name: string;
+  address: string;
+  pic_email: string;
+}
+
+export function mapDbCustomerToCustomer(row: DbCustomer): Customer {
+  return {
+    id: row.company_code || row.id,
+    companyName: row.company_name,
+    address: row.address,
+    picEmail: row.pic_email,
+  };
+}
+
+export function mapCustomerToDbCustomer(customer: Customer): DbCustomer {
+  return {
+    id: customer.id,
+    company_code: customer.id,
+    company_name: customer.companyName,
+    address: customer.address,
+    pic_email: customer.picEmail,
+  };
+}
+
+interface DbRfq {
+  id: string;
+  rfq_number: string;
+  title: string;
+  customer_id?: string | null;
+  customer_name?: string | null;
+  customer_address?: string | null;
+  customer_pic_email?: string | null;
+  sales_id?: string | null;
+  sales_email: string;
+  sales_name: string;
+  sales_sector: string;
+  status: string;
+  assigned_sales_admin?: string | null;
+  include_tax_ppn?: boolean | null;
+  ppn_rate?: number | null;
+  ppn_amount?: number | null;
+  grand_total_incl_ppn?: number | null;
+  win_loss_reason?: string | null;
+  has_revision_request?: boolean | null;
+  revision_summary?: string | null;
+  accepted_by_pic_ids?: string[] | null;
+  quotation_requests?: QuotationRequest[] | null;
+  quotations?: QuotationBatch[] | null;
+  reference_image_name?: string | null;
+  reference_image_url?: string | null;
+  quotation_generated_at?: string | null;
+  created_date?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+interface DbRfqItem {
+  id: string;
+  rfq_id: string;
+  category: string;
+  item_title: string;
+  quantity: number;
+  est_quotation_date?: string | null;
+  reference_image_name?: string | null;
+  reference_image_url?: string | null;
+  cogs?: number | null;
+  length_cm?: number | null;
+  width_cm?: number | null;
+  height_cm?: number | null;
+  weight_kg?: number | null;
+  is_software?: boolean | null;
+  is_dropship?: boolean | null;
+  shipping_type?: string | null;
+  valid_until?: string | null;
+  product_notes?: string | null;
+  attachment_name?: string | null;
+  requested_margin?: number | null;
+  final_margin?: number | null;
+  target_margin_amount_idr?: number | null;
+  sales_admin_request_note?: string | null;
+  shipping_rate_per_kg_idr?: number | null;
+  shipping_manual_override?: boolean | null;
+  chargeable_weight_kg?: number | null;
+  shipping_cost?: number | null;
+  selling_price?: number | null;
+  final_line_total_idr?: number | null;
+  item_status?: string | null;
+  delayed_reason?: string | null;
+  qty_modified_reverify?: boolean | null;
+  needs_revision?: boolean | null;
+  revision_note?: string | null;
+  quotation_batch?: string | null;
+  assigned_pic_id?: string | null;
+  assigned_pic_name?: string | null;
+  assigned_pic_ids?: string[] | null;
+  assigned_pic_names?: string[] | null;
+  priced_by_pic_name?: string | null;
+}
+
+function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
+  const isNonPhysical = Boolean(row.is_software);
+  const shippingType: ShippingType | undefined =
+    row.shipping_type === 'DIRECT_DROPSHIP' ||
+    row.shipping_type === 'VIA_WAREHOUSE' ||
+    row.shipping_type === 'NON_PHYSICAL'
+      ? row.shipping_type
+      : isNonPhysical
+      ? 'NON_PHYSICAL'
+      : row.is_dropship
+      ? 'DIRECT_DROPSHIP'
+      : row.cogs && Number(row.cogs) > 0
+      ? 'VIA_WAREHOUSE'
+      : undefined;
+
+  const pricingStatus = (row.item_status as ItemPricingStatus) || 'Pending Pricing';
+  const attachments: RfqAttachment[] = row.attachment_name
+    ? [
+        {
+          id: `att-${row.id}`,
+          name: row.attachment_name,
+          size: 0,
+          type: 'application/octet-stream',
+        },
+      ]
+    : [];
+
+  return {
+    id: row.id,
+    category: row.category,
+    assignedPicId: row.assigned_pic_id || '',
+    assignedPicName: row.assigned_pic_name || '',
+    assignedPicIds: row.assigned_pic_ids ?? undefined,
+    assignedPicNames: row.assigned_pic_names ?? undefined,
+    title: row.item_title,
+    quantity: Number(row.quantity || 1),
+    estimatedQuotationDate: row.est_quotation_date || '',
+    pricingStatus,
+    delayedReason: row.delayed_reason ?? undefined,
+    quotedBatchNumber: row.quotation_batch ?? undefined,
+    qtyModifiedReverify: Boolean(row.qty_modified_reverify),
+    cogsIdr: Number(row.cogs || 0),
+    lengthCm: Number(row.length_cm || 0),
+    widthCm: Number(row.width_cm || 0),
+    heightCm: Number(row.height_cm || 0),
+    weightKg: Number(row.weight_kg || 0),
+    isNonPhysical,
+    shippingType,
+    priceValidUntil: row.valid_until || '',
+    productNotes: row.product_notes || '',
+    attachments,
+    isPriced: pricingStatus === 'Priced' || pricingStatus === 'Quoted',
+    pricedByPicName: row.priced_by_pic_name ?? undefined,
+    referenceImageName: row.reference_image_name ?? undefined,
+    referenceImageUrl: row.reference_image_url ?? undefined,
+    requestedMarginPercent:
+      row.requested_margin != null ? Number(row.requested_margin) : undefined,
+    targetMarginAmountIdr:
+      row.target_margin_amount_idr != null
+        ? Number(row.target_margin_amount_idr)
+        : undefined,
+    salesAdminRequestNote: row.sales_admin_request_note ?? undefined,
+    shippingRatePerKgIdr:
+      row.shipping_rate_per_kg_idr != null
+        ? Number(row.shipping_rate_per_kg_idr)
+        : undefined,
+    shippingManualOverride: Boolean(row.shipping_manual_override),
+    chargeableWeightKg:
+      row.chargeable_weight_kg != null ? Number(row.chargeable_weight_kg) : undefined,
+    shippingCostTotalIdr:
+      row.shipping_cost != null ? Number(row.shipping_cost) : undefined,
+    shipping_cost: row.shipping_cost != null ? Number(row.shipping_cost) : undefined,
+    finalLineTotalIdr:
+      row.final_line_total_idr != null ? Number(row.final_line_total_idr) : undefined,
+    sellingPriceIdr:
+      row.selling_price != null && Number(row.selling_price) > 0
+        ? Number(row.selling_price)
+        : undefined,
+    markupPercent:
+      row.final_margin != null
+        ? Number(row.final_margin)
+        : row.requested_margin != null
+        ? Number(row.requested_margin)
+        : undefined,
+    revisionRequested: Boolean(row.needs_revision),
+    revisionNote: row.revision_note || '',
+  };
+}
+
+function mapRfqItemToDbItem(rfqId: string, item: RfqItem): DbRfqItem {
+  const isDropship = item.shippingType === 'DIRECT_DROPSHIP';
+  return {
+    id: item.id,
+    rfq_id: rfqId,
+    category: item.category,
+    item_title: item.title,
+    quantity: Number(item.quantity || 1),
+    est_quotation_date: item.estimatedQuotationDate || null,
+    reference_image_name: item.referenceImageName ?? null,
+    reference_image_url: item.referenceImageUrl ?? null,
+    cogs: Number(item.cogsIdr || 0),
+    length_cm: Number(item.lengthCm || 0),
+    width_cm: Number(item.widthCm || 0),
+    height_cm: Number(item.heightCm || 0),
+    weight_kg: Number(item.weightKg || 0),
+    is_software: Boolean(item.isNonPhysical),
+    is_dropship: isDropship,
+    shipping_type: item.shippingType ?? null,
+    valid_until: item.priceValidUntil || null,
+    product_notes: item.productNotes || '',
+    attachment_name: item.attachments?.[0]?.name ?? null,
+    requested_margin: Number(item.requestedMarginPercent ?? 0),
+    final_margin: Number(item.markupPercent ?? item.requestedMarginPercent ?? 0),
+    target_margin_amount_idr: Number(item.targetMarginAmountIdr ?? 0),
+    sales_admin_request_note: item.salesAdminRequestNote ?? null,
+    shipping_rate_per_kg_idr: Number(item.shippingRatePerKgIdr ?? 0),
+    shipping_manual_override: Boolean(item.shippingManualOverride),
+    chargeable_weight_kg: Number(item.chargeableWeightKg ?? 0),
+    shipping_cost: Number(item.shippingCostTotalIdr ?? item.shipping_cost ?? 0),
+    selling_price: Number(item.sellingPriceIdr ?? 0),
+    final_line_total_idr: Number(item.finalLineTotalIdr ?? 0),
+    item_status: item.pricingStatus,
+    delayed_reason: item.delayedReason ?? null,
+    qty_modified_reverify: Boolean(item.qtyModifiedReverify),
+    needs_revision: Boolean(item.revisionRequested),
+    revision_note: item.revisionNote || '',
+    quotation_batch: item.quotedBatchNumber ?? null,
+    assigned_pic_id: item.assignedPicId || '',
+    assigned_pic_name: item.assignedPicName || '',
+    assigned_pic_ids: item.assignedPicIds ?? [],
+    assigned_pic_names: item.assignedPicNames ?? [],
+    priced_by_pic_name: item.pricedByPicName ?? null,
+  };
+}
+
+function mapRfqToDbRfq(rfq: RFQ): DbRfq {
+  const latestBatch = rfq.quotations[rfq.quotations.length - 1];
+  const latestReq = rfq.quotationRequests?.[rfq.quotationRequests.length - 1];
+  const assignedAdmin =
+    latestBatch?.salesAdminName ||
+    latestReq?.claimedBySalesAdminName ||
+    latestReq?.assignedSalesAdminName ||
+    null;
+
+  return {
+    id: rfq.id,
+    rfq_number: rfq.rfqNumber,
+    title: rfq.title,
+    customer_id: rfq.customerId,
+    customer_name: rfq.customerName,
+    customer_address: rfq.customerAddress,
+    customer_pic_email: rfq.customerPicEmail,
+    sales_id: rfq.salesId,
+    sales_email: rfq.salesEmail,
+    sales_name: rfq.salesName,
+    sales_sector: rfq.salesSector,
+    status: rfq.status,
+    assigned_sales_admin: assignedAdmin,
+    include_tax_ppn: rfq.includeTaxPpn ?? true,
+    ppn_rate: latestBatch?.ppn_rate ?? latestBatch?.ppnRate ?? 11,
+    ppn_amount: latestBatch?.ppn_amount ?? latestBatch?.ppnIdr ?? 0,
+    grand_total_incl_ppn: latestBatch?.grand_total_incl_ppn ?? latestBatch?.totalIdr ?? 0,
+    win_loss_reason: rfq.winLossReason ?? null,
+    has_revision_request: Boolean(rfq.hasRevisionRequest),
+    revision_summary: rfq.revisionSummary ?? null,
+    accepted_by_pic_ids: rfq.acceptedByPicIds ?? [],
+    quotation_requests: rfq.quotationRequests ?? [],
+    quotations: rfq.quotations ?? [],
+    reference_image_name: rfq.referenceImageName ?? null,
+    reference_image_url: rfq.referenceImageUrl ?? null,
+    quotation_generated_at: rfq.quotationGeneratedAt ?? null,
+    created_date: rfq.createdDate,
+    created_at: rfq.createdAt,
+    updated_at: rfq.updatedAt,
+  };
+}
+
+function mapDbRfqToRfq(
+  row: DbRfq,
+  items: RfqItem[],
+  customerLookup: Map<string, Customer>,
+  userLookupByEmail: Map<string, AppUser>,
+): RFQ {
+  const matchedCustomer = row.customer_id ? customerLookup.get(row.customer_id) : undefined;
+  const matchedSales = userLookupByEmail.get(row.sales_email.toLowerCase());
+
+  return {
+    id: row.id,
+    rfqNumber: row.rfq_number,
+    title: row.title,
+    createdDate: row.created_date || row.created_at.slice(0, 10),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+    salesId: row.sales_id || matchedSales?.id || '',
+    salesName: row.sales_name,
+    salesEmail: row.sales_email,
+    salesSector: row.sales_sector,
+    customerId: row.customer_id || matchedCustomer?.id || '',
+    customerName: row.customer_name || matchedCustomer?.companyName || 'Corporate Customer',
+    customerAddress: row.customer_address || matchedCustomer?.address || '',
+    customerPicEmail: row.customer_pic_email || matchedCustomer?.picEmail || '',
+    status: row.status as RfqStatus,
+    hasRevisionRequest: Boolean(row.has_revision_request),
+    revisionSummary: row.revision_summary ?? undefined,
+    acceptedByPicIds: row.accepted_by_pic_ids ?? [],
+    winLossReason: row.win_loss_reason ?? undefined,
+    quotationGeneratedAt: row.quotation_generated_at ?? undefined,
+    includeTaxPpn: row.include_tax_ppn ?? true,
+    quotationRequests: Array.isArray(row.quotation_requests) ? row.quotation_requests : [],
+    quotations: Array.isArray(row.quotations) ? row.quotations : [],
+    referenceImageName: row.reference_image_name ?? undefined,
+    referenceImageUrl: row.reference_image_url ?? undefined,
+    items,
+  };
+}
+
+// === FULL HYDRATION ===
+export interface SupabaseHydrationResult {
+  configured: boolean;
+  dbReady: boolean;
+  isEmpty?: boolean;
+  users?: AppUser[];
+  categoryConfigs?: ProductCategoryConfig[];
+  customers?: Customer[];
+  rfqs?: RFQ[];
+  webhookSettings?: TeamsWebhookSettings;
+  error?: string;
+}
+
+export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { configured: false, dbReady: false };
+  }
+
+  try {
+    const [usersRes, catsRes, custRes, rfqsRes, itemsRes, settingsRes] = await Promise.all([
+      supabase.from('app_users').select('*').order('name', { ascending: true }),
+      supabase.from('product_categories').select('*').order('name', { ascending: true }),
+      supabase.from('customers').select('*').order('id', { ascending: true }),
+      supabase.from('rfqs').select('*').order('created_at', { ascending: false }),
+      supabase.from('rfq_items').select('*'),
+      supabase.from('system_settings').select('*'),
+    ]);
+
+    const firstError =
+      usersRes.error ||
+      catsRes.error ||
+      custRes.error ||
+      rfqsRes.error ||
+      itemsRes.error ||
+      settingsRes.error;
+
+    if (firstError) {
+      return {
+        configured: true,
+        dbReady: false,
+        error: firstError.message,
+      };
+    }
+
+    const mappedUsers = ((usersRes.data ?? []) as DbAppUser[]).map(mapDbUserToAppUser);
+    const mappedCats = ((catsRes.data ?? []) as DbProductCategory[]).map(mapDbCategoryToConfig);
+    const mappedCustomers = ((custRes.data ?? []) as DbCustomer[]).map(mapDbCustomerToCustomer);
+
+    const customerLookup = new Map(mappedCustomers.map((c) => [c.id, c]));
+    const userLookupByEmail = new Map(mappedUsers.map((u) => [u.email.toLowerCase(), u]));
+
+    const itemsByRfqId = new Map<string, RfqItem[]>();
+    for (const rawItem of (itemsRes.data ?? []) as DbRfqItem[]) {
+      const mapped = mapDbItemToRfqItem(rawItem);
+      const list = itemsByRfqId.get(rawItem.rfq_id) ?? [];
+      list.push(mapped);
+      itemsByRfqId.set(rawItem.rfq_id, list);
+    }
+
+    const mappedRfqs = ((rfqsRes.data ?? []) as DbRfq[]).map((r) =>
+      mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], customerLookup, userLookupByEmail),
+    );
+
+    const webhookSettings: TeamsWebhookSettings = { ...EMPTY_WEBHOOK_SETTINGS };
+    for (const row of (settingsRes.data ?? []) as Array<{ key: string; value: string }>) {
+      if (WEBHOOK_KEYS.includes(row.key as TeamsWebhookKey)) {
+        webhookSettings[row.key as TeamsWebhookKey] = row.value || '';
+      }
+    }
+
+    return {
+      configured: true,
+      dbReady: true,
+      isEmpty: mappedUsers.length === 0,
+      users: mappedUsers,
+      categoryConfigs: mappedCats,
+      customers: mappedCustomers,
+      rfqs: mappedRfqs,
+      webhookSettings,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      dbReady: false,
+      error: err instanceof Error ? err.message : 'Unable to reach Supabase.',
+    };
+  }
+}
+
+// === CRUD PERSISTENCE HELPERS ===
+export async function upsertUserInDb(user: AppUser): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.from('app_users').upsert(mapAppUserToDbUser(user), { onConflict: 'id' });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function updateUserActivationInDb(
+  userId: string,
+  email: string,
+  password?: string,
+): Promise<void> {
+  if (!supabase) return;
+  try {
+    const payload: Record<string, unknown> = { status: 'Active' };
+    if (password) {
+      payload.password = password;
+    }
+    await supabase
+      .from('app_users')
+      .update(payload)
+      .or(`id.eq.${userId},email.eq.${email.toLowerCase()}`);
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function upsertCategoryInDb(cat: ProductCategoryConfig): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase
+      .from('product_categories')
+      .upsert(mapConfigToDbCategory(cat), { onConflict: 'id' });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function upsertCustomerInDb(customer: Customer): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase
+      .from('customers')
+      .upsert(mapCustomerToDbCustomer(customer), { onConflict: 'id' });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.from('rfqs').upsert(mapRfqToDbRfq(rfq), { onConflict: 'id' });
+    const dbItems = rfq.items.map((item) => mapRfqItemToDbItem(rfq.id, item));
+    if (dbItems.length > 0) {
+      await supabase.from('rfq_items').upsert(dbItems, { onConflict: 'id' });
+    }
+    // Remove orphaned items if items were dropped
+    const { data: existingRows } = await supabase
+      .from('rfq_items')
+      .select('id')
+      .eq('rfq_id', rfq.id);
+    if (existingRows && existingRows.length > 0) {
+      const keptIds = new Set(rfq.items.map((i) => i.id));
+      const toDelete = existingRows
+        .map((r: { id: string }) => r.id)
+        .filter((id: string) => !keptIds.has(id));
+      if (toDelete.length > 0) {
+        await supabase.from('rfq_items').delete().in('id', toDelete);
+      }
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function saveWebhookSettingsInDb(
+  settings: TeamsWebhookSettings,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: true };
+  try {
+    const now = new Date().toISOString();
+    const rows = WEBHOOK_KEYS.map((key) => ({
+      key,
+      value: settings[key].trim(),
+      updated_at: now,
+    }));
+    const { error } = await supabase
+      .from('system_settings')
+      .upsert(rows, { onConflict: 'key' });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save webhook settings.',
+    };
+  }
+}
+
+// === SEEDER ===
+export async function seedDatabaseWithInitialData(params: {
+  users: AppUser[];
+  categories: ProductCategoryConfig[];
+  customers: Customer[];
+  rfqs: RFQ[];
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  try {
+    const dbUsers = params.users.map((u) =>
+      mapAppUserToDbUser({ ...u, password: u.password || DEFAULT_USER_PASSWORD, status: 'Active' }),
+    );
+    const dbCats = params.categories.map(mapConfigToDbCategory);
+    const dbCustomers = params.customers.map(mapCustomerToDbCustomer);
+    const dbRfqs = params.rfqs.map(mapRfqToDbRfq);
+    const dbItems = params.rfqs.flatMap((r) =>
+      r.items.map((item) => mapRfqItemToDbItem(r.id, item)),
+    );
+
+    const { error: uErr } = await supabase
+      .from('app_users')
+      .upsert(dbUsers, { onConflict: 'id' });
+    if (uErr) return { ok: false, error: uErr.message };
+
+    const { error: cErr } = await supabase
+      .from('product_categories')
+      .upsert(dbCats, { onConflict: 'id' });
+    if (cErr) return { ok: false, error: cErr.message };
+
+    const { error: custErr } = await supabase
+      .from('customers')
+      .upsert(dbCustomers, { onConflict: 'id' });
+    if (custErr) return { ok: false, error: custErr.message };
+
+    const { error: rfqErr } = await supabase
+      .from('rfqs')
+      .upsert(dbRfqs, { onConflict: 'id' });
+    if (rfqErr) return { ok: false, error: rfqErr.message };
+
+    if (dbItems.length > 0) {
+      const { error: itemErr } = await supabase
+        .from('rfq_items')
+        .upsert(dbItems, { onConflict: 'id' });
+      if (itemErr) return { ok: false, error: itemErr.message };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to seed initial data.',
+    };
+  }
+}
+
+// === STORAGE UPLOAD (rfq-references bucket with local Data URL fallback) ===
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('Could not read the selected image file.'));
+        return;
+      }
+      resolve(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read the selected image file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadReferenceImage(
+  file: File,
+  scopePrefix = 'general',
+): Promise<{ name: string; url: string; storageBacked: boolean }> {
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(file.type.toLowerCase())) {
+    throw new Error('Only PNG, JPEG, or WebP images are supported.');
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    throw new Error('Reference image must be 5 MB or smaller.');
+  }
+
+  if (supabase) {
+    try {
+      const safeScope = scopePrefix.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const objectPath = `${safeScope}/${Date.now()}_${safeFileName}`;
+      const { error: uploadError } = await supabase.storage
+        .from('rfq-references')
+        .upload(objectPath, file, {
+          cacheControl: '3600',
+          upsert: false,
+          contentType: file.type,
+        });
+
+      if (!uploadError) {
+        const { data } = supabase.storage.from('rfq-references').getPublicUrl(objectPath);
+        if (data?.publicUrl) {
+          return {
+            name: file.name,
+            url: data.publicUrl,
+            storageBacked: true,
+          };
+        }
+      }
+    } catch {
+      // Fall back gracefully to Data URL
+    }
+  }
+
+  const dataUrl = await readFileAsDataUrl(file);
+  return {
+    name: file.name,
+    url: dataUrl,
+    storageBacked: false,
+  };
+}
+
+// === SUPER ADMIN EMAIL INVITATION (Supabase Auth OTP / Magic Link) ===
+export async function sendUserEmailInvite(
+  email: string,
+): Promise<{ sent: boolean; error?: string }> {
+  if (!supabase) {
+    return {
+      sent: false,
+      error: 'Local preview mode: copy the activation link to test password setup.',
+    };
+  }
+  try {
+    const redirectTo = `${window.location.origin}/activate-account`;
+    const { error } = await supabase.auth.signInWithOtp({
+      email: email.trim().toLowerCase(),
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: redirectTo,
+      },
+    });
+    if (error) {
+      return { sent: false, error: error.message };
+    }
+    return { sent: true };
+  } catch (err) {
+    return {
+      sent: false,
+      error: err instanceof Error ? err.message : 'Unable to send activation email.',
+    };
+  }
+}
+
+// === REALTIME SUBSCRIPTION ===
+export function subscribeToDatabaseChanges(onRemoteChange: () => void): () => void {
+  const client = supabase;
+  if (!client) return () => {};
+
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const triggerRefresh = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      onRemoteChange();
+    }, 350);
+  };
+
+  const channel = client
+    .channel('bfbperjuangan-realtime-sync')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'rfqs' },
+      triggerRefresh,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'rfq_items' },
+      triggerRefresh,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'app_users' },
+      triggerRefresh,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'product_categories' },
+      triggerRefresh,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'customers' },
+      triggerRefresh,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'system_settings' },
+      triggerRefresh,
+    )
+    .subscribe();
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    void client.removeChannel(channel);
+  };
+}

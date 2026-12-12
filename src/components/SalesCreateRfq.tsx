@@ -18,7 +18,8 @@ import {
   getOffsetIsoDate,
   getTodayIsoDate,
 } from '../utils/formatters';
-import { readReferenceImageFile, ReferenceImageLink } from './ReferenceImageModal';
+import { uploadReferenceImage } from '../lib/supabaseData';
+import { ReferenceImageLink } from './ReferenceImageModal';
 
 interface DraftItemRow {
   tempId: string;
@@ -156,7 +157,7 @@ export function SalesCreateRfq({
     if (!file) return;
     setFormError('');
     try {
-      const { name, url } = await readReferenceImageFile(file);
+      const { name, url } = await uploadReferenceImage(file, nextRfqNumber);
       setHeaderRefImageName(name);
       setHeaderRefImageUrl(url);
     } catch (err) {
@@ -168,7 +169,7 @@ export function SalesCreateRfq({
     if (!file) return;
     setFormError('');
     try {
-      const { name, url } = await readReferenceImageFile(file);
+      const { name, url } = await uploadReferenceImage(file, `${nextRfqNumber}_items`);
       setRows((prev) =>
         prev.map((r) =>
           r.tempId === tempId ? { ...r, referenceImageName: name, referenceImageUrl: url } : r,

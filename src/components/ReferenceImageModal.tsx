@@ -18,6 +18,17 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB limit for local storage safety
 
+export function isSafeImageUrl(url: string | undefined): url is string {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:image/')
+  );
+}
+
 export function readReferenceImageFile(
   file: File,
 ): Promise<{ name: string; url: string }> {
@@ -91,6 +102,10 @@ export function ReferenceImageModal({
   const [newTabUrl, setNewTabUrl] = useState<string>(imageUrl);
 
   useEffect(() => {
+    if (!isSafeImageUrl(imageUrl)) {
+      setNewTabUrl('#');
+      return;
+    }
     if (!imageUrl.startsWith('data:')) {
       setNewTabUrl(imageUrl);
       return;
@@ -238,7 +253,7 @@ export function ReferenceImageLink({
 }: ReferenceImageLinkProps) {
   const [open, setOpen] = useState(false);
 
-  if (!imageName || !imageUrl) return null;
+  if (!imageName || !isSafeImageUrl(imageUrl)) return null;
 
   return (
     <>
