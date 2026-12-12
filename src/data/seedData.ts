@@ -417,6 +417,8 @@ export const SUPER_ADMIN_USERS: AppUser[] = [
   },
 ];
 
+export const DEFAULT_USER_PASSWORD = 'sarjay8b';
+
 export const ALL_USERS: AppUser[] = [
   ...B2B_HEAD_USERS,
   ...SUPER_ADMIN_USERS,
@@ -427,7 +429,10 @@ export const ALL_USERS: AppUser[] = [
   ...PRODUCT_PIC_USERS,
   ...PRODUCT_MANAGER_USERS,
   ...VP_PRODUCT_USERS,
-];
+].map((user) => ({
+  ...user,
+  password: user.password ?? DEFAULT_USER_PASSWORD,
+}));
 
 export function getPicsForCategory(
   category: ProductCategory,
@@ -496,6 +501,42 @@ function makeRfqNumber(isoDate: string, seq: number): string {
   return `RFQ-${isoDate.replace(/-/g, '')}-${String(seq).padStart(3, '0')}`;
 }
 
+function makeSampleDiagramDataUrl(
+  heading: string,
+  subHeading: string,
+  blocks: Array<{ code: string; label: string; metric: string }>,
+): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const cards = blocks
+    .slice(0, 3)
+    .map((b, i) => {
+      const x = 48 + i * 244;
+      return `
+        <rect x="${x}" y="138" width="224" height="190" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+        <rect x="${x}" y="138" width="224" height="36" rx="10" fill="#1e293b"/>
+        <text x="${x + 16}" y="161" font-family="monospace" font-size="13" font-weight="bold" fill="#93c5fd">${esc(b.code)}</text>
+        <text x="${x + 16}" y="206" font-family="sans-serif" font-size="15" font-weight="bold" fill="#0f172a">${esc(b.label)}</text>
+        <text x="${x + 16}" y="236" font-family="monospace" font-size="13" fill="#475569">${esc(b.metric)}</text>
+        <line x1="${x + 16}" y1="262" x2="${x + 208}" y2="262" stroke="#e2e8f0" stroke-width="1.5"/>
+        <text x="${x + 16}" y="294" font-family="sans-serif" font-size="12" fill="#2563eb">Customer Spec Reference</text>
+      `;
+    })
+    .join('');
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="820" height="420" viewBox="0 0 820 420">
+    <rect width="820" height="420" fill="#f8fafc"/>
+    <rect x="24" y="24" width="772" height="372" rx="14" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="24" y="24" width="772" height="80" rx="14" fill="#0f172a"/>
+    <text x="48" y="60" font-family="sans-serif" font-size="20" font-weight="bold" fill="#ffffff">${esc(heading)}</text>
+    <text x="48" y="84" font-family="monospace" font-size="13" fill="#94a3b8">${esc(subHeading)}</text>
+    ${cards}
+    <text x="48" y="370" font-family="monospace" font-size="12" fill="#64748b">BFBPerjuangan Technical Reference Diagram · Attach visual customer specs during RFQ creation</text>
+  </svg>`;
+
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 export function buildSeedRfqs(): RFQ[] {
   const today = getTodayIsoDate();
   const minus1 = getOffsetIsoDate(-1);
@@ -550,6 +591,16 @@ export function buildSeedRfqs(): RFQ[] {
           productNotes: '',
           attachments: [],
           isPriced: false,
+          referenceImageName: 'npk-phonska-pallet-spec.svg',
+          referenceImageUrl: makeSampleDiagramDataUrl(
+            'NPK Phonska 15-15-15 Pallet & Packaging Spec',
+            'REF-PUPUK-006 · 400 Bags @ 50 kg (20 Ton Total)',
+            [
+              { code: 'BAG-SPEC', label: 'Woven PP + Inner PE', metric: '50 kg / Bag · Sealed' },
+              { code: 'PALLET', label: '40 Bags / Wooden Pallet', metric: '10 Pallets Required' },
+              { code: 'DELIVERY', label: 'Curah / Forklift Dock', metric: 'Jakarta Selatan Site' },
+            ],
+          ),
           revisionRequested: false,
           revisionNote: '',
         },
@@ -626,6 +677,16 @@ export function buildSeedRfqs(): RFQ[] {
           ],
           isPriced: true,
           pricedByPicName: 'Rudi Hartono',
+          referenceImageName: 'san-96tb-rack-topology.svg',
+          referenceImageUrl: makeSampleDiagramDataUrl(
+            'Enterprise SAN 96TB Rack & Fabric Topology',
+            'REF-PARTIAL-005 · PT Bank Sentosa Tbk · 2x Dual-Controller Nodes',
+            [
+              { code: 'RACK-U12', label: 'Primary SAN Array #1', metric: '2U · 48TB NVMe · 32kg' },
+              { code: 'RACK-U15', label: 'Redundant SAN #2', metric: '2U · 48TB NVMe · 32kg' },
+              { code: 'FC-FAB', label: 'Dual 32Gb FC Switch', metric: 'Active-Active Multipath' },
+            ],
+          ),
           markupPercent: 15,
           sellingPriceIdr: 212750000,
           revisionRequested: false,
@@ -1317,6 +1378,16 @@ export function buildSeedRfqs(): RFQ[] {
           })),
         },
       ],
+      referenceImageName: 'hq-mobility-deployment-floorplan.svg',
+      referenceImageUrl: makeSampleDiagramDataUrl(
+        'HQ Enterprise Mobility & EDR Deployment Spec',
+        'REF-SA-007 · PT Karya Digital · BSD Green Office Park',
+        [
+          { code: 'PHASE-1', label: '12x Core Ultra 7 Units', metric: 'Via Warehouse · Pallet' },
+          { code: 'PHASE-2', label: '50x Cloud EDR Seats', metric: 'Non-Physical Tenant' },
+          { code: 'HANDOFF', label: 'IT Staging Room Lt. 4', metric: 'Asset Tagging Req.' },
+        ],
+      ),
       items: [
         {
           id: 'item-seed-sa-a',
@@ -1339,6 +1410,16 @@ export function buildSeedRfqs(): RFQ[] {
           attachments: [],
           isPriced: true,
           pricedByPicName: 'Indra Gunawan',
+          referenceImageName: 'laptop-box-pallet-dimensions.svg',
+          referenceImageUrl: makeSampleDiagramDataUrl(
+            'Laptop Carton & Warehouse Pallet Spec',
+            'ITEM-SA-A · 12 Units · 42x30x9 cm @ 2.2 kg/unit',
+            [
+              { code: 'CARTON', label: 'Single Unit Box', metric: '42 x 30 x 9 cm' },
+              { code: 'VOL-WT', label: 'Volumetric (÷6000)', metric: '1.89 kg vs 2.20 kg' },
+              { code: 'CHARGE', label: 'Chargeable Total (12x)', metric: '26.40 kg Total' },
+            ],
+          ),
           requestedMarginPercent: 12,
           targetMarginAmountIdr: 2700000,
           salesAdminRequestNote: 'Include Jakarta-BSD delivery via warehouse pallet.',

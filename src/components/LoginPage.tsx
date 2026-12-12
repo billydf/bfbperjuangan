@@ -1,13 +1,18 @@
 import { useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   Building2,
   ChevronDown,
   Eye,
+  EyeOff,
+  Lock,
+  Mail,
   Shield,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
+import { DEFAULT_USER_PASSWORD } from '../data/seedData';
 import { AppUser } from '../types/rfq';
 
 interface LoginPageProps {
@@ -18,7 +23,14 @@ interface LoginPageProps {
 type DirectoryTab = 'sales' | 'product' | 'admin';
 
 export function LoginPage({ users, onLogin }: LoginPageProps) {
-  const [selectedUserId, setSelectedUserId] = useState<string>('super-admin');
+  const initialUser = users.find((u) => u.id === 'super-admin') ?? users[0];
+  const [selectedUserId, setSelectedUserId] = useState<string>(initialUser?.id ?? '');
+  const [email, setEmail] = useState<string>(initialUser?.email ?? '');
+  const [password, setPassword] = useState<string>(
+    initialUser ? initialUser.password ?? DEFAULT_USER_PASSWORD : '',
+  );
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [loginError, setLoginError] = useState<string>('');
   const [directoryTab, setDirectoryTab] = useState<DirectoryTab>('sales');
 
   const b2bHeads = users.filter((u) => u.role === 'B2B_HEAD');
@@ -35,11 +47,44 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
     salesReps.length + salesAdmins.length + salesManagers.length + vpSales.length;
   const productOrgCount = productPics.length + productManagers.length + vpProduct.length;
 
-  const selectedUser = users.find((u) => u.id === selectedUserId) ?? users[0];
+  const matchedUser =
+    users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase()) ?? null;
 
-  const handleQuickLoginSubmit = (e: React.FormEvent) => {
+  const verifyAndLogin = (candidateEmail: string, candidatePassword: string) => {
+    const normalizedEmail = candidateEmail.trim().toLowerCase();
+    const user = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+    const expectedPassword = user?.password || DEFAULT_USER_PASSWORD;
+
+    if (!user || candidatePassword !== expectedPassword) {
+      setLoginError('Invalid email or password');
+      return;
+    }
+
+    setLoginError('');
+    onLogin(user);
+  };
+
+  const handleQuickSwitcherChange = (userId: string) => {
+    setSelectedUserId(userId);
+    const picked = users.find((u) => u.id === userId);
+    if (picked) {
+      setEmail(picked.email);
+      setPassword(picked.password ?? DEFAULT_USER_PASSWORD);
+      setLoginError('');
+    }
+  };
+
+  const handleQuickDirectoryLogin = (user: AppUser) => {
+    const credsPassword = user.password ?? DEFAULT_USER_PASSWORD;
+    setSelectedUserId(user.id);
+    setEmail(user.email);
+    setPassword(credsPassword);
+    verifyAndLogin(user.email, credsPassword);
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedUser) onLogin(selectedUser);
+    verifyAndLogin(email, password);
   };
 
   const getRoleBadge = (user: AppUser) => {
@@ -96,7 +141,17 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
             </p>
           </div>
 
-          <form onSubmit={handleQuickLoginSubmit} className="space-y-5">
+          <form onSubmit={handleFormSubmit} className="space-y-4">
+            {loginError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg px-3.5 py-2.5 text-xs font-medium"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="quick-user-select"
@@ -108,7 +163,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                 <select
                   id="quick-user-select"
                   value={selectedUserId}
-                  onChange={(e) => setSelectedUserId(e.target.value)}
+                  onChange={(e) => handleQuickSwitcherChange(e.target.value)}
                   className="w-full appearance-none bg-white border border-slate-300 rounded-lg px-3.5 py-2.5 pr-10 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
                 >
                   <optgroup label="Global Executive (Read-Only)">
@@ -181,31 +236,95 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                 </select>
                 <ChevronDown className="w-4 h-4 text-slate-500 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
               </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Selecting an account auto-fills Email & Password for fast UAT testing.
+              </p>
             </div>
 
-            {selectedUser && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+            <div>
+              <label htmlFor="login-email" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="login-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => {
+                    const nextEmail = e.target.value;
+                    setEmail(nextEmail);
+                    setLoginError('');
+                    const found = users.find(
+                      (u) => u.email.toLowerCase() === nextEmail.trim().toLowerCase(),
+                    );
+                    if (found) {
+                      setSelectedUserId(found.id);
+                    }
+                  }}
+                  placeholder="name@company.com"
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label htmlFor="login-password" className="block text-xs font-medium text-slate-700">
+                  Password
+                </label>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Default: {DEFAULT_USER_PASSWORD}
+                </span>
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setLoginError('');
+                  }}
+                  placeholder="Enter password"
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-10 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {matchedUser && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-slate-900">{selectedUser.name}</span>
+                  <span className="text-sm font-semibold text-slate-900">{matchedUser.name}</span>
                   <span className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 whitespace-nowrap">
-                    {getRoleBadge(selectedUser)}
+                    {getRoleBadge(matchedUser)}
                   </span>
                 </div>
-                <div className="text-xs text-slate-600 font-mono">{selectedUser.email}</div>
-                <div className="text-xs text-slate-500">{selectedUser.title}</div>
-                {selectedUser.assignedCategories && (
-                  <div className="pt-1 text-xs text-slate-700">
+                <div className="text-xs text-slate-500">{matchedUser.title}</div>
+                {matchedUser.assignedCategories && (
+                  <div className="text-xs text-slate-700">
                     Categories:{' '}
                     <span className="font-medium text-slate-900">
-                      {selectedUser.assignedCategories.join(', ')}
+                      {matchedUser.assignedCategories.join(', ')}
                     </span>
                   </div>
                 )}
-                {selectedUser.sectors && (
-                  <div className="pt-1 text-xs text-slate-700">
+                {matchedUser.sectors && (
+                  <div className="text-xs text-slate-700">
                     Scope:{' '}
                     <span className="font-medium text-slate-900">
-                      {selectedUser.sectors.join(' + ')} (Read-Only Executive)
+                      {matchedUser.sectors.join(' + ')} (Read-Only Executive)
                     </span>
                   </div>
                 )}
@@ -216,7 +335,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
               type="submit"
               className="w-full inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm px-4 py-2.5 rounded-lg transition-colors cursor-pointer"
             >
-              <span>Enter Workspace</span>
+              <span>Sign In to Workspace</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
@@ -277,7 +396,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                   <button
                     key={user.id}
                     type="button"
-                    onClick={() => onLogin(user)}
+                    onClick={() => handleQuickDirectoryLogin(user)}
                     className="text-left p-4 rounded-xl border border-indigo-200 bg-indigo-50/30 hover:border-indigo-400 hover:bg-indigo-50/60 transition-colors cursor-pointer group"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -302,7 +421,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                   <button
                     key={user.id}
                     type="button"
-                    onClick={() => onLogin(user)}
+                    onClick={() => handleQuickDirectoryLogin(user)}
                     className="text-left p-4 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer group"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -337,7 +456,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                     <button
                       key={user.id}
                       type="button"
-                      onClick={() => onLogin(user)}
+                      onClick={() => handleQuickDirectoryLogin(user)}
                       className="text-left p-3 rounded-lg border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer group"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -372,7 +491,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                     <button
                       key={user.id}
                       type="button"
-                      onClick={() => onLogin(user)}
+                      onClick={() => handleQuickDirectoryLogin(user)}
                       className="text-left p-3 rounded-lg border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer group"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -408,7 +527,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                     <button
                       key={user.id}
                       type="button"
-                      onClick={() => onLogin(user)}
+                      onClick={() => handleQuickDirectoryLogin(user)}
                       className="text-left p-3 rounded-lg border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors cursor-pointer group"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -429,7 +548,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                     <button
                       key={user.id}
                       type="button"
-                      onClick={() => onLogin(user)}
+                      onClick={() => handleQuickDirectoryLogin(user)}
                       className="text-left p-3 rounded-lg border border-slate-300 bg-slate-50/60 hover:border-indigo-400 hover:bg-indigo-50/50 transition-colors cursor-pointer group"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -474,7 +593,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                         <button
                           key={user.id}
                           type="button"
-                          onClick={() => onLogin(user)}
+                          onClick={() => handleQuickDirectoryLogin(user)}
                           className="text-left p-3 rounded-lg border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer group"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -504,7 +623,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                         <button
                           key={user.id}
                           type="button"
-                          onClick={() => onLogin(user)}
+                          onClick={() => handleQuickDirectoryLogin(user)}
                           className="text-left p-3 rounded-lg border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer group"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -540,7 +659,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                     <button
                       key={user.id}
                       type="button"
-                      onClick={() => onLogin(user)}
+                      onClick={() => handleQuickDirectoryLogin(user)}
                       className="text-left p-3 rounded-lg border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors cursor-pointer group"
                     >
                       <div className="flex items-center justify-between gap-2">

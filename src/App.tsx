@@ -37,11 +37,11 @@ import {
 import { deriveRfqStatusFromItems, formatIdr, UnifiedStatusFilter } from './utils/formatters';
 
 const STORAGE_KEYS = {
-  rfqs: 'bfbperjuangan_rfqs_v7',
+  rfqs: 'bfbperjuangan_rfqs_v8',
   customers: 'bfbperjuangan_customers_v1',
-  notifications: 'bfbperjuangan_notifications_v7',
+  notifications: 'bfbperjuangan_notifications_v8',
   currentUserId: 'bfbperjuangan_current_user_v7',
-  users: 'bfbperjuangan_users_v7',
+  users: 'bfbperjuangan_users_v8',
   categories: 'bfbperjuangan_categories_v5',
 };
 
@@ -334,7 +334,12 @@ export default function App() {
   };
 
   // 24-Hour Post-Creation Edit Sync & Re-routing Handler
-  const handleSaveEditedRfq = (rfqId: string, updatedTitle: string, nextItems: RfqItem[]) => {
+  const handleSaveEditedRfq = (
+    rfqId: string,
+    updatedTitle: string,
+    nextItems: RfqItem[],
+    headerRefImage?: { referenceImageName?: string; referenceImageUrl?: string },
+  ) => {
     if (!currentUser) return;
     const target = rfqs.find((r) => r.id === rfqId);
     if (!target) return;
@@ -414,6 +419,12 @@ export default function App() {
               title: updatedTitle,
               items: nextItems,
               status: nextStatus,
+              ...(headerRefImage !== undefined
+                ? {
+                    referenceImageName: headerRefImage.referenceImageName,
+                    referenceImageUrl: headerRefImage.referenceImageUrl,
+                  }
+                : {}),
               updatedAt: now,
             }
           : r,

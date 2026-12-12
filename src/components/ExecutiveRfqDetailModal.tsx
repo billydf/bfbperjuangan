@@ -11,6 +11,7 @@ import {
   getEditWindowInfo,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
+import { ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface ExecutiveRfqDetailModalProps {
@@ -108,6 +109,16 @@ export function ExecutiveRfqDetailModal({
                 </div>
               )}
             </div>
+            {rfq.referenceImageName && rfq.referenceImageUrl && (
+              <div className="md:col-span-3 pt-2 border-t border-slate-200">
+                <ReferenceImageLink
+                  prefix="RFQ Reference Image:"
+                  imageName={rfq.referenceImageName}
+                  imageUrl={rfq.referenceImageUrl}
+                  contextLabel={`${rfq.rfqNumber} · ${rfq.title}`}
+                />
+              </div>
+            )}
           </div>
 
           {rfq.quotations.length > 0 && (
@@ -198,6 +209,17 @@ export function ExecutiveRfqDetailModal({
                         {item.quantity} unit{item.quantity === 1 ? '' : 's'}
                       </div>
                     </div>
+
+                    {item.referenceImageName && item.referenceImageUrl && (
+                      <div>
+                        <ReferenceImageLink
+                          prefix="Reference Image:"
+                          imageName={item.referenceImageName}
+                          imageUrl={item.referenceImageUrl}
+                          contextLabel={`${rfq.rfqNumber} · ${item.title}`}
+                        />
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2.5 border-t border-slate-100 text-xs">
                       <div>

@@ -15,6 +15,7 @@ import {
   formatIdr,
   getOffsetIsoDate,
 } from '../utils/formatters';
+import { ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface ProductPricingModalProps {
@@ -235,6 +236,16 @@ export function ProductPricingModal({
             <div className="text-xs text-slate-500 mt-1">
               Customer: {rfq.customerName} · Sales: {rfq.salesName} ({rfq.salesEmail})
             </div>
+            {rfq.referenceImageName && rfq.referenceImageUrl && (
+              <div className="mt-2">
+                <ReferenceImageLink
+                  prefix="RFQ Reference Image:"
+                  imageName={rfq.referenceImageName}
+                  imageUrl={rfq.referenceImageUrl}
+                  contextLabel={`${rfq.rfqNumber} · ${rfq.title}`}
+                />
+              </div>
+            )}
           </div>
 
           <button
@@ -340,6 +351,17 @@ export function ProductPricingModal({
                       )}
                     </div>
                   </div>
+
+                  {item.referenceImageName && item.referenceImageUrl && (
+                    <div className="flex flex-wrap items-center gap-2 bg-blue-50/50 border border-blue-100 rounded-lg px-3 py-2">
+                      <ReferenceImageLink
+                        prefix="Customer Reference Image:"
+                        imageName={item.referenceImageName}
+                        imageUrl={item.referenceImageUrl}
+                        contextLabel={`${rfq.rfqNumber} · ${item.title}`}
+                      />
+                    </div>
+                  )}
 
                   {/* Highlighted Revision Note from Sales */}
                   {item.revisionRequested && (

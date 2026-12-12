@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Send, Users, X } from 'lucide-react';
 import { AppUser, QuotationRequestItemConfig, RFQ } from '../types/rfq';
 import { formatIdr, generateBatchQuotationNumber } from '../utils/formatters';
+import { ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge, ShippingTypeBadge } from './StatusBadge';
 
 interface SalesRequestQuotationModalProps {
@@ -326,6 +327,16 @@ export function SalesRequestQuotationModal({
                             {(item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted') &&
                               ` · Unit COGS: ${formatIdr(item.cogsIdr)}`}
                           </div>
+                          {item.referenceImageName && item.referenceImageUrl && (
+                            <div className="mt-1.5">
+                              <ReferenceImageLink
+                                prefix="Reference Image:"
+                                imageName={item.referenceImageName}
+                                imageUrl={item.referenceImageUrl}
+                                contextLabel={`${rfq.rfqNumber} · ${item.title}`}
+                              />
+                            </div>
+                          )}
                         </div>
                       </label>
                     </div>

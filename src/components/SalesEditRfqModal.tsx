@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Clock, Plus, Save, Trash2, X } from 'lucide-react';
+import { Clock, ImagePlus, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   getAllowedCategoriesForSalesSector,
   getPrimaryPicForCategory,
 } from '../data/seedData';
 import { AppUser, ProductCategory, ProductCategoryConfig, RFQ, RfqItem } from '../types/rfq';
 import { getEditWindowInfo, getOffsetIsoDate } from '../utils/formatters';
+import { readReferenceImageFile, ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge } from './StatusBadge';
 
 interface EditableRow {
@@ -18,6 +19,8 @@ interface EditableRow {
   title: string;
   quantity: number;
   estimatedQuotationDate: string;
+  referenceImageName?: string;
+  referenceImageUrl?: string;
   originalItem?: RfqItem;
 }
 
@@ -26,7 +29,12 @@ interface SalesEditRfqModalProps {
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
   onClose: () => void;
-  onSaveEdit: (rfqId: string, updatedTitle: string, nextItems: RfqItem[]) => void;
+  onSaveEdit: (
+    rfqId: string,
+    updatedTitle: string,
+    nextItems: RfqItem[],
+    headerRefImage?: { referenceImageName?: string; referenceImageUrl?: string },
+  ) => void;
 }
 
 export function SalesEditRfqModal({
@@ -40,6 +48,12 @@ export function SalesEditRfqModal({
   const allowedCategories = getAllowedCategoriesForSalesSector(rfq.salesSector, categoryConfigs);
   const defaultCategory = allowedCategories.all[0] ?? 'Server Storage';
   const [title, setTitle] = useState(rfq.title);
+  const [headerRefImageName, setHeaderRefImageName] = useState<string | undefined>(
+    rfq.referenceImageName,
+  );
+  const [headerRefImageUrl, setHeaderRefImageUrl] = useState<string | undefined>(
+    rfq.referenceImageUrl,
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -62,6 +76,8 @@ export function SalesEditRfqModal({
       title: item.title,
       quantity: item.quantity,
       estimatedQuotationDate: item.estimatedQuotationDate,
+      referenceImageName: item.referenceImageName,
+      referenceImageUrl: item.referenceImageUrl,
       originalItem: item,
     })),
   );
@@ -72,6 +88,33 @@ export function SalesEditRfqModal({
     value: EditableRow[K],
   ) => {
     setRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, [field]: value } : r)));
+  };
+
+  const handleHeaderRefUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setErrorMsg('');
+    try {
+      const { name, url } = await readReferenceImageFile(file);
+      setHeaderRefImageName(name);
+      setHeaderRefImageUrl(url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to attach reference image.');
+    }
+  };
+
+  const handleRowRefUpload = async (rowId: string, file: File | undefined) => {
+    if (!file) return;
+    setErrorMsg('');
+    try {
+      const { name, url } = await readReferenceImageFile(file);
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === rowId ? { ...r, referenceImageName: name, referenceImageUrl: url } : r,
+        ),
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to attach reference image.');
+    }
   };
 
   const handleAddRow = () => {
@@ -148,6 +191,8 @@ export function SalesEditRfqModal({
           productNotes: '',
           attachments: [],
           isPriced: false,
+          referenceImageName: row.referenceImageName,
+          referenceImageUrl: row.referenceImageUrl,
           revisionRequested: false,
           revisionNote: '',
           qtyModifiedReverify: false,
@@ -169,6 +214,8 @@ export function SalesEditRfqModal({
           title: row.title.trim(),
           quantity: Number(row.quantity),
           estimatedQuotationDate: row.estimatedQuotationDate,
+          referenceImageName: row.referenceImageName,
+          referenceImageUrl: row.referenceImageUrl,
           pricingStatus: 'Pending Pricing',
           cogsIdr: 0,
           sellingPriceIdr: undefined,
@@ -195,6 +242,8 @@ export function SalesEditRfqModal({
           title: row.title.trim(),
           quantity: Number(row.quantity),
           estimatedQuotationDate: row.estimatedQuotationDate,
+          referenceImageName: row.referenceImageName,
+          referenceImageUrl: row.referenceImageUrl,
           pricingStatus: 'Pending Pricing',
           isPriced: false,
           quotedBatchNumber: undefined,
@@ -208,10 +257,15 @@ export function SalesEditRfqModal({
         title: row.title.trim(),
         quantity: Number(row.quantity),
         estimatedQuotationDate: row.estimatedQuotationDate,
+        referenceImageName: row.referenceImageName,
+        referenceImageUrl: row.referenceImageUrl,
       };
     });
 
-    onSaveEdit(rfq.id, title.trim(), nextItems);
+    onSaveEdit(rfq.id, title.trim(), nextItems, {
+      referenceImageName: headerRefImageName,
+      referenceImageUrl: headerRefImageUrl,
+    });
     onClose();
   };
 
@@ -258,17 +312,60 @@ export function SalesEditRfqModal({
             </div>
           )}
 
-          <div>
-            <label htmlFor="edit-rfq-title" className="block text-xs font-medium text-slate-700 mb-1">
-              RFQ Title
-            </label>
-            <input
-              id="edit-rfq-title"
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+            <div className="md:col-span-7">
+              <label htmlFor="edit-rfq-title" className="block text-xs font-medium text-slate-700 mb-1">
+                RFQ Title
+              </label>
+              <input
+                id="edit-rfq-title"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div className="md:col-span-5">
+              <label
+                htmlFor="edit-rfq-header-ref-image"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Reference Image (Optional)
+              </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label
+                  htmlFor="edit-rfq-header-ref-image"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
+                  <span>{headerRefImageName ? 'Replace Image' : 'Attach Image'}</span>
+                </label>
+                <input
+                  id="edit-rfq-header-ref-image"
+                  type="file"
+                  accept="image/png, image/jpeg, image/webp"
+                  onChange={(e) => {
+                    void handleHeaderRefUpload(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                  className="sr-only"
+                />
+                {headerRefImageName && headerRefImageUrl ? (
+                  <ReferenceImageLink
+                    imageName={headerRefImageName}
+                    imageUrl={headerRefImageUrl}
+                    contextLabel={title || rfq.rfqNumber}
+                    onRemove={() => {
+                      setHeaderRefImageName(undefined);
+                      setHeaderRefImageUrl(undefined);
+                    }}
+                  />
+                ) : (
+                  <span className="text-xs text-slate-400">No header image</span>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -299,10 +396,11 @@ export function SalesEditRfqModal({
                   <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-500">
                     <th className="py-2.5 px-3 w-44">Category</th>
                     <th className="py-2.5 px-3 w-44">Assigned PIC</th>
-                    <th className="py-2.5 px-3 min-w-[220px]">Item Request Title / Spec</th>
-                    <th className="py-2.5 px-3 w-24">Qty</th>
-                    <th className="py-2.5 px-3 w-40">Est. Quote Date</th>
-                    <th className="py-2.5 px-3 w-48">Impact / Status</th>
+                    <th className="py-2.5 px-3 min-w-[200px]">Item Request Title / Spec</th>
+                    <th className="py-2.5 px-3 w-20">Qty</th>
+                    <th className="py-2.5 px-3 w-36">Est. Quote Date</th>
+                    <th className="py-2.5 px-3 min-w-[180px]">Reference Image (Optional)</th>
+                    <th className="py-2.5 px-3 w-44">Impact / Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs">
@@ -403,6 +501,46 @@ export function SalesEditRfqModal({
                             }
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <div className="space-y-1.5">
+                            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap">
+                              <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
+                              <span>{row.referenceImageName ? 'Replace' : 'Upload Image'}</span>
+                              <input
+                                type="file"
+                                accept="image/png, image/jpeg, image/webp"
+                                onChange={(e) => {
+                                  void handleRowRefUpload(row.id, e.target.files?.[0]);
+                                  e.target.value = '';
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+                            {row.referenceImageName && row.referenceImageUrl && (
+                              <div className="max-w-[180px]">
+                                <ReferenceImageLink
+                                  imageName={row.referenceImageName}
+                                  imageUrl={row.referenceImageUrl}
+                                  contextLabel={row.title || rfq.rfqNumber}
+                                  onRemove={() =>
+                                    setRows((prev) =>
+                                      prev.map((r) =>
+                                        r.id === row.id
+                                          ? {
+                                              ...r,
+                                              referenceImageName: undefined,
+                                              referenceImageUrl: undefined,
+                                            }
+                                          : r,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </div>
+                            )}
+                          </div>
                         </td>
 
                         <td className="py-3 px-3">

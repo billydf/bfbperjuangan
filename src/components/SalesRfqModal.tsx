@@ -33,6 +33,7 @@ import {
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { QuotationPreviewModal } from './QuotationPreviewModal';
+import { ReferenceImageLink } from './ReferenceImageModal';
 import { SalesEditRfqModal } from './SalesEditRfqModal';
 import { SalesRequestQuotationModal } from './SalesRequestQuotationModal';
 import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
@@ -42,7 +43,12 @@ interface SalesRfqModalProps {
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
   onClose: () => void;
-  onSaveEditedRfq: (rfqId: string, updatedTitle: string, nextItems: RfqItem[]) => void;
+  onSaveEditedRfq: (
+    rfqId: string,
+    updatedTitle: string,
+    nextItems: RfqItem[],
+    headerRefImage?: { referenceImageName?: string; referenceImageUrl?: string },
+  ) => void;
   onSubmitQuotationRequest: (payload: {
     rfqId: string;
     selectedItemIds: string[];
@@ -264,6 +270,16 @@ export function SalesRfqModal({
                   </div>
                 )}
               </div>
+              {rfq.referenceImageName && rfq.referenceImageUrl && (
+                <div className="md:col-span-3 pt-2 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                  <ReferenceImageLink
+                    prefix="RFQ Reference Image:"
+                    imageName={rfq.referenceImageName}
+                    imageUrl={rfq.referenceImageUrl}
+                    contextLabel={`${rfq.rfqNumber} · ${rfq.title}`}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Active Sales Admin Quotation Requests */}
@@ -432,6 +448,17 @@ export function SalesRfqModal({
                         )}
                       </div>
                     </div>
+
+                    {item.referenceImageName && item.referenceImageUrl && (
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <ReferenceImageLink
+                          prefix="Reference Image:"
+                          imageName={item.referenceImageName}
+                          imageUrl={item.referenceImageUrl}
+                          contextLabel={`${rfq.rfqNumber} · ${item.title}`}
+                        />
+                      </div>
+                    )}
 
                     {/* Product PIC Returned Pricing Data */}
                     {item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted' ? (
@@ -699,8 +726,8 @@ export function SalesRfqModal({
           users={users}
           categoryConfigs={categoryConfigs}
           onClose={() => setShowEditModal(false)}
-          onSaveEdit={(rfqId, updatedTitle, nextItems) => {
-            onSaveEditedRfq(rfqId, updatedTitle, nextItems);
+          onSaveEdit={(rfqId, updatedTitle, nextItems, headerRefImage) => {
+            onSaveEditedRfq(rfqId, updatedTitle, nextItems, headerRefImage);
             setEditableItems(nextItems.map((i) => ({ ...i })));
           }}
         />

@@ -18,6 +18,7 @@ import {
   formatIdr,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
+import { ReferenceImageLink } from './ReferenceImageModal';
 import { ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 export type SalesAdminTab = 'incoming' | 'builder';
@@ -379,6 +380,15 @@ export function SalesAdminPortal({
                               ? ` · ${warehouseCount} Via Warehouse (Shipping Calc)`
                               : ' · Dropship / Non-Physical only'}
                           </div>
+                          {rfq.referenceImageName && rfq.referenceImageUrl && (
+                            <div className="mt-1">
+                              <ReferenceImageLink
+                                imageName={rfq.referenceImageName}
+                                imageUrl={rfq.referenceImageUrl}
+                                contextLabel={`${rfq.rfqNumber} · ${rfq.title}`}
+                              />
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="font-medium text-slate-900">{rfq.customerName}</div>
@@ -650,6 +660,17 @@ export function SalesAdminPortal({
                   Customer: {activeBuilderTarget.rfq.customerName} · Sales Rep:{' '}
                   {activeBuilderTarget.rfq.salesName} ({activeBuilderTarget.rfq.salesSector})
                 </p>
+                {activeBuilderTarget.rfq.referenceImageName &&
+                  activeBuilderTarget.rfq.referenceImageUrl && (
+                    <div className="mt-2">
+                      <ReferenceImageLink
+                        prefix="RFQ Reference Image:"
+                        imageName={activeBuilderTarget.rfq.referenceImageName}
+                        imageUrl={activeBuilderTarget.rfq.referenceImageUrl}
+                        contextLabel={`${activeBuilderTarget.rfq.rfqNumber} · ${activeBuilderTarget.rfq.title}`}
+                      />
+                    </div>
+                  )}
               </div>
 
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 cursor-pointer">
@@ -703,6 +724,17 @@ export function SalesAdminPortal({
                         </div>
                       </div>
                     </div>
+
+                    {item.referenceImageName && item.referenceImageUrl && (
+                      <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                        <ReferenceImageLink
+                          prefix="Reference Image:"
+                          imageName={item.referenceImageName}
+                          imageUrl={item.referenceImageUrl}
+                          contextLabel={`${activeBuilderTarget.rfq.rfqNumber} · ${item.title}`}
+                        />
+                      </div>
+                    )}
 
                     {/* Sales Request Margin & Note Strip */}
                     <div className="bg-blue-50/60 border border-blue-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950">

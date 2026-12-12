@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useEffect } from 'react';
-import { Check, ChevronDown, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, ChevronDown, ImagePlus, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import {
   getAllowedCategoriesForSalesSector,
   getPrimaryPicForCategory,
@@ -18,6 +18,7 @@ import {
   getOffsetIsoDate,
   getTodayIsoDate,
 } from '../utils/formatters';
+import { readReferenceImageFile, ReferenceImageLink } from './ReferenceImageModal';
 
 interface DraftItemRow {
   tempId: string;
@@ -25,6 +26,8 @@ interface DraftItemRow {
   title: string;
   quantity: number;
   estimatedQuotationDate: string;
+  referenceImageName?: string;
+  referenceImageUrl?: string;
 }
 
 interface SalesCreateRfqProps {
@@ -80,6 +83,8 @@ export function SalesCreateRfq({
 
   const [formError, setFormError] = useState('');
   const [successBanner, setSuccessBanner] = useState('');
+  const [headerRefImageName, setHeaderRefImageName] = useState<string | undefined>(undefined);
+  const [headerRefImageUrl, setHeaderRefImageUrl] = useState<string | undefined>(undefined);
 
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
@@ -145,6 +150,33 @@ export function SalesCreateRfq({
     value: DraftItemRow[K],
   ) => {
     setRows((prev) => prev.map((r) => (r.tempId === tempId ? { ...r, [field]: value } : r)));
+  };
+
+  const handleHeaderRefImageUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setFormError('');
+    try {
+      const { name, url } = await readReferenceImageFile(file);
+      setHeaderRefImageName(name);
+      setHeaderRefImageUrl(url);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to attach reference image.');
+    }
+  };
+
+  const handleRowRefImageUpload = async (tempId: string, file: File | undefined) => {
+    if (!file) return;
+    setFormError('');
+    try {
+      const { name, url } = await readReferenceImageFile(file);
+      setRows((prev) =>
+        prev.map((r) =>
+          r.tempId === tempId ? { ...r, referenceImageName: name, referenceImageUrl: url } : r,
+        ),
+      );
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to attach reference image.');
+    }
   };
 
   const handleSaveNewCustomer = (e: React.FormEvent) => {
@@ -223,6 +255,8 @@ export function SalesCreateRfq({
         productNotes: '',
         attachments: [],
         isPriced: false,
+        referenceImageName: row.referenceImageName,
+        referenceImageUrl: row.referenceImageUrl,
         revisionRequested: false,
         revisionNote: '',
       };
@@ -248,6 +282,8 @@ export function SalesCreateRfq({
       hasRevisionRequest: false,
       acceptedByPicIds: [],
       quotations: [],
+      referenceImageName: headerRefImageName,
+      referenceImageUrl: headerRefImageUrl,
       items: rfqItems,
     };
 
@@ -256,6 +292,8 @@ export function SalesCreateRfq({
       `${newRfq.rfqNumber} created and submitted. Assigned Product PICs have been notified.`,
     );
     setRfqTitle('');
+    setHeaderRefImageName(undefined);
+    setHeaderRefImageUrl(undefined);
     setRows([
       {
         tempId: `row-${Date.now()}`,
@@ -339,6 +377,50 @@ export function SalesCreateRfq({
                   readOnly
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-600 cursor-not-allowed"
                 />
+              </div>
+            </div>
+
+            <div className="pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="rfq-header-ref-image"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Reference Image (Optional)
+                </label>
+                <span className="text-[11px] text-slate-400">PNG, JPEG, WebP · Link-only preview</span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                <label
+                  htmlFor="rfq-header-ref-image"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
+                  <span>{headerRefImageName ? 'Replace Image' : 'Attach Image'}</span>
+                </label>
+                <input
+                  id="rfq-header-ref-image"
+                  type="file"
+                  accept="image/png, image/jpeg, image/webp"
+                  onChange={(e) => {
+                    void handleHeaderRefImageUpload(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                  className="sr-only"
+                />
+                {headerRefImageName && headerRefImageUrl ? (
+                  <ReferenceImageLink
+                    imageName={headerRefImageName}
+                    imageUrl={headerRefImageUrl}
+                    contextLabel={rfqTitle || nextRfqNumber}
+                    onRemove={() => {
+                      setHeaderRefImageName(undefined);
+                      setHeaderRefImageUrl(undefined);
+                    }}
+                  />
+                ) : (
+                  <span className="text-xs text-slate-400">No header reference attached</span>
+                )}
               </div>
             </div>
           </div>
@@ -480,9 +562,10 @@ export function SalesCreateRfq({
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
                   <th className="py-2.5 px-4 w-44">Category</th>
                   <th className="py-2.5 px-4 w-48">Assigned Product PIC</th>
-                  <th className="py-2.5 px-4 min-w-[260px]">Item Request Title / Spec</th>
+                  <th className="py-2.5 px-4 min-w-[240px]">Item Request Title / Spec</th>
                   <th className="py-2.5 px-4 w-24">Qty</th>
-                  <th className="py-2.5 px-4 w-44">Est. Quotation Date</th>
+                  <th className="py-2.5 px-4 w-40">Est. Quotation Date</th>
+                  <th className="py-2.5 px-4 min-w-[190px]">Reference Image (Optional)</th>
                   <th className="py-2.5 px-4 w-14 text-right">Action</th>
                 </tr>
               </thead>
@@ -580,6 +663,46 @@ export function SalesCreateRfq({
                           }
                           className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                         />
+                      </td>
+
+                      <td className="py-3 px-4">
+                        <div className="space-y-1.5">
+                          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap">
+                            <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
+                            <span>{row.referenceImageName ? 'Replace' : 'Upload Image'}</span>
+                            <input
+                              type="file"
+                              accept="image/png, image/jpeg, image/webp"
+                              onChange={(e) => {
+                                void handleRowRefImageUpload(row.tempId, e.target.files?.[0]);
+                                e.target.value = '';
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+                          {row.referenceImageName && row.referenceImageUrl && (
+                            <div className="max-w-[200px]">
+                              <ReferenceImageLink
+                                imageName={row.referenceImageName}
+                                imageUrl={row.referenceImageUrl}
+                                contextLabel={row.title || `Line Item (${row.category})`}
+                                onRemove={() =>
+                                  setRows((prev) =>
+                                    prev.map((r) =>
+                                      r.tempId === row.tempId
+                                        ? {
+                                            ...r,
+                                            referenceImageName: undefined,
+                                            referenceImageUrl: undefined,
+                                          }
+                                        : r,
+                                    ),
+                                  )
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3 px-4 text-right">

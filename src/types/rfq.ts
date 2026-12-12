@@ -50,6 +50,7 @@ export interface AppUser {
   id: string;
   name: string;
   email: string;
+  password?: string;
   role: UserRole;
   title: string;
   // Sales hierarchy
@@ -106,6 +107,8 @@ export interface RfqItem {
   attachments: RfqAttachment[];
   isPriced: boolean;
   pricedByPicName?: string;
+  referenceImageName?: string;
+  referenceImageUrl?: string;
 
   // Sales quotation handoff & Sales Admin calculation fields
   requestedMarginPercent?: number;
@@ -193,6 +196,8 @@ export interface RFQ {
   includeTaxPpn?: boolean;
   quotationRequests?: QuotationRequest[];
   quotations: QuotationBatch[];
+  referenceImageName?: string;
+  referenceImageUrl?: string;
   items: RfqItem[];
 }
 

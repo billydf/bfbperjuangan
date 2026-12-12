@@ -4,6 +4,7 @@ import {
   Download,
   Edit3,
   Eye,
+  EyeOff,
   FolderPlus,
   Plus,
   Search,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_USER_PASSWORD,
   getProductGroupForCategory,
   PRODUCT_GROUPS,
   SALES_SECTORS,
@@ -107,6 +109,8 @@ export function SuperAdminConsole({
   // User Form State
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
+  const [uPassword, setUPassword] = useState(DEFAULT_USER_PASSWORD);
+  const [showUPassword, setShowUPassword] = useState(false);
   const [uRole, setURole] = useState<UserRole>('SALES');
   const [uTitle, setUTitle] = useState('');
   const [uSector, setUSector] = useState<SalesSector>('FMCG');
@@ -336,6 +340,8 @@ export function SuperAdminConsole({
     setEditingUser(null);
     setUName('');
     setUEmail('');
+    setUPassword(DEFAULT_USER_PASSWORD);
+    setShowUPassword(false);
     setURole('SALES');
     setUTitle('');
     setUSector('FMCG');
@@ -352,6 +358,8 @@ export function SuperAdminConsole({
     setEditingUser(user);
     setUName(user.name);
     setUEmail(user.email);
+    setUPassword(user.password || DEFAULT_USER_PASSWORD);
+    setShowUPassword(false);
     setURole(user.role);
     setUTitle(user.title);
     setUSector(user.sector ?? 'FMCG');
@@ -449,6 +457,7 @@ export function SuperAdminConsole({
       id: editingUser?.id ?? `user-${Date.now()}`,
       name: trimmedName,
       email: trimmedEmail,
+      password: uPassword.trim() || DEFAULT_USER_PASSWORD,
       role: uRole,
       title: uTitle.trim() || defaultTitle,
       sector: uRole === 'SALES' ? effectiveSector : uRole === 'SALES_MANAGER' ? uSectors[0] : undefined,
@@ -1261,6 +1270,42 @@ export function SuperAdminConsole({
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label htmlFor="u-password" className="block text-xs font-medium text-slate-700">
+                      Login Password
+                    </label>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      Default: {DEFAULT_USER_PASSWORD}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="u-password"
+                      type={showUPassword ? 'text' : 'password'}
+                      value={uPassword}
+                      onChange={(e) => setUPassword(e.target.value)}
+                      placeholder={DEFAULT_USER_PASSWORD}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-10 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowUPassword((prev) => !prev)}
+                      aria-label={showUPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showUPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Pre-filled with <span className="font-mono font-medium text-slate-700">{DEFAULT_USER_PASSWORD}</span> so newly created accounts can sign in immediately.
+                  </p>
                 </div>
 
                 {/* Role-Specific Assignment */}
