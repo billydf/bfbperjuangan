@@ -94,7 +94,6 @@ export default function App() {
   const [webhookSettings, setWebhookSettings] = useState<TeamsWebhookSettings>(() =>
     loadFromStorage(STORAGE_KEYS.webhooks, () => EMPTY_WEBHOOK_SETTINGS),
   );
-  const [isDbEmpty, setIsDbEmpty] = useState(false);
   const [isActivationRoute, setIsActivationRoute] = useState<boolean>(() => {
     try {
       return window.location.pathname === '/activate-account';
@@ -130,7 +129,6 @@ export default function App() {
     if (!res.configured || !res.dbReady) return;
 
     if (res.isEmpty) {
-      setIsDbEmpty(true);
       setUsers([]);
       setRfqs([]);
       setCustomers([]);
@@ -139,7 +137,6 @@ export default function App() {
       return;
     }
 
-    setIsDbEmpty(false);
     if (res.users) setUsers(res.users);
     if (res.categoryConfigs && res.categoryConfigs.length > 0) {
       setCategoryConfigs(res.categoryConfigs);
@@ -299,6 +296,11 @@ export default function App() {
   );
 
   const handleLogin = (user: AppUser) => {
+    setUsers((prev) =>
+      prev.some((u) => u.id === user.id)
+        ? prev.map((u) => (u.id === user.id ? { ...u, ...user } : u))
+        : [...prev, user],
+    );
     setCurrentUserId(user.id);
     setSelectedRfqId(null);
     setSelectedSalesAdminRequestId(null);
@@ -327,24 +329,6 @@ export default function App() {
     setIsExportModalOpen(false);
   };
 
-  const handleSeedDatabase = async (): Promise<{ ok: boolean; error?: string }> => {
-    const seedRfqs = buildSeedRfqs();
-    const res = await seedDatabaseWithInitialData({
-      users: ALL_USERS,
-      categories: INITIAL_PRODUCT_CATEGORIES,
-      customers: INITIAL_CUSTOMERS,
-      rfqs: seedRfqs,
-    });
-    if (!res.ok) return res;
-    setUsers(ALL_USERS);
-    setCategoryConfigs(INITIAL_PRODUCT_CATEGORIES);
-    setCustomers(INITIAL_CUSTOMERS);
-    setRfqs(seedRfqs);
-    setNotifications(buildSeedNotifications());
-    setIsDbEmpty(false);
-    return { ok: true };
-  };
-
   const handleResetDemoData = () => {
     const seedRfqs = buildSeedRfqs();
     setRfqs(seedRfqs);
@@ -356,7 +340,6 @@ export default function App() {
     setProductStatusFilter('All');
     setSelectedRfqId(null);
     setIsExportModalOpen(false);
-    setIsDbEmpty(false);
     if (isSupabaseConfigured) {
       void seedDatabaseWithInitialData({
         users: ALL_USERS,
@@ -1241,22 +1224,7 @@ export default function App() {
   }
 
   if (!currentUser) {
-    return (
-      <LoginPage
-        users={users}
-        isDbEmpty={isDbEmpty}
-        onSeedDatabase={handleSeedDatabase}
-        onOpenActivation={(emailAddr) => {
-          window.history.replaceState(
-            {},
-            '',
-            `/activate-account?email=${encodeURIComponent(emailAddr)}`,
-          );
-          setIsActivationRoute(true);
-        }}
-        onLogin={handleLogin}
-      />
-    );
+    return <LoginPage users={users} onLogin={handleLogin} />;
   }
 
   const isSales = currentUser.role === 'SALES';
