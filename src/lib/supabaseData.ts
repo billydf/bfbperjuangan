@@ -259,6 +259,8 @@ interface DbRfq {
   win_loss_reason?: string | null;
   has_revision_request?: boolean | null;
   revision_summary?: string | null;
+  accepted_at?: string | null;
+  accepted_by?: string | null;
   accepted_by_pic_ids?: string[] | null;
   quotation_requests?: QuotationRequest[] | null;
   quotations?: QuotationBatch[] | null;
@@ -301,6 +303,8 @@ interface DbRfqItem {
   selling_price?: number | null;
   final_line_total_idr?: number | null;
   item_status?: string | null;
+  accepted_at?: string | null;
+  accepted_by?: string | null;
   delayed_reason?: string | null;
   qty_modified_reverify?: boolean | null;
   needs_revision?: boolean | null;
@@ -351,6 +355,8 @@ function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
     quantity: Number(row.quantity || 1),
     estimatedQuotationDate: row.est_quotation_date || '',
     pricingStatus,
+    acceptedAt: row.accepted_at ?? undefined,
+    acceptedBy: row.accepted_by ?? undefined,
     delayedReason: row.delayed_reason ?? undefined,
     quotedBatchNumber: row.quotation_batch ?? undefined,
     qtyModifiedReverify: Boolean(row.qty_modified_reverify),
@@ -435,6 +441,8 @@ function mapRfqItemToDbItem(rfqId: string, item: RfqItem): DbRfqItem {
     selling_price: Number(item.sellingPriceIdr ?? 0),
     final_line_total_idr: Number(item.finalLineTotalIdr ?? 0),
     item_status: item.pricingStatus,
+    accepted_at: item.acceptedAt ?? null,
+    accepted_by: item.acceptedBy ?? null,
     delayed_reason: item.delayedReason ?? null,
     qty_modified_reverify: Boolean(item.qtyModifiedReverify),
     needs_revision: Boolean(item.revisionRequested),
@@ -478,6 +486,8 @@ function mapRfqToDbRfq(rfq: RFQ): DbRfq {
     win_loss_reason: rfq.winLossReason ?? null,
     has_revision_request: Boolean(rfq.hasRevisionRequest),
     revision_summary: rfq.revisionSummary ?? null,
+    accepted_at: rfq.acceptedAt ?? null,
+    accepted_by: rfq.acceptedBy ?? null,
     accepted_by_pic_ids: rfq.acceptedByPicIds ?? [],
     quotation_requests: rfq.quotationRequests ?? [],
     quotations: rfq.quotations ?? [],
@@ -517,6 +527,8 @@ function mapDbRfqToRfq(
     status: row.status as RfqStatus,
     hasRevisionRequest: Boolean(row.has_revision_request),
     revisionSummary: row.revision_summary ?? undefined,
+    acceptedAt: row.accepted_at ?? undefined,
+    acceptedBy: row.accepted_by ?? undefined,
     acceptedByPicIds: row.accepted_by_pic_ids ?? [],
     winLossReason: row.win_loss_reason ?? undefined,
     quotationGeneratedAt: row.quotation_generated_at ?? undefined,
@@ -673,10 +685,22 @@ export async function upsertCustomerInDb(customer: Customer): Promise<void> {
 export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
   if (!supabase) return;
   try {
-    await supabase.from('rfqs').upsert(mapRfqToDbRfq(rfq), { onConflict: 'id' });
+    const dbRfq = mapRfqToDbRfq(rfq);
+    const { error: rfqErr } = await supabase.from('rfqs').upsert(dbRfq, { onConflict: 'id' });
+    if (rfqErr && /accepted_at|accepted_by/i.test(rfqErr.message)) {
+      const { accepted_at: _a, accepted_by: _b, ...legacyRfq } = dbRfq;
+      await supabase.from('rfqs').upsert(legacyRfq, { onConflict: 'id' });
+    }
+
     const dbItems = rfq.items.map((item) => mapRfqItemToDbItem(rfq.id, item));
     if (dbItems.length > 0) {
-      await supabase.from('rfq_items').upsert(dbItems, { onConflict: 'id' });
+      const { error: itemErr } = await supabase
+        .from('rfq_items')
+        .upsert(dbItems, { onConflict: 'id' });
+      if (itemErr && /accepted_at|accepted_by/i.test(itemErr.message)) {
+        const legacyItems = dbItems.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
+        await supabase.from('rfq_items').upsert(legacyItems, { onConflict: 'id' });
+      }
     }
     // Remove orphaned items if items were dropped
     const { data: existingRows } = await supabase
@@ -755,15 +779,25 @@ export async function seedDatabaseWithInitialData(params: {
       .upsert(dbCustomers, { onConflict: 'id' });
     if (custErr) return { ok: false, error: custErr.message };
 
-    const { error: rfqErr } = await supabase
+    let { error: rfqErr } = await supabase
       .from('rfqs')
       .upsert(dbRfqs, { onConflict: 'id' });
+    if (rfqErr && /accepted_at|accepted_by/i.test(rfqErr.message)) {
+      const legacyRfqs = dbRfqs.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
+      const retry = await supabase.from('rfqs').upsert(legacyRfqs, { onConflict: 'id' });
+      rfqErr = retry.error;
+    }
     if (rfqErr) return { ok: false, error: rfqErr.message };
 
     if (dbItems.length > 0) {
-      const { error: itemErr } = await supabase
+      let { error: itemErr } = await supabase
         .from('rfq_items')
         .upsert(dbItems, { onConflict: 'id' });
+      if (itemErr && /accepted_at|accepted_by/i.test(itemErr.message)) {
+        const legacyItems = dbItems.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
+        const retry = await supabase.from('rfq_items').upsert(legacyItems, { onConflict: 'id' });
+        itemErr = retry.error;
+      }
       if (itemErr) return { ok: false, error: itemErr.message };
     }
 

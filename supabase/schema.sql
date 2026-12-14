@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS public.rfqs (
   win_loss_reason TEXT,
   has_revision_request BOOLEAN NOT NULL DEFAULT FALSE,
   revision_summary TEXT,
+  accepted_at TIMESTAMPTZ,
+  accepted_by TEXT,
   accepted_by_pic_ids TEXT[] DEFAULT '{}',
   quotation_requests JSONB DEFAULT '[]'::jsonb,
   quotations JSONB DEFAULT '[]'::jsonb,
@@ -103,6 +105,8 @@ CREATE TABLE IF NOT EXISTS public.rfq_items (
   selling_price NUMERIC DEFAULT 0,
   final_line_total_idr NUMERIC DEFAULT 0,
   item_status TEXT NOT NULL DEFAULT 'Pending Pricing',
+  accepted_at TIMESTAMPTZ,
+  accepted_by TEXT,
   delayed_reason TEXT,
   qty_modified_reverify BOOLEAN DEFAULT FALSE,
   needs_revision BOOLEAN NOT NULL DEFAULT FALSE,
@@ -178,3 +182,12 @@ ALTER PUBLICATION supabase_realtime ADD TABLE public.customers;
 ALTER PUBLICATION supabase_realtime ADD TABLE public.rfqs;
 ALTER PUBLICATION supabase_realtime ADD TABLE public.rfq_items;
 ALTER PUBLICATION supabase_realtime ADD TABLE public.system_settings;
+
+-- 9. IDEMPOTENT COLUMN MIGRATIONS (24-Hour Acceptance SLA Tracker)
+ALTER TABLE public.rfqs
+  ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS accepted_by TEXT;
+
+ALTER TABLE public.rfq_items
+  ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS accepted_by TEXT;

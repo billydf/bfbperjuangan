@@ -218,6 +218,8 @@ export function SalesEditRfqModal({
           referenceImageName: row.referenceImageName,
           referenceImageUrl: row.referenceImageUrl,
           pricingStatus: 'Pending Pricing',
+          acceptedAt: undefined,
+          acceptedBy: undefined,
           cogsIdr: 0,
           sellingPriceIdr: undefined,
           markupPercent: undefined,

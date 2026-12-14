@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, Download, Edit3, Search } from 'lucide-react';
 import { AppUser, RFQ } from '../types/rfq';
 import {
@@ -7,6 +7,7 @@ import {
   UNIFIED_STATUS_SELECT_OPTIONS,
   UnifiedStatusFilter,
 } from '../utils/formatters';
+import { RfqSlaCell } from './RfqSlaBadge';
 import { StatusBadge } from './StatusBadge';
 
 interface ProductQueueProps {
@@ -41,6 +42,12 @@ export function ProductQueue({
   onOpenExport,
 }: ProductQueueProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const assignedCategories = currentUser.assignedCategories ?? [];
 
@@ -172,6 +179,7 @@ export function ProductQueue({
                 <th className="py-2.5 px-4 whitespace-nowrap">Sales Creator</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Created Date</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                <th className="py-2.5 px-4 whitespace-nowrap min-w-[225px]">SLA Accept (24h)</th>
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">Workflow Action</th>
               </tr>
             </thead>
@@ -192,7 +200,14 @@ export function ProductQueue({
                   (item) => item.revisionRequested || item.qtyModifiedReverify,
                 );
                 const hasQtyReverify = matchingItems.some((item) => item.qtyModifiedReverify);
+                const isClosed = rfq.status === 'Win' || rfq.status === 'Loss';
                 const isSubmitted = rfq.status === 'Submitted';
+                const hasUnacceptedMatchingItems =
+                  !isClosed &&
+                  matchingItems.some(
+                    (item) => !item.acceptedAt && item.pricingStatus === 'Pending Pricing',
+                  );
+                const needsAcceptance = !isClosed && (isSubmitted || hasUnacceptedMatchingItems);
 
                 return (
                   <tr
@@ -235,16 +250,23 @@ export function ProductQueue({
                         hasRevisionRequest={rfq.hasRevisionRequest}
                       />
                     </td>
+                    <td className="py-3 px-4 align-top">
+                      <RfqSlaCell
+                        rfq={rfq}
+                        nowMs={nowMs}
+                        scopedCategories={assignedCategories}
+                      />
+                    </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-2">
-                        {isSubmitted ? (
+                        {needsAcceptance ? (
                           <button
                             type="button"
                             onClick={() => onAcceptRfq(rfq.id)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>Accept RFQ</span>
+                            <span>{isSubmitted ? 'Accept RFQ' : 'Accept Item'}</span>
                           </button>
                         ) : (
                           <button

@@ -59,6 +59,178 @@ export function formatCompactTimestamp(isoString: string): string {
   });
 }
 
+export const SLA_LIMIT_MS = 24 * 60 * 60 * 1000; // 86,400,000 ms (24 hours)
+
+const SLA_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+export function formatSlaTimestamp(isoString: string, includeSeconds: boolean = true): string {
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return isoString;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mmm = SLA_MONTH_NAMES[d.getMonth()];
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return includeSeconds ? `${dd} ${mmm} ${yyyy}, ${hh}:${min}:${ss}` : `${dd} ${mmm} ${yyyy}, ${hh}:${min}`;
+}
+
+export function formatSlaDurationHms(durationMs: number): string {
+  const totalSeconds = Math.floor(Math.max(0, durationMs) / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return `${hh}h ${mm}m ${ss}s`;
+}
+
+export interface SlaSessionInfo {
+  sessionNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  label: string;
+  badgeClass: string;
+  textClass: string;
+  isAccepted: boolean;
+  isOverdue: boolean;
+  elapsedMs: number;
+  remainingMs: number;
+  overdueMs: number;
+  timeDisplay: string;
+}
+
+export function getSlaSessionInfo(
+  createdAtIso: string,
+  acceptedAtIso?: string | null,
+  nowMs: number = Date.now(),
+): SlaSessionInfo {
+  const createdMs = new Date(createdAtIso).getTime();
+  const parsedAccepted = acceptedAtIso ? new Date(acceptedAtIso).getTime() : Number.NaN;
+  const isAccepted = Boolean(acceptedAtIso && !Number.isNaN(parsedAccepted));
+  const endMs = isAccepted ? parsedAccepted : nowMs;
+  const elapsedMs = Number.isNaN(createdMs) ? 0 : Math.max(0, endMs - createdMs);
+
+  const elapsedHours = elapsedMs / (60 * 60 * 1000);
+  const isOverdue = elapsedMs >= SLA_LIMIT_MS;
+  const remainingMs = Math.max(0, SLA_LIMIT_MS - elapsedMs);
+  const overdueMs = Math.max(0, elapsedMs - SLA_LIMIT_MS);
+
+  const timeDisplay = isOverdue
+    ? `Overdue (+${formatSlaDurationHms(overdueMs)})`
+    : `Sisa: -${formatSlaDurationHms(remainingMs)}`;
+
+  if (elapsedHours < 4) {
+    return {
+      sessionNumber: 1,
+      label: 'Session 1 (0-4h)',
+      badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+      textClass: 'text-emerald-700',
+      isAccepted,
+      isOverdue: false,
+      elapsedMs,
+      remainingMs,
+      overdueMs: 0,
+      timeDisplay,
+    };
+  }
+  if (elapsedHours < 8) {
+    return {
+      sessionNumber: 2,
+      label: 'Session 2 (4-8h)',
+      badgeClass: 'bg-teal-100 text-teal-800 border-teal-300',
+      textClass: 'text-teal-700',
+      isAccepted,
+      isOverdue: false,
+      elapsedMs,
+      remainingMs,
+      overdueMs: 0,
+      timeDisplay,
+    };
+  }
+  if (elapsedHours < 12) {
+    return {
+      sessionNumber: 3,
+      label: 'Session 3 (8-12h)',
+      badgeClass: 'bg-blue-100 text-blue-800 border-blue-300',
+      textClass: 'text-blue-700',
+      isAccepted,
+      isOverdue: false,
+      elapsedMs,
+      remainingMs,
+      overdueMs: 0,
+      timeDisplay,
+    };
+  }
+  if (elapsedHours < 16) {
+    return {
+      sessionNumber: 4,
+      label: 'Session 4 (12-16h)',
+      badgeClass: 'bg-yellow-100 text-yellow-800 border-yellow-300',
+      textClass: 'text-yellow-700',
+      isAccepted,
+      isOverdue: false,
+      elapsedMs,
+      remainingMs,
+      overdueMs: 0,
+      timeDisplay,
+    };
+  }
+  if (elapsedHours < 20) {
+    return {
+      sessionNumber: 5,
+      label: 'Session 5 (16-20h)',
+      badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
+      textClass: 'text-amber-700',
+      isAccepted,
+      isOverdue: false,
+      elapsedMs,
+      remainingMs,
+      overdueMs: 0,
+      timeDisplay,
+    };
+  }
+  if (elapsedHours < 24) {
+    return {
+      sessionNumber: 6,
+      label: 'Session 6 (20-24h)',
+      badgeClass: 'bg-orange-100 text-orange-800 border-orange-300',
+      textClass: 'text-orange-700',
+      isAccepted,
+      isOverdue: false,
+      elapsedMs,
+      remainingMs,
+      overdueMs: 0,
+      timeDisplay,
+    };
+  }
+
+  return {
+    sessionNumber: 7,
+    label: 'Overdue (>24h)',
+    badgeClass: 'bg-red-100 text-red-800 border-red-300',
+    textClass: 'text-red-700 font-bold',
+    isAccepted,
+    isOverdue: true,
+    elapsedMs,
+    remainingMs: 0,
+    overdueMs,
+    timeDisplay,
+  };
+}
+
 export interface EditWindowInfo {
   isEditable: boolean;
   isClosed: boolean;

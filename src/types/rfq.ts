@@ -108,6 +108,8 @@ export interface RfqItem {
 
   // Item-level pricing workflow status
   pricingStatus: ItemPricingStatus;
+  acceptedAt?: string;
+  acceptedBy?: string;
   delayedReason?: string;
   quotedBatchNumber?: string; // e.g., QUO-20261212-005-B1
   qtyModifiedReverify?: boolean;
@@ -215,6 +217,8 @@ export interface RFQ {
   status: RfqStatus;
   hasRevisionRequest: boolean;
   revisionSummary?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
   acceptedByPicIds: string[];
   winLossReason?: string;
   quotationGeneratedAt?: string;

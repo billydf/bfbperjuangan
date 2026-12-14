@@ -9,6 +9,7 @@ import {
   UnifiedStatusFilter,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
+import { RfqSlaCell } from './RfqSlaBadge';
 import { StatusBadge } from './StatusBadge';
 
 interface SalesRfqListProps {
@@ -47,7 +48,7 @@ export function SalesRfqList({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
@@ -187,6 +188,7 @@ export function SalesRfqList({
                 <th className="py-2.5 px-4 whitespace-nowrap">Created Date</th>
                 <th className="py-2.5 px-4">Assigned PIC(s)</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                <th className="py-2.5 px-4 whitespace-nowrap min-w-[225px]">SLA Accept (24h)</th>
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
               </tr>
             </thead>
@@ -256,6 +258,9 @@ export function SalesRfqList({
                         status={rfq.status}
                         hasRevisionRequest={rfq.hasRevisionRequest}
                       />
+                    </td>
+                    <td className="py-3 px-4 align-top">
+                      <RfqSlaCell rfq={rfq} nowMs={nowMs} />
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1.5">

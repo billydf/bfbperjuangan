@@ -12,6 +12,7 @@ import {
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { ReferenceImageLink } from './ReferenceImageModal';
+import { RfqSlaBadge, RfqSlaCell } from './RfqSlaBadge';
 import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface ExecutiveRfqDetailModalProps {
@@ -78,7 +79,7 @@ export function ExecutiveRfqDetailModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
             <div>
               <div className="text-[11px] font-medium text-slate-500">Customer PIC</div>
               <div className="text-xs font-mono text-slate-900 mt-0.5 break-all">
@@ -109,8 +110,12 @@ export function ExecutiveRfqDetailModal({
                 </div>
               )}
             </div>
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 mb-1">SLA Accept (24h)</div>
+              <RfqSlaCell rfq={rfq} scopedCategories={scopedCategories} />
+            </div>
             {rfq.referenceImageName && rfq.referenceImageUrl && (
-              <div className="md:col-span-3 pt-2 border-t border-slate-200">
+              <div className="md:col-span-4 pt-2 border-t border-slate-200">
                 <ReferenceImageLink
                   prefix="RFQ Reference Image:"
                   imageName={rfq.referenceImageName}
@@ -208,6 +213,17 @@ export function ExecutiveRfqDetailModal({
                       <div className="text-right text-xs font-mono font-semibold text-slate-900 tabular-nums">
                         {item.quantity} unit{item.quantity === 1 ? '' : 's'}
                       </div>
+                    </div>
+
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-600">
+                        Item Acceptance SLA (24h):
+                      </span>
+                      <RfqSlaBadge
+                        createdAt={rfq.createdAt}
+                        acceptedAt={item.acceptedAt}
+                        acceptedBy={item.acceptedBy ?? item.assignedPicName}
+                      />
                     </div>
 
                     {item.referenceImageName && item.referenceImageUrl && (

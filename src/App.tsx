@@ -58,7 +58,7 @@ import {
 import { deriveRfqStatusFromItems, formatIdr, UnifiedStatusFilter } from './utils/formatters';
 
 const STORAGE_KEYS = {
-  rfqs: 'bfbperjuangan_rfqs_v8',
+  rfqs: 'bfbperjuangan_rfqs_v9',
   customers: 'bfbperjuangan_customers_v1',
   notifications: 'bfbperjuangan_notifications_v8',
   currentUserId: 'bfbperjuangan_current_user_v7',
@@ -567,13 +567,29 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
+    const assignedCategories = currentUser.assignedCategories ?? [];
     const nextAccepted = target.acceptedByPicIds.includes(currentUser.id)
       ? target.acceptedByPicIds
       : [...target.acceptedByPicIds, currentUser.id];
+
+    const nextItems = target.items.map((item) => {
+      const isMyItem =
+        assignedCategories.length === 0 || assignedCategories.includes(item.category);
+      if (!isMyItem || item.acceptedAt) return item;
+      return {
+        ...item,
+        acceptedAt: now,
+        acceptedBy: currentUser.name,
+      };
+    });
+
     const updatedRfq: RFQ = {
       ...target,
       status: target.status === 'Submitted' ? 'Accepted' : target.status,
+      acceptedAt: target.acceptedAt ?? now,
+      acceptedBy: target.acceptedBy ?? currentUser.name,
       acceptedByPicIds: nextAccepted,
+      items: nextItems,
       updatedAt: now,
     };
 
@@ -601,9 +617,25 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
+    const assignedCategories = currentUser.assignedCategories ?? [];
+    const stampedItems = updatedItems.map((item) => {
+      if (assignedCategories.includes(item.category) && !item.acceptedAt) {
+        return {
+          ...item,
+          acceptedAt: now,
+          acceptedBy: currentUser.name,
+        };
+      }
+      return item;
+    });
+
+    const nextAccepted = target.acceptedByPicIds.includes(currentUser.id)
+      ? target.acceptedByPicIds
+      : [...target.acceptedByPicIds, currentUser.id];
+
     const nextStatus = deriveRfqStatusFromItems(
       target.status,
-      updatedItems,
+      stampedItems,
       target.quotations.length > 0,
       true,
       target.quotationRequests,
@@ -612,8 +644,11 @@ export default function App() {
     const updatedRfq: RFQ = {
       ...target,
       status: nextStatus,
+      acceptedAt: target.acceptedAt ?? now,
+      acceptedBy: target.acceptedBy ?? currentUser.name,
+      acceptedByPicIds: nextAccepted,
       hasRevisionRequest: false,
-      items: updatedItems,
+      items: stampedItems,
       updatedAt: now,
     };
 
@@ -1686,6 +1721,7 @@ export default function App() {
           rfq={selectedRfq}
           currentUser={currentUser}
           onClose={() => setSelectedRfqId(null)}
+          onAcceptRfq={handleAcceptRfq}
           onSaveAndReturnToSales={handlePicSavePricing}
         />
       )}
