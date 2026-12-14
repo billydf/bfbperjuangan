@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -11,6 +11,7 @@ import {
   Timer,
   Users,
 } from 'lucide-react';
+import { useClientPagination } from '../hooks/usePaginatedRfqs';
 import { AppUser, RFQ, RfqItem } from '../types/rfq';
 import {
   formatSlaBufferJm,
@@ -21,6 +22,7 @@ import {
   SlaPeriodFilter,
 } from '../utils/formatters';
 import { StatusBadge } from './StatusBadge';
+import { TablePagination } from './TablePagination';
 
 interface SlaAcceptanceWidgetProps {
   currentUser: AppUser;
@@ -732,7 +734,55 @@ export function SlaAcceptanceWidget({
 
       {/* Management Team Leaderboard Table (Manager, VP Product, B2B Head, Super Admin) */}
       {!isProductPic && (
-        <div className="border-t border-slate-200">
+        <SlaLeaderboardSection
+          sortedPicSummaries={sortedPicSummaries}
+          scopeFilter={scopeFilter}
+          setScopeFilter={setScopeFilter}
+          periodFilter={periodFilter}
+          sortMode={sortMode}
+          setSortMode={setSortMode}
+          currentUser={currentUser}
+          expandedPicId={expandedPicId}
+          setExpandedPicId={setExpandedPicId}
+          onSelectRfq={onSelectRfq}
+        />
+      )}
+    </section>
+  );
+}
+
+function SlaLeaderboardSection({
+  sortedPicSummaries,
+  scopeFilter,
+  setScopeFilter,
+  periodFilter,
+  sortMode,
+  setSortMode,
+  currentUser,
+  expandedPicId,
+  setExpandedPicId,
+  onSelectRfq,
+}: {
+  sortedPicSummaries: PicSlaSummary[];
+  scopeFilter: ScopeFilter;
+  setScopeFilter: (val: ScopeFilter) => void;
+  periodFilter: SlaPeriodFilter;
+  sortMode: SortMode;
+  setSortMode: (val: SortMode) => void;
+  currentUser: AppUser;
+  expandedPicId: string | null;
+  setExpandedPicId: (updater: (prev: string | null) => string | null) => void;
+  onSelectRfq?: (rfq: RFQ) => void;
+}) {
+  const leaderboardRef = useRef<HTMLDivElement>(null);
+  const leaderboardPagination = useClientPagination(
+    sortedPicSummaries,
+    [scopeFilter, periodFilter, sortMode],
+    20,
+  );
+
+  return (
+        <div ref={leaderboardRef} className="border-t border-slate-200 scroll-mt-4">
           <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-slate-600">
               Showing{' '}
@@ -804,7 +854,7 @@ export function SlaAcceptanceWidget({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs">
-                  {sortedPicSummaries.map((row) => {
+                  {leaderboardPagination.paginatedItems.map((row) => {
                     const isExpanded = expandedPicId === row.pic.id;
                     return (
                       <Fragment key={row.pic.id}>
@@ -922,9 +972,19 @@ export function SlaAcceptanceWidget({
               </table>
             </div>
           )}
+
+          {sortedPicSummaries.length > 0 && (
+            <TablePagination
+              currentPage={leaderboardPagination.currentPage}
+              pageSize={leaderboardPagination.pageSize}
+              totalItems={leaderboardPagination.totalItems}
+              onPageChange={leaderboardPagination.setCurrentPage}
+              onPageSizeChange={leaderboardPagination.setPageSize}
+              itemLabel="Product PICs"
+              scrollTargetRef={leaderboardRef}
+            />
+          )}
         </div>
-      )}
-    </section>
   );
 }
 
@@ -935,6 +995,9 @@ function PicEntriesTable({
   entries: PicRfqSlaEntry[];
   onSelectRfq?: (rfq: RFQ) => void;
 }) {
+  const entriesContainerRef = useRef<HTMLDivElement>(null);
+  const entriesPagination = useClientPagination(entries, [entries.length], 20);
+
   if (entries.length === 0) {
     return (
       <div className="px-4 py-6 text-center text-xs text-slate-500 bg-white border border-slate-200 rounded-lg">
@@ -944,22 +1007,26 @@ function PicEntriesTable({
   }
 
   return (
-    <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
-      <table className="w-full text-left border-collapse">
-        <thead>
-          <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-            <th className="py-2 px-3 whitespace-nowrap">RFQ Number</th>
-            <th className="py-2 px-3">Customer &amp; Assigned Items</th>
-            <th className="py-2 px-3 whitespace-nowrap">Created At</th>
-            <th className="py-2 px-3 whitespace-nowrap">Accepted At</th>
-            <th className="py-2 px-3 whitespace-nowrap">Response / Elapsed</th>
-            <th className="py-2 px-3 whitespace-nowrap">Session</th>
-            <th className="py-2 px-3 whitespace-nowrap">RFQ Status</th>
-            {onSelectRfq && <th className="py-2 px-3 text-right whitespace-nowrap">Inspect</th>}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-200 text-xs">
-          {entries.map((entry) => (
+    <div
+      ref={entriesContainerRef}
+      className="bg-white border border-slate-200 rounded-lg overflow-hidden scroll-mt-4"
+    >
+      <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+              <th className="py-2 px-3 whitespace-nowrap">RFQ Number</th>
+              <th className="py-2 px-3">Customer &amp; Assigned Items</th>
+              <th className="py-2 px-3 whitespace-nowrap">Created At</th>
+              <th className="py-2 px-3 whitespace-nowrap">Accepted At</th>
+              <th className="py-2 px-3 whitespace-nowrap">Response / Elapsed</th>
+              <th className="py-2 px-3 whitespace-nowrap">Session</th>
+              <th className="py-2 px-3 whitespace-nowrap">RFQ Status</th>
+              {onSelectRfq && <th className="py-2 px-3 text-right whitespace-nowrap">Inspect</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 text-xs">
+            {entriesPagination.paginatedItems.map((entry) => (
             <tr
               key={entry.rfq.id}
               onClick={onSelectRfq ? () => onSelectRfq(entry.rfq) : undefined}
@@ -1023,8 +1090,18 @@ function PicEntriesTable({
               )}
             </tr>
           ))}
-        </tbody>
-      </table>
+          </tbody>
+        </table>
+      </div>
+      <TablePagination
+        currentPage={entriesPagination.currentPage}
+        pageSize={entriesPagination.pageSize}
+        totalItems={entriesPagination.totalItems}
+        onPageChange={entriesPagination.setCurrentPage}
+        onPageSizeChange={entriesPagination.setPageSize}
+        itemLabel="RFQs"
+        scrollTargetRef={entriesContainerRef}
+      />
     </div>
   );
 }

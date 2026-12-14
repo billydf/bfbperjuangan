@@ -1,12 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { getCategoriesForUser } from '../data/seedData';
+import { usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import { AppUser, ProductCategoryConfig, RFQ, RfqStatus } from '../types/rfq';
 import {
   calculateRfqTotalCogs,
   calculateRfqTotalSelling,
   formatDisplayDate,
   formatIdr,
+  getOffsetIsoDate,
+  getTodayIsoDate,
   isDateInPeriod,
   matchesUnifiedStatusFilter,
   ReportPeriod,
@@ -15,6 +18,7 @@ import {
 } from '../utils/formatters';
 import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
+import { TablePagination } from './TablePagination';
 
 interface ReportsViewProps {
   currentUser: AppUser;
@@ -22,6 +26,7 @@ interface ReportsViewProps {
   allRfqs?: RFQ[];
   users?: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
+  dataVersion?: number;
   onSelectRfq: (rfq: RFQ) => void;
   onOpenExport?: () => void;
 }
@@ -47,11 +52,15 @@ export function ReportsView({
   allRfqs,
   users = [],
   categoryConfigs,
+  dataVersion = 0,
   onSelectRfq,
   onOpenExport,
 }: ReportsViewProps) {
   const [period, setPeriod] = useState<ReportPeriod>('Monthly');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<UnifiedStatusFilter>('All');
+  const winLossContainerRef = useRef<HTMLElement>(null);
+  const historyContainerRef = useRef<HTMLElement>(null);
+
   const isSales =
     currentUser.role === 'SALES' ||
     currentUser.role === 'SALES_ADMIN' ||
@@ -129,6 +138,57 @@ export function ReportsView({
     return counts;
   }, [periodRfqs]);
 
+  const periodDateRange = useMemo(() => {
+    const today = getTodayIsoDate();
+    if (period === 'Daily') return { dateFrom: today, dateTo: today };
+    if (period === 'Weekly') return { dateFrom: getOffsetIsoDate(-6), dateTo: today };
+    const now = new Date();
+    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    const rolling30 = getOffsetIsoDate(-30);
+    return { dateFrom: rolling30 < monthStart ? rolling30 : monthStart, dateTo: today };
+  }, [period]);
+
+  const roleServerScope = useMemo(() => {
+    if (currentUser.role === 'SALES') return { salesId: currentUser.id };
+    if (currentUser.role === 'SALES_MANAGER' || currentUser.role === 'VP_SALES') {
+      return { salesSectors: currentUser.sectors ?? [] };
+    }
+    if (
+      currentUser.role === 'PRODUCT_PIC' ||
+      currentUser.role === 'PRODUCT_MANAGER' ||
+      currentUser.role === 'VP_PRODUCT'
+    ) {
+      return { categories: assignedCategories };
+    }
+    return {};
+  }, [currentUser, assignedCategories]);
+
+  const winLossPagination = usePaginatedRfqs({
+    clientRows: winLossRfqs,
+    defaultPageSize: 20,
+    resetDeps: [currentUser.id],
+    enableServerPagination: true,
+    serverFilters: {
+      statusesIn: ['Win', 'Loss'],
+      ...roleServerScope,
+    },
+    dataVersion,
+  });
+
+  const historyPagination = usePaginatedRfqs({
+    clientRows: visiblePeriodRfqs,
+    defaultPageSize: 20,
+    resetDeps: [period, historyStatusFilter, currentUser.id],
+    enableServerPagination: true,
+    serverFilters: {
+      statusFilter: historyStatusFilter,
+      dateFrom: periodDateRange.dateFrom,
+      dateTo: periodDateRange.dateTo,
+      ...roleServerScope,
+    },
+    dataVersion,
+  });
+
   return (
     <div className="space-y-6">
       {/* SLA Acceptance Counter & Team Response Time Widget */}
@@ -142,7 +202,10 @@ export function ReportsView({
       )}
 
       {/* Section 1: Win vs Loss Visual Overview */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+      <section
+        ref={winLossContainerRef}
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-display font-semibold text-slate-900">
@@ -232,62 +295,78 @@ export function ReportsView({
         </div>
 
         {/* Win/Loss Table */}
-        <div className="overflow-x-auto border border-slate-200 rounded-lg">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-                <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
-                <th className="py-2.5 px-4">Customer</th>
-                <th className="py-2.5 px-4">{isSales ? 'RFQ Title' : 'Sales Name'}</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">
-                  {isSales ? 'Quoted Value (IDR)' : 'Total COGS (IDR)'}
-                </th>
-                <th className="py-2.5 px-4">Outcome Reason</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Final Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 text-xs">
-              {winLossRfqs.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-500">
-                    No closed Win or Loss RFQs recorded yet.
-                  </td>
+        <div className="border border-slate-200 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                  <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
+                  <th className="py-2.5 px-4">Customer</th>
+                  <th className="py-2.5 px-4">{isSales ? 'RFQ Title' : 'Sales Name'}</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">
+                    {isSales ? 'Quoted Value (IDR)' : 'Total COGS (IDR)'}
+                  </th>
+                  <th className="py-2.5 px-4">Outcome Reason</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Final Status</th>
                 </tr>
-              ) : (
-                winLossRfqs.map((rfq) => (
-                  <tr
-                    key={rfq.id}
-                    onClick={() => onSelectRfq(rfq)}
-                    className="hover:bg-slate-50 cursor-pointer transition-colors"
-                  >
-                    <td className="py-3 px-4 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
-                      {rfq.rfqNumber}
-                    </td>
-                    <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
-                      {rfq.customerName}
-                    </td>
-                    <td className="py-3 px-4 text-slate-700">
-                      {isSales ? rfq.title : rfq.salesName}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap tabular-nums">
-                      {formatIdr(isSales ? calculateRfqTotalSelling(rfq) : getRelevantCogs(rfq))}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600 max-w-xs truncate">
-                      {rfq.winLossReason || '-'}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <StatusBadge status={rfq.status} />
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-xs">
+                {winLossPagination.paginatedRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                      No closed Win or Loss RFQs recorded yet.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  winLossPagination.paginatedRows.map((rfq) => (
+                    <tr
+                      key={rfq.id}
+                      onClick={() => onSelectRfq(rfq)}
+                      className="hover:bg-slate-50 cursor-pointer transition-colors"
+                    >
+                      <td className="py-3 px-4 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+                        {rfq.rfqNumber}
+                      </td>
+                      <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
+                        {rfq.customerName}
+                      </td>
+                      <td className="py-3 px-4 text-slate-700">
+                        {isSales ? rfq.title : rfq.salesName}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap tabular-nums">
+                        {formatIdr(isSales ? calculateRfqTotalSelling(rfq) : getRelevantCogs(rfq))}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 max-w-xs truncate">
+                        {rfq.winLossReason || '-'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <StatusBadge status={rfq.status} />
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <TablePagination
+            currentPage={winLossPagination.currentPage}
+            pageSize={winLossPagination.pageSize}
+            totalItems={winLossPagination.totalItems}
+            onPageChange={winLossPagination.setCurrentPage}
+            onPageSizeChange={winLossPagination.setPageSize}
+            itemLabel="RFQs"
+            scrollTargetRef={winLossContainerRef}
+            isLoading={winLossPagination.isLoading}
+          />
         </div>
       </section>
 
       {/* Section 2: Daily / Weekly / Monthly History Report */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <section
+        ref={historyContainerRef}
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+      >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-display font-semibold text-slate-900">
@@ -365,14 +444,14 @@ export function ReportsView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
-              {visiblePeriodRfqs.length === 0 ? (
+              {historyPagination.paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-slate-500">
                     No RFQs recorded for the selected {period.toLowerCase()} timeframe and status.
                   </td>
                 </tr>
               ) : (
-                visiblePeriodRfqs.map((rfq) => {
+                historyPagination.paginatedRows.map((rfq) => {
                   const pics = Array.from(new Set(rfq.items.map((i) => i.assignedPicName))).join(
                     ', ',
                   );
@@ -411,6 +490,17 @@ export function ReportsView({
             </tbody>
           </table>
         </div>
+
+        <TablePagination
+          currentPage={historyPagination.currentPage}
+          pageSize={historyPagination.pageSize}
+          totalItems={historyPagination.totalItems}
+          onPageChange={historyPagination.setCurrentPage}
+          onPageSizeChange={historyPagination.setPageSize}
+          itemLabel="RFQs"
+          scrollTargetRef={historyContainerRef}
+          isLoading={historyPagination.isLoading}
+        />
       </section>
     </div>
   );

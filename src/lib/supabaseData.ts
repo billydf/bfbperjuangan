@@ -17,7 +17,96 @@ import {
   UserRole,
   UserStatus,
 } from '../types/rfq';
+import { UnifiedStatusFilter } from '../utils/formatters';
 import { isSupabaseConfigured, supabase } from './supabase';
+
+// Selective column lists to minimize Supabase free-tier egress (avoid select('*') on list views)
+export const RFQ_SUMMARY_COLUMNS = [
+  'id',
+  'rfq_number',
+  'title',
+  'customer_id',
+  'customer_name',
+  'customer_address',
+  'customer_pic_email',
+  'sales_id',
+  'sales_email',
+  'sales_name',
+  'sales_sector',
+  'status',
+  'include_tax_ppn',
+  'win_loss_reason',
+  'has_revision_request',
+  'accepted_at',
+  'accepted_by',
+  'accepted_by_pic_ids',
+  'quotation_requests',
+  'quotations',
+  'created_date',
+  'created_at',
+  'updated_at',
+].join(',');
+
+export const RFQ_ITEM_SUMMARY_COLUMNS = [
+  'id',
+  'rfq_id',
+  'category',
+  'item_title',
+  'quantity',
+  'est_quotation_date',
+  'cogs',
+  'selling_price',
+  'final_line_total_idr',
+  'shipping_cost',
+  'is_software',
+  'is_dropship',
+  'shipping_type',
+  'item_status',
+  'accepted_at',
+  'accepted_by',
+  'qty_modified_reverify',
+  'needs_revision',
+  'quotation_batch',
+  'assigned_pic_id',
+  'assigned_pic_name',
+  'assigned_pic_ids',
+  'assigned_pic_names',
+  'priced_by_pic_name',
+  'requested_margin',
+  'final_margin',
+  'target_margin_amount_idr',
+  'shipping_rate_per_kg_idr',
+  'chargeable_weight_kg',
+].join(',');
+
+export const RFQ_DETAIL_COLUMNS = [
+  RFQ_SUMMARY_COLUMNS,
+  'assigned_sales_admin',
+  'ppn_rate',
+  'ppn_amount',
+  'grand_total_incl_ppn',
+  'revision_summary',
+  'reference_image_name',
+  'reference_image_url',
+  'quotation_generated_at',
+].join(',');
+
+export const RFQ_ITEM_DETAIL_COLUMNS = [
+  RFQ_ITEM_SUMMARY_COLUMNS,
+  'reference_image_name',
+  'reference_image_url',
+  'length_cm',
+  'width_cm',
+  'height_cm',
+  'weight_kg',
+  'valid_until',
+  'product_notes',
+  'attachment_name',
+  'sales_admin_request_note',
+  'shipping_manual_override',
+  'delayed_reason',
+  'revision_note',
+].join(',');
 
 export const EMPTY_WEBHOOK_SETTINGS: TeamsWebhookSettings = {
   webhook_hice: '',
@@ -566,13 +655,27 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
   }
 
   try {
-    const [usersRes, catsRes, custRes, rfqsRes, itemsRes, settingsRes] = await Promise.all([
-      supabase.from('app_users').select('*').order('name', { ascending: true }),
-      supabase.from('product_categories').select('*').order('name', { ascending: true }),
-      supabase.from('customers').select('*').order('id', { ascending: true }),
-      supabase.from('rfqs').select('*').order('created_at', { ascending: false }),
-      supabase.from('rfq_items').select('*'),
-      supabase.from('system_settings').select('*'),
+    const [usersRes, catsRes, custRes, rfqsRes, settingsRes] = await Promise.all([
+      supabase
+        .from('app_users')
+        .select(
+          'id,name,email,password,role,title,sector,product_group,department,manager_id,assigned_categories,managed_sectors,managed_groups,status',
+        )
+        .order('name', { ascending: true }),
+      supabase
+        .from('product_categories')
+        .select('id,name,product_group,sector_access,restricted_sector')
+        .order('name', { ascending: true }),
+      supabase
+        .from('customers')
+        .select('id,company_code,company_name,address,pic_email')
+        .order('id', { ascending: true }),
+      supabase
+        .from('rfqs')
+        .select(RFQ_SUMMARY_COLUMNS)
+        .order('created_at', { ascending: false })
+        .range(0, 199),
+      supabase.from('system_settings').select('key,value'),
     ]);
 
     const firstError =
@@ -580,7 +683,6 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       catsRes.error ||
       custRes.error ||
       rfqsRes.error ||
-      itemsRes.error ||
       settingsRes.error;
 
     if (firstError) {
@@ -591,6 +693,25 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       };
     }
 
+    const rfqRows = (rfqsRes.data ?? []) as unknown as DbRfq[];
+    const rfqIds = rfqRows.map((r) => r.id);
+
+    let itemRows: DbRfqItem[] = [];
+    if (rfqIds.length > 0) {
+      const itemsRes = await supabase
+        .from('rfq_items')
+        .select(RFQ_ITEM_SUMMARY_COLUMNS)
+        .in('rfq_id', rfqIds);
+      if (itemsRes.error) {
+        return {
+          configured: true,
+          dbReady: false,
+          error: itemsRes.error.message,
+        };
+      }
+      itemRows = (itemsRes.data ?? []) as unknown as DbRfqItem[];
+    }
+
     const mappedUsers = ((usersRes.data ?? []) as DbAppUser[]).map(mapDbUserToAppUser);
     const mappedCats = ((catsRes.data ?? []) as DbProductCategory[]).map(mapDbCategoryToConfig);
     const mappedCustomers = ((custRes.data ?? []) as DbCustomer[]).map(mapDbCustomerToCustomer);
@@ -599,14 +720,14 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
     const userLookupByEmail = new Map(mappedUsers.map((u) => [u.email.toLowerCase(), u]));
 
     const itemsByRfqId = new Map<string, RfqItem[]>();
-    for (const rawItem of (itemsRes.data ?? []) as DbRfqItem[]) {
+    for (const rawItem of itemRows) {
       const mapped = mapDbItemToRfqItem(rawItem);
       const list = itemsByRfqId.get(rawItem.rfq_id) ?? [];
       list.push(mapped);
       itemsByRfqId.set(rawItem.rfq_id, list);
     }
 
-    const mappedRfqs = ((rfqsRes.data ?? []) as DbRfq[]).map((r) =>
+    const mappedRfqs = rfqRows.map((r) =>
       mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], customerLookup, userLookupByEmail),
     );
 
@@ -633,6 +754,187 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       dbReady: false,
       error: err instanceof Error ? err.message : 'Unable to reach Supabase.',
     };
+  }
+}
+
+// === SERVER-SIDE PAGINATED RFQ QUERY (.range() + count:'exact' + selective columns) ===
+export interface PaginatedRfqsQueryParams {
+  page: number;
+  pageSize: number;
+  searchQuery?: string;
+  statusFilter?: UnifiedStatusFilter;
+  salesId?: string;
+  salesSector?: string;
+  salesSectors?: string[];
+  categories?: string[];
+  dateFrom?: string;
+  dateTo?: string;
+  statusesIn?: string[];
+}
+
+export interface PaginatedRfqsResult {
+  ok: boolean;
+  rows: RFQ[];
+  totalCount: number;
+  error?: string;
+}
+
+export async function fetchPaginatedRfqsFromDb(
+  params: PaginatedRfqsQueryParams,
+): Promise<PaginatedRfqsResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, rows: [], totalCount: 0, error: 'Supabase is not configured.' };
+  }
+
+  try {
+    const safePage = Math.max(1, params.page);
+    const safePageSize = Math.max(1, params.pageSize);
+    const from = (safePage - 1) * safePageSize;
+    const to = safePage * safePageSize - 1;
+
+    // Optional category scoping via selective single-column rfq_items query
+    let categoryRfqIds: string[] | null = null;
+    if (params.categories && params.categories.length > 0) {
+      const { data: catRows, error: catErr } = await supabase
+        .from('rfq_items')
+        .select('rfq_id')
+        .in('category', params.categories);
+      if (catErr) {
+        return { ok: false, rows: [], totalCount: 0, error: catErr.message };
+      }
+      categoryRfqIds = Array.from(
+        new Set(((catRows ?? []) as Array<{ rfq_id: string }>).map((r) => r.rfq_id)),
+      );
+      if (categoryRfqIds.length === 0) {
+        return { ok: true, rows: [], totalCount: 0 };
+      }
+    }
+
+    let query = supabase
+      .from('rfqs')
+      .select(RFQ_SUMMARY_COLUMNS, { count: 'exact' });
+
+    if (params.salesId) {
+      query = query.eq('sales_id', params.salesId);
+    }
+    if (params.salesSector && params.salesSector !== 'All') {
+      query = query.eq('sales_sector', params.salesSector);
+    } else if (params.salesSectors && params.salesSectors.length > 0) {
+      query = query.in('sales_sector', params.salesSectors);
+    }
+    if (categoryRfqIds) {
+      query = query.in('id', categoryRfqIds);
+    }
+    if (params.dateFrom) {
+      query = query.gte('created_date', params.dateFrom);
+    }
+    if (params.dateTo) {
+      query = query.lte('created_date', params.dateTo);
+    }
+    if (params.statusesIn && params.statusesIn.length > 0) {
+      query = query.in('status', params.statusesIn);
+    } else if (params.statusFilter && params.statusFilter !== 'All') {
+      if (params.statusFilter === 'REVISION') {
+        query = query.eq('has_revision_request', true);
+      } else if (params.statusFilter === 'READY_GROUP') {
+        query = query.in('status', ['Priced / On Process', 'Partially Priced']);
+      } else if (params.statusFilter === 'IN_PROGRESS_PIC') {
+        query = query.in('status', [
+          'Accepted',
+          'Partially Priced',
+          'On-Going Negotiation (Partial)',
+        ]);
+      } else if (params.statusFilter === 'ONGOING_ALL') {
+        query = query.not('status', 'in', '("Win","Loss")');
+      } else if (params.statusFilter === 'On-Going Negotiation') {
+        query = query.in('status', [
+          'On-Going Negotiation',
+          'On-Going Negotiation (Partial)',
+          'Quotation Ready / On-Going Negotiation',
+        ]);
+      } else {
+        query = query.eq('status', params.statusFilter);
+      }
+    }
+
+    const q = params.searchQuery?.trim();
+    if (q) {
+      const escaped = q.replace(/[%_,()]/g, '');
+      if (escaped) {
+        query = query.or(
+          `rfq_number.ilike.%${escaped}%,title.ilike.%${escaped}%,customer_name.ilike.%${escaped}%,sales_name.ilike.%${escaped}%`,
+        );
+      }
+    }
+
+    const { data, count, error } = await query
+      .order('updated_at', { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      return { ok: false, rows: [], totalCount: 0, error: error.message };
+    }
+
+    const rfqRows = (data ?? []) as unknown as DbRfq[];
+    const rfqIds = rfqRows.map((r) => r.id);
+
+    const itemsByRfqId = new Map<string, RfqItem[]>();
+    if (rfqIds.length > 0) {
+      const { data: itemData, error: itemErr } = await supabase
+        .from('rfq_items')
+        .select(RFQ_ITEM_SUMMARY_COLUMNS)
+        .in('rfq_id', rfqIds);
+      if (itemErr) {
+        return { ok: false, rows: [], totalCount: 0, error: itemErr.message };
+      }
+      for (const rawItem of (itemData ?? []) as unknown as DbRfqItem[]) {
+        const mapped = mapDbItemToRfqItem(rawItem);
+        const list = itemsByRfqId.get(rawItem.rfq_id) ?? [];
+        list.push(mapped);
+        itemsByRfqId.set(rawItem.rfq_id, list);
+      }
+    }
+
+    const emptyCustomers = new Map<string, Customer>();
+    const emptyUsers = new Map<string, AppUser>();
+    const mappedRfqs = rfqRows.map((r) =>
+      mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], emptyCustomers, emptyUsers),
+    );
+
+    return {
+      ok: true,
+      rows: mappedRfqs,
+      totalCount: count ?? mappedRfqs.length,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      rows: [],
+      totalCount: 0,
+      error: err instanceof Error ? err.message : 'Failed to fetch paginated RFQs.',
+    };
+  }
+}
+
+// === ON-DEMAND SINGLE RFQ DETAIL FETCH (full line-item details & reference images) ===
+export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+
+  try {
+    const [rfqRes, itemsRes] = await Promise.all([
+      supabase.from('rfqs').select(RFQ_DETAIL_COLUMNS).eq('id', rfqId).single(),
+      supabase.from('rfq_items').select(RFQ_ITEM_DETAIL_COLUMNS).eq('rfq_id', rfqId),
+    ]);
+
+    if (rfqRes.error || !rfqRes.data) return null;
+
+    const rawRfq = rfqRes.data as unknown as DbRfq;
+    const rawItems = (itemsRes.data ?? []) as unknown as DbRfqItem[];
+    const mappedItems = rawItems.map(mapDbItemToRfqItem);
+
+    return mapDbRfqToRfq(rawRfq, mappedItems, new Map(), new Map());
+  } catch {
+    return null;
   }
 }
 

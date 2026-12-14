@@ -28,6 +28,7 @@ import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   EMPTY_WEBHOOK_SETTINGS,
   fetchAllAppData,
+  fetchRfqDetailFromDb,
   saveWebhookSettingsInDb,
   seedDatabaseWithInitialData,
   subscribeToDatabaseChanges,
@@ -122,6 +123,7 @@ export default function App() {
   const [selectedRfqId, setSelectedRfqId] = useState<string | null>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [rfqDataVersion, setRfqDataVersion] = useState(0);
 
   const hydrateFromSupabase = useCallback(async () => {
     if (!isSupabaseConfigured) return;
@@ -134,6 +136,7 @@ export default function App() {
       setCustomers([]);
       setCategoryConfigs(res.categoryConfigs ?? []);
       setWebhookSettings(res.webhookSettings ?? EMPTY_WEBHOOK_SETTINGS);
+      setRfqDataVersion((v) => v + 1);
       return;
     }
 
@@ -144,6 +147,7 @@ export default function App() {
     if (res.customers) setCustomers(res.customers);
     if (res.rfqs) setRfqs(res.rfqs);
     if (res.webhookSettings) setWebhookSettings(res.webhookSettings);
+    setRfqDataVersion((v) => v + 1);
   }, []);
 
   useEffect(() => {
@@ -293,6 +297,31 @@ export default function App() {
   const selectedRfq = useMemo(
     () => rfqs.find((r) => r.id === selectedRfqId) ?? null,
     [rfqs, selectedRfqId],
+  );
+
+  const handleEnsureRfqDetail = useCallback((rfqId: string, summaryFallback?: RFQ) => {
+    if (summaryFallback) {
+      setRfqs((prev) =>
+        prev.some((r) => r.id === rfqId) ? prev : [summaryFallback, ...prev],
+      );
+    }
+    if (!isSupabaseConfigured) return;
+    void fetchRfqDetailFromDb(rfqId).then((fullRfq) => {
+      if (!fullRfq) return;
+      setRfqs((prev) =>
+        prev.some((r) => r.id === fullRfq.id)
+          ? prev.map((r) => (r.id === fullRfq.id ? fullRfq : r))
+          : [fullRfq, ...prev],
+      );
+    });
+  }, []);
+
+  const handleOpenRfqDetail = useCallback(
+    (rfq: RFQ) => {
+      handleEnsureRfqDetail(rfq.id, rfq);
+      setSelectedRfqId(rfq.id);
+    },
+    [handleEnsureRfqDetail],
   );
 
   const handleLogin = (user: AppUser) => {
@@ -1570,11 +1599,13 @@ export default function App() {
               )}
               {salesTab === 'ongoing' && (
                 <SalesRfqList
+                  currentUser={currentUser}
                   rfqs={salesRfqs}
                   users={users}
                   statusFilter={salesStatusFilter}
+                  dataVersion={rfqDataVersion}
                   onChangeStatusFilter={setSalesStatusFilter}
-                  onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+                  onSelectRfq={handleOpenRfqDetail}
                   onJumpToCreate={() => setSalesTab('create')}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
@@ -1586,7 +1617,8 @@ export default function App() {
                   allRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
-                  onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+                  dataVersion={rfqDataVersion}
+                  onSelectRfq={handleOpenRfqDetail}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
               )}
@@ -1600,7 +1632,15 @@ export default function App() {
               users={users}
               activeTab={salesAdminTab}
               selectedRequestId={selectedSalesAdminRequestId}
-              onSelectRequestId={setSelectedSalesAdminRequestId}
+              onSelectRequestId={(reqId) => {
+                setSelectedSalesAdminRequestId(reqId);
+                if (reqId) {
+                  const matched = rfqs.find((r) =>
+                    (r.quotationRequests ?? []).some((q) => q.id === reqId),
+                  );
+                  if (matched) handleEnsureRfqDetail(matched.id, matched);
+                }
+              }}
               onChangeTab={setSalesAdminTab}
               onAcceptRequest={handleAcceptQuotationRequest}
               onPublishQuotation={handlePublishQuotationFromAdmin}
@@ -1616,9 +1656,10 @@ export default function App() {
                   users={users}
                   rfqs={picRfqs}
                   statusFilter={productStatusFilter}
+                  dataVersion={rfqDataVersion}
                   onChangeStatusFilter={setProductStatusFilter}
                   onAcceptRfq={handleAcceptRfq}
-                  onOpenPricing={(rfq) => setSelectedRfqId(rfq.id)}
+                  onOpenPricing={handleOpenRfqDetail}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
               )}
@@ -1629,7 +1670,8 @@ export default function App() {
                   allRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
-                  onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+                  dataVersion={rfqDataVersion}
+                  onSelectRfq={handleOpenRfqDetail}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
               )}
@@ -1644,7 +1686,8 @@ export default function App() {
                   allRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
-                  onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+                  dataVersion={rfqDataVersion}
+                  onSelectRfq={handleOpenRfqDetail}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
               )}
@@ -1655,7 +1698,8 @@ export default function App() {
                   allRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
-                  onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+                  dataVersion={rfqDataVersion}
+                  onSelectRfq={handleOpenRfqDetail}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
               )}
@@ -1672,7 +1716,8 @@ export default function App() {
                   allRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
-                  onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+                  dataVersion={rfqDataVersion}
+                  onSelectRfq={handleOpenRfqDetail}
                   onSaveUser={handleSaveUser}
                   onSaveCategory={handleSaveCategory}
                   onOpenExport={() => setIsExportModalOpen(true)}
@@ -1685,7 +1730,8 @@ export default function App() {
                   allRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
-                  onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+                  dataVersion={rfqDataVersion}
+                  onSelectRfq={handleOpenRfqDetail}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
               )}
@@ -1699,9 +1745,10 @@ export default function App() {
               allRfqs={rfqs}
               users={users}
               categoryConfigs={categoryConfigs}
+              dataVersion={rfqDataVersion}
               webhookSettings={webhookSettings}
               onSaveWebhookSettings={handleSaveWebhookSettings}
-              onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
+              onSelectRfq={handleOpenRfqDetail}
               onSaveUser={handleSaveUser}
               onSaveCategory={handleSaveCategory}
               onOpenExport={() => setIsExportModalOpen(true)}

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, Edit3, Search } from 'lucide-react';
+import { usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import { AppUser, RFQ } from '../types/rfq';
 import {
   formatDisplayDate,
@@ -10,12 +11,14 @@ import {
 import { RfqSlaCell } from './RfqSlaBadge';
 import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
+import { TablePagination } from './TablePagination';
 
 interface ProductQueueProps {
   currentUser: AppUser;
   users?: AppUser[];
   rfqs: RFQ[];
   statusFilter: UnifiedStatusFilter;
+  dataVersion?: number;
   onChangeStatusFilter: (filter: UnifiedStatusFilter) => void;
   onAcceptRfq: (rfqId: string) => void;
   onOpenPricing: (rfq: RFQ) => void;
@@ -39,6 +42,7 @@ export function ProductQueue({
   users = [],
   rfqs,
   statusFilter,
+  dataVersion = 0,
   onChangeStatusFilter,
   onAcceptRfq,
   onOpenPricing,
@@ -46,6 +50,7 @@ export function ProductQueue({
 }: ProductQueueProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const queueContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -70,6 +75,30 @@ export function ProductQueue({
     });
   }, [rfqs, statusFilter, searchQuery]);
 
+  const {
+    currentPage,
+    pageSize,
+    totalItems,
+    paginatedRows,
+    isLoading,
+    setCurrentPage,
+    setPageSize,
+  } = usePaginatedRfqs({
+    clientRows: filtered,
+    defaultPageSize: 20,
+    resetDeps: [searchQuery, statusFilter, currentUser.id],
+    enableServerPagination: assignedCategories.length > 0,
+    serverFilters:
+      assignedCategories.length > 0
+        ? {
+            searchQuery,
+            statusFilter,
+            categories: assignedCategories,
+          }
+        : undefined,
+    dataVersion,
+  });
+
   return (
     <div className="space-y-6">
       <SlaAcceptanceWidget
@@ -80,12 +109,15 @@ export function ProductQueue({
         compactForQueue
       />
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div
+        ref={queueContainerRef}
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+      >
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-display font-semibold text-slate-900">
-              Incoming & Active RFQ Queue ({filtered.length})
+              Incoming & Active RFQ Queue ({totalItems})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Showing RFQs containing{' '}
@@ -196,7 +228,7 @@ export function ProductQueue({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
-              {filtered.map((rfq) => {
+              {paginatedRows.map((rfq) => {
                 const matchingItems = rfq.items.filter((item) =>
                   assignedCategories.includes(item.category),
                 );
@@ -311,6 +343,17 @@ export function ProductQueue({
           </table>
         </div>
       )}
+
+      <TablePagination
+        currentPage={currentPage}
+        pageSize={pageSize}
+        totalItems={totalItems}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={setPageSize}
+        itemLabel="RFQs"
+        scrollTargetRef={queueContainerRef}
+        isLoading={isLoading}
+      />
       </div>
     </div>
   );

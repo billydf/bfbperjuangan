@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Search,
   Truck,
 } from 'lucide-react';
+import { useClientPagination } from '../hooks/usePaginatedRfqs';
 import { AppUser, QuotationBatch, QuotationRequest, RFQ, RfqItem } from '../types/rfq';
 import {
   calculateChargeableWeightKg,
@@ -20,6 +21,7 @@ import {
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { ReferenceImageLink } from './ReferenceImageModal';
 import { ShippingTypeBadge, StatusBadge } from './StatusBadge';
+import { TablePagination } from './TablePagination';
 
 export type SalesAdminTab = 'incoming' | 'builder';
 
@@ -76,6 +78,9 @@ export function SalesAdminPortal({
   const [queueFilter, setQueueFilter] = useState<'all' | 'broadcast' | 'direct' | 'in_progress'>(
     'all',
   );
+  const incomingContainerRef = useRef<HTMLElement>(null);
+  const completedIncomingRef = useRef<HTMLElement>(null);
+  const completedBuilderRef = useRef<HTMLElement>(null);
 
   // Extract incoming / active / completed requests visible to this Sales Admin
   const { incomingRows, myInProgressRows, completedBatches } = useMemo(() => {
@@ -152,6 +157,14 @@ export function SalesAdminPortal({
       );
     });
   }, [incomingRows, queueFilter, searchQuery]);
+
+  const incomingPagination = useClientPagination(
+    filteredIncoming,
+    [queueFilter, searchQuery, activeTab],
+    20,
+  );
+
+  const completedPagination = useClientPagination(completedBatches, [activeTab], 20);
 
   // Active Request for Builder Tab
   const activeBuilderTarget: RequestWithRfq | null = useMemo(() => {
@@ -291,7 +304,10 @@ export function SalesAdminPortal({
   if (activeTab === 'incoming') {
     return (
       <div className="space-y-6">
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section
+          ref={incomingContainerRef}
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
           <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -399,7 +415,7 @@ export function SalesAdminPortal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs">
-                  {filteredIncoming.map(({ rfq, request }) => {
+                  {incomingPagination.paginatedItems.map(({ rfq, request }) => {
                     const reqItems = rfq.items.filter((i) => request.itemIds.includes(i.id));
                     const warehouseCount = reqItems.filter(
                       (i) => !i.isNonPhysical && i.shippingType === 'VIA_WAREHOUSE',
@@ -486,11 +502,24 @@ export function SalesAdminPortal({
               </table>
             </div>
           )}
+
+          <TablePagination
+            currentPage={incomingPagination.currentPage}
+            pageSize={incomingPagination.pageSize}
+            totalItems={incomingPagination.totalItems}
+            onPageChange={incomingPagination.setCurrentPage}
+            onPageSizeChange={incomingPagination.setPageSize}
+            itemLabel="requests"
+            scrollTargetRef={incomingContainerRef}
+          />
         </section>
 
         {/* Completed Quotations Quick Access */}
         {completedBatches.length > 0 && (
-          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <section
+            ref={completedIncomingRef}
+            className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+          >
             <div className="px-6 py-4 border-b border-slate-200">
               <h3 className="text-sm font-display font-semibold text-slate-900">
                 My Completed Quotations ({completedBatches.length})
@@ -500,7 +529,7 @@ export function SalesAdminPortal({
               </p>
             </div>
             <div className="divide-y divide-slate-200">
-              {completedBatches.map(({ rfq, batch }) => (
+              {completedPagination.paginatedItems.map(({ rfq, batch }) => (
                 <div
                   key={batch.id}
                   className="px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-50"
@@ -529,6 +558,15 @@ export function SalesAdminPortal({
                 </div>
               ))}
             </div>
+            <TablePagination
+              currentPage={completedPagination.currentPage}
+              pageSize={completedPagination.pageSize}
+              totalItems={completedPagination.totalItems}
+              onPageChange={completedPagination.setCurrentPage}
+              onPageSizeChange={completedPagination.setPageSize}
+              itemLabel="quotations"
+              scrollTargetRef={completedIncomingRef}
+            />
           </section>
         )}
       </div>
@@ -1181,7 +1219,10 @@ export function SalesAdminPortal({
 
       {/* Completed Quotations History */}
       {completedBatches.length > 0 && (
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section
+          ref={completedBuilderRef}
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
           <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
             <div>
               <h3 className="text-sm font-display font-semibold text-slate-900">
@@ -1193,7 +1234,7 @@ export function SalesAdminPortal({
             </div>
           </div>
           <div className="divide-y divide-slate-200">
-            {completedBatches.map(({ rfq, batch }) => (
+            {completedPagination.paginatedItems.map(({ rfq, batch }) => (
               <div
                 key={batch.id}
                 className="px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-50"
@@ -1222,6 +1263,15 @@ export function SalesAdminPortal({
               </div>
             ))}
           </div>
+          <TablePagination
+            currentPage={completedPagination.currentPage}
+            pageSize={completedPagination.pageSize}
+            totalItems={completedPagination.totalItems}
+            onPageChange={completedPagination.setCurrentPage}
+            onPageSizeChange={completedPagination.setPageSize}
+            itemLabel="quotations"
+            scrollTargetRef={completedBuilderRef}
+          />
         </section>
       )}
     </div>

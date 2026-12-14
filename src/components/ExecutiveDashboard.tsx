@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Download, Eye, Search } from 'lucide-react';
 import {
   getCategoriesForUser,
   getProductGroupForCategory,
 } from '../data/seedData';
+import { useClientPagination, usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import {
   AppUser,
   ProductCategoryConfig,
@@ -22,12 +23,14 @@ import {
 } from '../utils/formatters';
 import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
+import { TablePagination } from './TablePagination';
 
 interface ExecutiveDashboardProps {
   currentUser: AppUser;
   allRfqs: RFQ[];
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
+  dataVersion?: number;
   onSelectRfq: (rfq: RFQ) => void;
   onOpenExport?: () => void;
 }
@@ -48,6 +51,7 @@ export function ExecutiveDashboard({
   allRfqs,
   users,
   categoryConfigs,
+  dataVersion = 0,
   onSelectRfq,
   onOpenExport,
 }: ExecutiveDashboardProps) {
@@ -61,6 +65,8 @@ export function ExecutiveDashboard({
   const [memberFilter, setMemberFilter] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<UnifiedStatusFilter>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const teamTableContainerRef = useRef<HTMLElement>(null);
+  const rfqsTableContainerRef = useRef<HTMLElement>(null);
 
   const allowedProductCategories = useMemo(
     () => getCategoriesForUser(currentUser, categoryConfigs),
@@ -290,6 +296,37 @@ export function ExecutiveDashboard({
     ? currentUser.productGroups ?? []
     : [];
 
+  const effectiveServerCategories = useMemo(() => {
+    if (isSalesSide) return undefined;
+    if (categoryFilter !== 'All') return [categoryFilter];
+    return availableCategoryOptions.map((c) => c.name);
+  }, [isSalesSide, categoryFilter, availableCategoryOptions]);
+
+  const teamPagination = useClientPagination(
+    teamStats,
+    [divisionFilter, categoryFilter, currentUser.id],
+    20,
+  );
+
+  const rfqPagination = usePaginatedRfqs({
+    clientRows: visibleRfqs,
+    defaultPageSize: 20,
+    resetDeps: [divisionFilter, categoryFilter, memberFilter, statusFilter, searchQuery, currentUser.id],
+    enableServerPagination: isSalesSide || memberFilter === 'All',
+    serverFilters: {
+      searchQuery,
+      statusFilter,
+      salesId: isSalesSide && memberFilter !== 'All' ? memberFilter : undefined,
+      salesSectors: isSalesSide
+        ? divisionFilter !== 'All'
+          ? [divisionFilter]
+          : currentUser.sectors ?? []
+        : undefined,
+      categories: effectiveServerCategories,
+    },
+    dataVersion,
+  });
+
   return (
     <div className="space-y-6">
       {/* Drill-down Filter Bar */}
@@ -515,11 +552,14 @@ export function ExecutiveDashboard({
       )}
 
       {/* Team Performance Breakdown Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <section
+        ref={teamTableContainerRef}
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+      >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-display font-semibold text-slate-900">
-              {isSalesSide ? 'Sales Team Performance Breakdown' : 'Product PIC Performance Breakdown'}
+              {isSalesSide ? 'Sales Team Performance Breakdown' : 'Product PIC Performance Breakdown'} ({teamPagination.totalItems})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Click any team member row to filter the RFQ table below.
@@ -552,7 +592,7 @@ export function ExecutiveDashboard({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
-              {teamStats.map((row) => {
+              {teamPagination.paginatedItems.map((row) => {
                 const isSelected = memberFilter === row.member.id;
                 return (
                   <tr
@@ -600,15 +640,28 @@ export function ExecutiveDashboard({
             </tbody>
           </table>
         </div>
+
+        <TablePagination
+          currentPage={teamPagination.currentPage}
+          pageSize={teamPagination.pageSize}
+          totalItems={teamPagination.totalItems}
+          onPageChange={teamPagination.setCurrentPage}
+          onPageSizeChange={teamPagination.setPageSize}
+          itemLabel="members"
+          scrollTargetRef={teamTableContainerRef}
+        />
       </section>
 
       {/* Underlying Scoped RFQs Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <section
+        ref={rfqsTableContainerRef}
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+      >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-display font-semibold text-slate-900">
-                Scoped RFQs ({visibleRfqs.length})
+                Scoped RFQs ({rfqPagination.totalItems})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Click any RFQ row to inspect line items, COGS, selling prices, and quotation batches (Read-Only).
@@ -660,14 +713,14 @@ export function ExecutiveDashboard({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
-              {visibleRfqs.length === 0 ? (
+              {rfqPagination.paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-slate-500">
                     No RFQs match the selected hierarchy filters.
                   </td>
                 </tr>
               ) : (
-                visibleRfqs.map((rfq) => (
+                rfqPagination.paginatedRows.map((rfq) => (
                   <tr
                     key={rfq.id}
                     onClick={() => onSelectRfq(rfq)}
@@ -719,6 +772,17 @@ export function ExecutiveDashboard({
             </tbody>
           </table>
         </div>
+
+        <TablePagination
+          currentPage={rfqPagination.currentPage}
+          pageSize={rfqPagination.pageSize}
+          totalItems={rfqPagination.totalItems}
+          onPageChange={rfqPagination.setCurrentPage}
+          onPageSizeChange={rfqPagination.setPageSize}
+          itemLabel="RFQs"
+          scrollTargetRef={rfqsTableContainerRef}
+          isLoading={rfqPagination.isLoading}
+        />
       </section>
     </div>
   );

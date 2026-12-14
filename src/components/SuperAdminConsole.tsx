@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -48,8 +48,10 @@ import {
   UNIFIED_STATUS_SELECT_OPTIONS,
   UnifiedStatusFilter,
 } from '../utils/formatters';
+import { useClientPagination, usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
+import { TablePagination } from './TablePagination';
 
 export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams';
 
@@ -72,6 +74,7 @@ interface SuperAdminConsoleProps {
     isNew: boolean,
   ) => void;
   onOpenExport?: () => void;
+  dataVersion?: number;
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -112,6 +115,7 @@ export function SuperAdminConsole({
   onSaveUser,
   onSaveCategory,
   onOpenExport,
+  dataVersion = 0,
 }: SuperAdminConsoleProps) {
   const effectiveCurrentUser = useMemo(
     () =>
@@ -707,10 +711,66 @@ export function SuperAdminConsole({
     });
   }, [users, userRoleFilter, userSearch]);
 
+  const activeStats = perfView === 'sales' ? salesPerfStats : productPerfStats;
+  const perfTableRef = useRef<HTMLElement>(null);
+  const globalRfqsTableRef = useRef<HTMLElement>(null);
+  const usersTableRef = useRef<HTMLElement>(null);
+  const categoriesTableRef = useRef<HTMLElement>(null);
+
+  const selectedCategoryFilterList = useMemo(() => {
+    if (categoryFilter !== 'All') return [categoryFilter];
+    if (productGroupFilter !== 'All') return categoriesForSelectedGroup.map((c) => c.name);
+    return undefined;
+  }, [categoryFilter, productGroupFilter, categoriesForSelectedGroup]);
+
+  const selectedMember = useMemo(
+    () => (selectedMemberId !== 'All' ? users.find((u) => u.id === selectedMemberId) : undefined),
+    [selectedMemberId, users],
+  );
+  const canUseServerGlobalPagination =
+    selectedMemberId === 'All' || selectedMember?.role === 'SALES';
+
+  const perfPagination = useClientPagination(
+    activeStats,
+    [perfView, sectorFilter, productGroupFilter, categoryFilter, statusFilter, activeTab],
+    20,
+  );
+
+  const rfqPagination = usePaginatedRfqs({
+    clientRows: visibleRfqs,
+    defaultPageSize: 20,
+    resetDeps: [
+      sectorFilter,
+      productGroupFilter,
+      categoryFilter,
+      statusFilter,
+      selectedMemberId,
+      searchQuery,
+      activeTab,
+    ],
+    enableServerPagination: canUseServerGlobalPagination,
+    serverFilters: canUseServerGlobalPagination
+      ? {
+          searchQuery,
+          statusFilter,
+          salesSector: sectorFilter,
+          salesId: selectedMember?.role === 'SALES' ? selectedMember.id : undefined,
+          categories: selectedCategoryFilterList,
+        }
+      : undefined,
+    dataVersion,
+  });
+
+  const usersPagination = useClientPagination(
+    filteredUsers,
+    [userRoleFilter, userSearch, activeTab],
+    20,
+  );
+
+  const categoriesPagination = useClientPagination(categoryConfigs, [activeTab], 20);
+
   // ================= TAB 1: GLOBAL DASHBOARD =================
   if (activeTab === 'overview' || readOnly) {
-    const activeStats = perfView === 'sales' ? salesPerfStats : productPerfStats;
-
     return (
       <div className="space-y-6">
         {/* Multi-Dimensional Filter Bar */}
@@ -972,7 +1032,10 @@ export function SuperAdminConsole({
         )}
 
         {/* Cross-Organization Performance Breakdown */}
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section
+          ref={perfTableRef}
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
+        >
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-display font-semibold text-slate-900">
@@ -1046,7 +1109,7 @@ export function SuperAdminConsole({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
-                {activeStats.map((row) => {
+                {perfPagination.paginatedItems.map((row) => {
                   const isSelected = selectedMemberId === row.member.id;
                   return (
                     <tr
@@ -1098,14 +1161,27 @@ export function SuperAdminConsole({
               </tbody>
             </table>
           </div>
+
+          <TablePagination
+            currentPage={perfPagination.currentPage}
+            pageSize={perfPagination.pageSize}
+            totalItems={perfPagination.totalItems}
+            onPageChange={perfPagination.setCurrentPage}
+            onPageSizeChange={perfPagination.setPageSize}
+            itemLabel={perfView === 'sales' ? 'Sales Reps' : 'Product PICs'}
+            scrollTargetRef={perfTableRef}
+          />
         </section>
 
         {/* Global RFQs Table */}
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section
+          ref={globalRfqsTableRef}
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
+        >
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-display font-semibold text-slate-900">
-                Global Enterprise RFQs ({visibleRfqs.length})
+                Global Enterprise RFQs ({rfqPagination.totalItems})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {readOnly
@@ -1141,14 +1217,16 @@ export function SuperAdminConsole({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
-                {visibleRfqs.length === 0 ? (
+                {rfqPagination.paginatedRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-10 text-center text-slate-500">
-                      No RFQs match the selected global filters.
+                      {rfqPagination.isLoading
+                        ? 'Loading RFQs...'
+                        : 'No RFQs match the selected global filters.'}
                     </td>
                   </tr>
                 ) : (
-                  visibleRfqs.map((rfq) => (
+                  rfqPagination.paginatedRows.map((rfq) => (
                     <tr
                       key={rfq.id}
                       onClick={() => onSelectRfq(rfq)}
@@ -1200,6 +1278,17 @@ export function SuperAdminConsole({
               </tbody>
             </table>
           </div>
+
+          <TablePagination
+            currentPage={rfqPagination.currentPage}
+            pageSize={rfqPagination.pageSize}
+            totalItems={rfqPagination.totalItems}
+            onPageChange={rfqPagination.setCurrentPage}
+            onPageSizeChange={rfqPagination.setPageSize}
+            itemLabel="RFQs"
+            scrollTargetRef={globalRfqsTableRef}
+            isLoading={rfqPagination.isLoading}
+          />
         </section>
       </div>
     );
@@ -1250,7 +1339,10 @@ export function SuperAdminConsole({
           </div>
         )}
 
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section
+          ref={usersTableRef}
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
+        >
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-display font-semibold text-slate-900">
@@ -1316,7 +1408,14 @@ export function SuperAdminConsole({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
-                {filteredUsers.map((user) => {
+                {usersPagination.paginatedItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                      No users match the selected role or search query.
+                    </td>
+                  </tr>
+                ) : (
+                  usersPagination.paginatedItems.map((user) => {
                   const scopeText =
                     user.role === 'PRODUCT_PIC'
                       ? (user.assignedCategories ?? []).join(' · ') || 'Unassigned'
@@ -1401,10 +1500,21 @@ export function SuperAdminConsole({
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>
+
+          <TablePagination
+            currentPage={usersPagination.currentPage}
+            pageSize={usersPagination.pageSize}
+            totalItems={usersPagination.totalItems}
+            onPageChange={usersPagination.setCurrentPage}
+            onPageSizeChange={usersPagination.setPageSize}
+            itemLabel="Users"
+            scrollTargetRef={usersTableRef}
+          />
         </section>
 
         {/* Add / Edit User Modal */}
@@ -1885,7 +1995,10 @@ export function SuperAdminConsole({
   // ================= TAB 3: MANAGE PRODUCT CATEGORIES =================
   return (
     <div className="space-y-6">
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <section
+        ref={categoriesTableRef}
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
+      >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-display font-semibold text-slate-900">
@@ -1918,7 +2031,7 @@ export function SuperAdminConsole({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
-              {categoryConfigs.map((cat) => {
+              {categoriesPagination.paginatedItems.map((cat) => {
                 const assignedPics = productPics.filter((u) =>
                   (u.assignedCategories ?? []).includes(cat.name),
                 );
@@ -1965,6 +2078,16 @@ export function SuperAdminConsole({
             </tbody>
           </table>
         </div>
+
+        <TablePagination
+          currentPage={categoriesPagination.currentPage}
+          pageSize={categoriesPagination.pageSize}
+          totalItems={categoriesPagination.totalItems}
+          onPageChange={categoriesPagination.setCurrentPage}
+          onPageSizeChange={categoriesPagination.setPageSize}
+          itemLabel="Categories"
+          scrollTargetRef={categoriesTableRef}
+        />
       </section>
 
       {/* Create / Edit Category Modal */}

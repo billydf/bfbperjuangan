@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Download, Eye, FileDown, Search } from 'lucide-react';
+import { usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import { AppUser, RFQ } from '../types/rfq';
 import {
   formatDisplayDate,
@@ -11,11 +12,14 @@ import {
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { RfqSlaCell } from './RfqSlaBadge';
 import { StatusBadge } from './StatusBadge';
+import { TablePagination } from './TablePagination';
 
 interface SalesRfqListProps {
+  currentUser?: AppUser;
   rfqs: RFQ[];
   users?: AppUser[];
   statusFilter: UnifiedStatusFilter;
+  dataVersion?: number;
   onChangeStatusFilter: (filter: UnifiedStatusFilter) => void;
   onSelectRfq: (rfq: RFQ) => void;
   onJumpToCreate: () => void;
@@ -36,9 +40,11 @@ const QUICK_FILTER_BUTTONS: Array<{ value: UnifiedStatusFilter; label: string }>
 ];
 
 export function SalesRfqList({
+  currentUser,
   rfqs,
   users = [],
   statusFilter,
+  dataVersion = 0,
   onChangeStatusFilter,
   onSelectRfq,
   onJumpToCreate,
@@ -46,6 +52,7 @@ export function SalesRfqList({
 }: SalesRfqListProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const tableContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -71,14 +78,40 @@ export function SalesRfqList({
     });
   }, [rfqs, searchQuery, statusFilter]);
 
+  const {
+    currentPage,
+    pageSize,
+    totalItems,
+    paginatedRows,
+    isLoading,
+    setCurrentPage,
+    setPageSize,
+  } = usePaginatedRfqs({
+    clientRows: filtered,
+    defaultPageSize: 20,
+    resetDeps: [searchQuery, statusFilter, currentUser?.id],
+    enableServerPagination: Boolean(currentUser?.id),
+    serverFilters: currentUser?.id
+      ? {
+          searchQuery,
+          statusFilter,
+          salesId: currentUser.id,
+        }
+      : undefined,
+    dataVersion,
+  });
+
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div
+      ref={tableContainerRef}
+      className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+    >
       {/* Toolbar */}
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-display font-semibold text-slate-900">
-              RFQ & Quotation Pipeline ({filtered.length})
+              RFQ & Quotation Pipeline ({totalItems})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Click any RFQ row to review Product PIC pricing, generate full or partial quotations, send revisions, or close Win/Loss.
@@ -193,7 +226,7 @@ export function SalesRfqList({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
-              {filtered.map((rfq) => {
+              {paginatedRows.map((rfq) => {
                 const uniquePics = Array.from(
                   new Set(
                     rfq.items.flatMap((i) =>
@@ -299,6 +332,17 @@ export function SalesRfqList({
           </table>
         </div>
       )}
+
+      <TablePagination
+        currentPage={currentPage}
+        pageSize={pageSize}
+        totalItems={totalItems}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={setPageSize}
+        itemLabel="RFQs"
+        scrollTargetRef={tableContainerRef}
+        isLoading={isLoading}
+      />
     </div>
   );
 }
