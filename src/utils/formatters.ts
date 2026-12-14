@@ -99,6 +99,47 @@ export function formatSlaDurationHms(durationMs: number): string {
   return `${hh}h ${mm}m ${ss}s`;
 }
 
+export function formatSlaDurationJmd(durationMs: number): string {
+  const totalSeconds = Math.floor(Math.max(0, durationMs) / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return `${hh}j ${mm}m ${ss}d`;
+}
+
+export function formatSlaBufferJm(durationMs: number): string {
+  const totalSeconds = Math.floor(Math.max(0, durationMs) / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(minutes).padStart(2, '0');
+  return `${hh}j ${mm}m`;
+}
+
+export type SlaPeriodFilter = 'TODAY' | 'LAST_7_DAYS' | 'THIS_MONTH' | 'ALL_TIME';
+
+export function isTimestampInSlaPeriod(isoString: string, period: SlaPeriodFilter): boolean {
+  if (period === 'ALL_TIME') return true;
+  const target = new Date(isoString);
+  if (Number.isNaN(target.getTime())) return false;
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetMs = target.getTime();
+
+  if (period === 'TODAY') {
+    return targetMs >= startOfToday;
+  }
+  if (period === 'LAST_7_DAYS') {
+    const sevenDaysAgo = startOfToday - 6 * 24 * 60 * 60 * 1000;
+    return targetMs >= sevenDaysAgo;
+  }
+  // THIS_MONTH
+  return target.getFullYear() === now.getFullYear() && target.getMonth() === now.getMonth();
+}
+
 export interface SlaSessionInfo {
   sessionNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   label: string;

@@ -121,6 +121,8 @@ interface DbAppUser {
   title?: string | null;
   sector?: string | null;
   product_group?: string | null;
+  department?: string | null;
+  manager_id?: string | null;
   assigned_categories?: string[] | null;
   managed_sectors?: string[] | null;
   managed_groups?: string[] | null;
@@ -145,6 +147,8 @@ export function mapDbUserToAppUser(row: DbAppUser): AppUser {
     role,
     title: row.title || row.role,
     status,
+    department: row.department ?? (row.product_group || row.sector || undefined),
+    managerId: row.manager_id ?? undefined,
     sector: row.sector ?? undefined,
     sectors: row.managed_sectors && row.managed_sectors.length > 0 ? row.managed_sectors : undefined,
     productGroup: (row.product_group as ProductGroup) ?? undefined,
@@ -169,6 +173,8 @@ export function mapAppUserToDbUser(user: AppUser): DbAppUser {
     title: user.title || '',
     sector: user.sector ?? null,
     product_group: user.productGroup ?? null,
+    department: user.department ?? user.productGroup ?? user.sector ?? null,
+    manager_id: user.managerId ?? null,
     assigned_categories: user.assignedCategories ?? [],
     managed_sectors: user.sectors ?? [],
     managed_groups: user.productGroups ?? [],
@@ -634,7 +640,12 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
 export async function upsertUserInDb(user: AppUser): Promise<void> {
   if (!supabase) return;
   try {
-    await supabase.from('app_users').upsert(mapAppUserToDbUser(user), { onConflict: 'id' });
+    const dbUser = mapAppUserToDbUser(user);
+    const { error } = await supabase.from('app_users').upsert(dbUser, { onConflict: 'id' });
+    if (error && /department|manager_id/i.test(error.message)) {
+      const { department: _d, manager_id: _m, ...legacyUser } = dbUser;
+      await supabase.from('app_users').upsert(legacyUser, { onConflict: 'id' });
+    }
   } catch {
     // Non-blocking fallback
   }
@@ -764,9 +775,14 @@ export async function seedDatabaseWithInitialData(params: {
       r.items.map((item) => mapRfqItemToDbItem(r.id, item)),
     );
 
-    const { error: uErr } = await supabase
+    let { error: uErr } = await supabase
       .from('app_users')
       .upsert(dbUsers, { onConflict: 'id' });
+    if (uErr && /department|manager_id/i.test(uErr.message)) {
+      const legacyUsers = dbUsers.map(({ department: _d, manager_id: _m, ...rest }) => rest);
+      const retry = await supabase.from('app_users').upsert(legacyUsers, { onConflict: 'id' });
+      uErr = retry.error;
+    }
     if (uErr) return { ok: false, error: uErr.message };
 
     const { error: cErr } = await supabase

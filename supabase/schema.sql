@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS public.app_users (
   title TEXT DEFAULT '',
   sector TEXT,
   product_group TEXT,
+  department TEXT,
+  manager_id TEXT,
   assigned_categories TEXT[] DEFAULT '{}',
   managed_sectors TEXT[] DEFAULT '{}',
   managed_groups TEXT[] DEFAULT '{}',
@@ -191,3 +193,8 @@ ALTER TABLE public.rfqs
 ALTER TABLE public.rfq_items
   ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS accepted_by TEXT;
+
+-- 10. IDEMPOTENT COLUMN MIGRATIONS (Team Hierarchy & Department Mapping)
+ALTER TABLE public.app_users
+  ADD COLUMN IF NOT EXISTS department TEXT,
+  ADD COLUMN IF NOT EXISTS manager_id TEXT;

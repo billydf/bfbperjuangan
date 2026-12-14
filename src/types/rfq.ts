@@ -59,6 +59,9 @@ export interface AppUser {
   // Sales hierarchy
   sector?: SalesSector;
   sectors?: SalesSector[];
+  // Hierarchy & organization mapping
+  department?: string;
+  managerId?: string;
   // Product hierarchy (multi-category support for Product PICs)
   assignedCategories?: ProductCategory[];
   productGroup?: ProductGroup;

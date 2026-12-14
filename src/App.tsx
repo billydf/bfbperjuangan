@@ -62,7 +62,7 @@ const STORAGE_KEYS = {
   customers: 'bfbperjuangan_customers_v1',
   notifications: 'bfbperjuangan_notifications_v8',
   currentUserId: 'bfbperjuangan_current_user_v7',
-  users: 'bfbperjuangan_users_v8',
+  users: 'bfbperjuangan_users_v9',
   categories: 'bfbperjuangan_categories_v5',
   webhooks: 'bfbperjuangan_teams_webhooks_v1',
 };
@@ -1583,6 +1583,8 @@ export default function App() {
                 <ReportsView
                   currentUser={currentUser}
                   rfqs={salesRfqs}
+                  allRfqs={rfqs}
+                  users={users}
                   categoryConfigs={categoryConfigs}
                   onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
                   onOpenExport={() => setIsExportModalOpen(true)}
@@ -1611,6 +1613,7 @@ export default function App() {
               {productTab === 'queue' && (
                 <ProductQueue
                   currentUser={currentUser}
+                  users={users}
                   rfqs={picRfqs}
                   statusFilter={productStatusFilter}
                   onChangeStatusFilter={setProductStatusFilter}
@@ -1623,6 +1626,8 @@ export default function App() {
                 <ReportsView
                   currentUser={currentUser}
                   rfqs={picRfqs}
+                  allRfqs={rfqs}
+                  users={users}
                   categoryConfigs={categoryConfigs}
                   onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
                   onOpenExport={() => setIsExportModalOpen(true)}
@@ -1647,6 +1652,8 @@ export default function App() {
                 <ReportsView
                   currentUser={currentUser}
                   rfqs={executiveScopedRfqs}
+                  allRfqs={rfqs}
+                  users={users}
                   categoryConfigs={categoryConfigs}
                   onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
                   onOpenExport={() => setIsExportModalOpen(true)}
@@ -1661,6 +1668,7 @@ export default function App() {
                 <SuperAdminConsole
                   activeTab="overview"
                   readOnly
+                  currentUser={currentUser}
                   allRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
@@ -1674,6 +1682,8 @@ export default function App() {
                 <ReportsView
                   currentUser={currentUser}
                   rfqs={executiveScopedRfqs}
+                  allRfqs={rfqs}
+                  users={users}
                   categoryConfigs={categoryConfigs}
                   onSelectRfq={(rfq) => setSelectedRfqId(rfq.id)}
                   onOpenExport={() => setIsExportModalOpen(true)}
@@ -1685,6 +1695,7 @@ export default function App() {
           {isSuperAdmin && (
             <SuperAdminConsole
               activeTab={superAdminTab}
+              currentUser={currentUser}
               allRfqs={rfqs}
               users={users}
               categoryConfigs={categoryConfigs}

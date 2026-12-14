@@ -8,10 +8,12 @@ import {
   UnifiedStatusFilter,
 } from '../utils/formatters';
 import { RfqSlaCell } from './RfqSlaBadge';
+import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
 
 interface ProductQueueProps {
   currentUser: AppUser;
+  users?: AppUser[];
   rfqs: RFQ[];
   statusFilter: UnifiedStatusFilter;
   onChangeStatusFilter: (filter: UnifiedStatusFilter) => void;
@@ -34,6 +36,7 @@ const QUICK_QUEUE_FILTERS: Array<{ value: UnifiedStatusFilter; label: string }> 
 
 export function ProductQueue({
   currentUser,
+  users = [],
   rfqs,
   statusFilter,
   onChangeStatusFilter,
@@ -68,7 +71,16 @@ export function ProductQueue({
   }, [rfqs, statusFilter, searchQuery]);
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div className="space-y-6">
+      <SlaAcceptanceWidget
+        currentUser={currentUser}
+        rfqs={rfqs}
+        users={users.length > 0 ? users : [currentUser]}
+        onSelectRfq={onOpenPricing}
+        compactForQueue
+      />
+
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -299,6 +311,7 @@ export function ProductQueue({
           </table>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -48,6 +48,7 @@ import {
   UNIFIED_STATUS_SELECT_OPTIONS,
   UnifiedStatusFilter,
 } from '../utils/formatters';
+import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
 
 export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams';
@@ -55,6 +56,7 @@ export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams';
 interface SuperAdminConsoleProps {
   activeTab: SuperAdminTab;
   readOnly?: boolean;
+  currentUser?: AppUser;
   allRfqs: RFQ[];
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
@@ -100,6 +102,7 @@ const QUICK_STATUS_BUTTONS: Array<{ value: UnifiedStatusFilter; label: string }>
 export function SuperAdminConsole({
   activeTab,
   readOnly = false,
+  currentUser,
   allRfqs,
   users,
   categoryConfigs,
@@ -110,6 +113,13 @@ export function SuperAdminConsole({
   onSaveCategory,
   onOpenExport,
 }: SuperAdminConsoleProps) {
+  const effectiveCurrentUser = useMemo(
+    () =>
+      currentUser ??
+      users.find((u) => u.role === (readOnly ? 'B2B_HEAD' : 'SUPER_ADMIN')) ??
+      users[0],
+    [currentUser, users, readOnly],
+  );
   // === TAB 1: GLOBAL DASHBOARD STATE ===
   const [sectorFilter, setSectorFilter] = useState<string>('All');
   const [productGroupFilter, setProductGroupFilter] = useState<'All' | ProductGroup>('All');
@@ -145,6 +155,8 @@ export function SuperAdminConsole({
   const [uProductGroup, setUProductGroup] = useState<ProductGroup>('HICE');
   const [uProductGroups, setUProductGroups] = useState<ProductGroup[]>(['HICE']);
   const [uAssignedCategories, setUAssignedCategories] = useState<string[]>([]);
+  const [uDepartment, setUDepartment] = useState('');
+  const [uManagerId, setUManagerId] = useState('');
   const [uFormError, setUFormError] = useState('');
 
   // === TAB 3: MANAGE CATEGORIES STATE ===
@@ -392,6 +404,8 @@ export function SuperAdminConsole({
     setUProductGroup('HICE');
     setUProductGroups(['HICE']);
     setUAssignedCategories(categoryConfigs[0] ? [categoryConfigs[0].name] : []);
+    setUDepartment('');
+    setUManagerId('');
     setUFormError('');
     setIsUserModalOpen(true);
   };
@@ -412,6 +426,8 @@ export function SuperAdminConsole({
       user.productGroups ?? (user.productGroup ? [user.productGroup] : ['HICE']),
     );
     setUAssignedCategories(user.assignedCategories ?? []);
+    setUDepartment(user.department ?? user.productGroup ?? user.sector ?? '');
+    setUManagerId(user.managerId ?? '');
     setUFormError('');
     setIsUserModalOpen(true);
   };
@@ -518,6 +534,16 @@ export function SuperAdminConsole({
           ? uProductGroups
           : undefined,
       assignedCategories: uRole === 'PRODUCT_PIC' ? uAssignedCategories : undefined,
+      department:
+        uDepartment.trim() ||
+        (uRole === 'PRODUCT_PIC'
+          ? uProductGroup
+          : uRole === 'PRODUCT_MANAGER'
+          ? uProductGroups[0]
+          : uRole === 'SALES'
+          ? effectiveSector
+          : undefined),
+      managerId: uManagerId.trim() || undefined,
     };
 
     onSaveUser(nextUser, isNew);
@@ -935,6 +961,16 @@ export function SuperAdminConsole({
           </div>
         </section>
 
+        {/* Product Team SLA Leaderboard & Subordinates Overview */}
+        {effectiveCurrentUser && (
+          <SlaAcceptanceWidget
+            currentUser={effectiveCurrentUser}
+            rfqs={allRfqs}
+            users={users}
+            onSelectRfq={onSelectRfq}
+          />
+        )}
+
         {/* Cross-Organization Performance Breakdown */}
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
@@ -1295,6 +1331,9 @@ export function SuperAdminConsole({
                       : 'All Organization Scope';
 
                   const isPending = user.status === 'Pending Activation';
+                  const managerObj = user.managerId
+                    ? users.find((m) => m.id === user.managerId)
+                    : undefined;
 
                   return (
                     <tr key={user.id} className="hover:bg-slate-50 transition-colors">
@@ -1319,7 +1358,16 @@ export function SuperAdminConsole({
                           {isPending ? 'Pending Activation' : 'Active'}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-slate-700">{scopeText}</td>
+                      <td className="py-3 px-4 text-slate-700">
+                        <div>{scopeText}</div>
+                        {(user.department || managerObj) && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {user.department ? `Dept: ${user.department}` : ''}
+                            {user.department && managerObj ? ' · ' : ''}
+                            {managerObj ? `Reports to: ${managerObj.name}` : ''}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           {isPending && (
@@ -1494,6 +1542,59 @@ export function SuperAdminConsole({
                   <p className="text-[11px] text-slate-500 mt-1">
                     Pre-filled with <span className="font-mono font-medium text-slate-700">{DEFAULT_USER_PASSWORD}</span> so newly created accounts can sign in immediately.
                   </p>
+                </div>
+
+                {/* Optional Department & Reporting Manager Mapping */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="u-department"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Department / Division (Optional)
+                    </label>
+                    <input
+                      id="u-department"
+                      type="text"
+                      value={uDepartment}
+                      onChange={(e) => setUDepartment(e.target.value)}
+                      placeholder="e.g., HICE, General Industrial, FMCG"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="u-manager"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Reports To (Manager / VP)
+                    </label>
+                    <select
+                      id="u-manager"
+                      value={uManagerId}
+                      onChange={(e) => setUManagerId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      <option value="">— No Direct Manager Assigned —</option>
+                      {users
+                        .filter(
+                          (m) =>
+                            m.id !== editingUser?.id &&
+                            (m.role === 'PRODUCT_MANAGER' ||
+                              m.role === 'VP_PRODUCT' ||
+                              m.role === 'SALES_MANAGER' ||
+                              m.role === 'VP_SALES' ||
+                              m.role === 'B2B_HEAD' ||
+                              m.role === 'SUPER_ADMIN'),
+                        )
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({ROLE_LABELS[m.role]})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                 </div>
 
                 {/* Role-Specific Assignment */}

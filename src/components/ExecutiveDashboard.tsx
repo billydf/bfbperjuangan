@@ -20,6 +20,7 @@ import {
   UNIFIED_STATUS_SELECT_OPTIONS,
   UnifiedStatusFilter,
 } from '../utils/formatters';
+import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
 
 interface ExecutiveDashboardProps {
@@ -502,6 +503,16 @@ export function ExecutiveDashboard({
           </div>
         </div>
       </section>
+
+      {/* Product Team SLA Leaderboard & Subordinates Overview */}
+      {!isSalesSide && (
+        <SlaAcceptanceWidget
+          currentUser={currentUser}
+          rfqs={allRfqs}
+          users={users}
+          onSelectRfq={onSelectRfq}
+        />
+      )}
 
       {/* Team Performance Breakdown Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">

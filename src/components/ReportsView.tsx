@@ -13,11 +13,14 @@ import {
   UNIFIED_STATUS_SELECT_OPTIONS,
   UnifiedStatusFilter,
 } from '../utils/formatters';
+import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
 
 interface ReportsViewProps {
   currentUser: AppUser;
   rfqs: RFQ[]; // Already scoped to user hierarchy
+  allRfqs?: RFQ[];
+  users?: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
   onSelectRfq: (rfq: RFQ) => void;
   onOpenExport?: () => void;
@@ -41,6 +44,8 @@ const ALL_STATUSES: RfqStatus[] = [
 export function ReportsView({
   currentUser,
   rfqs,
+  allRfqs,
+  users = [],
   categoryConfigs,
   onSelectRfq,
   onOpenExport,
@@ -52,6 +57,12 @@ export function ReportsView({
     currentUser.role === 'SALES_ADMIN' ||
     currentUser.role === 'SALES_MANAGER' ||
     currentUser.role === 'VP_SALES' ||
+    currentUser.role === 'B2B_HEAD' ||
+    currentUser.role === 'SUPER_ADMIN';
+  const showSlaAnalytics =
+    currentUser.role === 'PRODUCT_PIC' ||
+    currentUser.role === 'PRODUCT_MANAGER' ||
+    currentUser.role === 'VP_PRODUCT' ||
     currentUser.role === 'B2B_HEAD' ||
     currentUser.role === 'SUPER_ADMIN';
   const assignedCategories = getCategoriesForUser(currentUser, categoryConfigs);
@@ -120,6 +131,16 @@ export function ReportsView({
 
   return (
     <div className="space-y-6">
+      {/* SLA Acceptance Counter & Team Response Time Widget */}
+      {showSlaAnalytics && (
+        <SlaAcceptanceWidget
+          currentUser={currentUser}
+          rfqs={allRfqs ?? rfqs}
+          users={users}
+          onSelectRfq={onSelectRfq}
+        />
+      )}
+
       {/* Section 1: Win vs Loss Visual Overview */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
