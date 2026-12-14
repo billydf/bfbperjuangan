@@ -1,12 +1,21 @@
 import { getProductGroupForCategory } from '../data/seedData';
 import {
+  AppUser,
   ProductCategoryConfig,
+  ProductGroup,
   QuotationBatch,
   RFQ,
+  RfqItem,
   TeamsWebhookKey,
   TeamsWebhookSettings,
 } from '../types/rfq';
-import { formatIdr } from '../utils/formatters';
+import {
+  formatIdr,
+  formatSlaTimestamp,
+  getSlaSessionInfo,
+  SlaSessionInfo,
+} from '../utils/formatters';
+import { fetchWebhookSettingsFromDb } from './supabaseData';
 
 export interface TeamsWebhookChannelMeta {
   key: TeamsWebhookKey;
@@ -41,7 +50,7 @@ export const TEAMS_WEBHOOK_CHANNELS: TeamsWebhookChannelMeta[] = [
     key: 'webhook_sales',
     label: 'Sales Team Channel Webhook URL',
     description:
-      'Receives alerts when Product PIC submits COGS, Sales Admin publishes Quotation PDF, or RFQ closes Win/Loss.',
+      'Receives alerts when Product PIC accepts an RFQ (24h SLA status), submits COGS, Sales Admin publishes Quotation PDF, or RFQ closes Win/Loss.',
     placeholder: 'https://prod-xx.southeastasia.logic.azure.com/workflows/...',
   },
   {
@@ -99,9 +108,62 @@ export function validateTeamsWebhookUrl(url: string): { valid: boolean; error?: 
   }
 }
 
+export interface TeamsMentionRecipient {
+  name: string;
+  email: string;
+}
+
+interface TeamsMentionEntity {
+  type: 'mention';
+  text: string;
+  mentioned: {
+    id: string;
+    name: string;
+  };
+}
+
 interface AdaptiveCardFact {
   title: string;
   value: string;
+}
+
+type AdaptiveCardTextColor = 'Default' | 'Dark' | 'Light' | 'Accent' | 'Good' | 'Warning' | 'Attention';
+
+interface AdaptiveCardBlock {
+  type: 'TextBlock' | 'FactSet';
+  text?: string;
+  weight?: 'Default' | 'Lighter' | 'Bolder';
+  size?: 'Small' | 'Default' | 'Medium' | 'Large' | 'ExtraLarge';
+  color?: AdaptiveCardTextColor;
+  isSubtle?: boolean;
+  wrap?: boolean;
+  spacing?: 'None' | 'Small' | 'Default' | 'Medium' | 'Large';
+  separator?: boolean;
+  facts?: AdaptiveCardFact[];
+}
+
+function buildMentionEntities(recipients: TeamsMentionRecipient[]): TeamsMentionEntity[] {
+  const seen = new Set<string>();
+  const entities: TeamsMentionEntity[] = [];
+
+  for (const r of recipients) {
+    const name = (r.name || '').trim();
+    const email = (r.email || '').trim();
+    if (!name || !email || !email.includes('@')) continue;
+    const key = email.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entities.push({
+      type: 'mention',
+      text: `<at>${name}</at>`,
+      mentioned: {
+        id: email,
+        name,
+      },
+    });
+  }
+
+  return entities;
 }
 
 function buildAdaptiveCardPayload(params: {
@@ -109,76 +171,192 @@ function buildAdaptiveCardPayload(params: {
   accentColor: 'Accent' | 'Good' | 'Attention' | 'Warning';
   title: string;
   subtitle: string;
+  mentionText?: string;
+  highlightText?: string;
+  highlightColor?: AdaptiveCardTextColor;
   facts: AdaptiveCardFact[];
+  detailSectionTitle?: string;
+  detailSectionBody?: string;
   summaryText?: string;
+  mentions?: TeamsMentionRecipient[];
 }) {
+  const body: AdaptiveCardBlock[] = [
+    {
+      type: 'TextBlock',
+      text: params.badge,
+      weight: 'Bolder',
+      size: 'Small',
+      color: params.accentColor,
+      wrap: true,
+    },
+    {
+      type: 'TextBlock',
+      text: params.title,
+      weight: 'Bolder',
+      size: 'Medium',
+      wrap: true,
+      spacing: 'Small',
+    },
+    {
+      type: 'TextBlock',
+      text: params.subtitle,
+      isSubtle: true,
+      wrap: true,
+      spacing: 'None',
+    },
+  ];
+
+  if (params.mentionText) {
+    body.push({
+      type: 'TextBlock',
+      text: params.mentionText,
+      wrap: true,
+      size: 'Default',
+      spacing: 'Small',
+    });
+  }
+
+  if (params.highlightText) {
+    body.push({
+      type: 'TextBlock',
+      text: params.highlightText,
+      weight: 'Bolder',
+      size: 'Default',
+      color: params.highlightColor ?? params.accentColor,
+      wrap: true,
+      spacing: 'Small',
+    });
+  }
+
+  body.push({
+    type: 'FactSet',
+    facts: params.facts,
+    spacing: 'Medium',
+  });
+
+  if (params.detailSectionTitle && params.detailSectionBody) {
+    body.push({
+      type: 'TextBlock',
+      text: params.detailSectionTitle,
+      weight: 'Bolder',
+      size: 'Small',
+      wrap: true,
+      spacing: 'Medium',
+      separator: true,
+    });
+    body.push({
+      type: 'TextBlock',
+      text: params.detailSectionBody,
+      wrap: true,
+      size: 'Small',
+      spacing: 'Small',
+    });
+  }
+
+  if (params.summaryText) {
+    body.push({
+      type: 'TextBlock',
+      text: params.summaryText,
+      wrap: true,
+      size: 'Small',
+      spacing: 'Small',
+    });
+  }
+
+  const entities = params.mentions ? buildMentionEntities(params.mentions) : [];
+  const msteams: { width: 'Full'; entities?: TeamsMentionEntity[] } =
+    entities.length > 0 ? { width: 'Full', entities } : { width: 'Full' };
+
   return {
     type: 'message',
     attachments: [
       {
         contentType: 'application/vnd.microsoft.card.adaptive',
-        contentUrl: null,
         content: {
           $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
           type: 'AdaptiveCard',
           version: '1.4',
-          body: [
-            {
-              type: 'TextBlock',
-              text: params.badge,
-              weight: 'Bolder',
-              size: 'Small',
-              color: params.accentColor,
-              wrap: true,
-            },
-            {
-              type: 'TextBlock',
-              text: params.title,
-              weight: 'Bolder',
-              size: 'Medium',
-              wrap: true,
-              spacing: 'Small',
-            },
-            {
-              type: 'TextBlock',
-              text: params.subtitle,
-              isSubtle: true,
-              wrap: true,
-              spacing: 'None',
-            },
-            {
-              type: 'FactSet',
-              facts: params.facts,
-              spacing: 'Medium',
-            },
-            ...(params.summaryText
-              ? [
-                  {
-                    type: 'TextBlock',
-                    text: params.summaryText,
-                    wrap: true,
-                    size: 'Small',
-                    spacing: 'Small',
-                  },
-                ]
-              : []),
-          ],
+          body,
+          msteams,
         },
       },
     ],
   };
 }
 
+function getAnyConfiguredWebhook(webhooks: TeamsWebhookSettings): string {
+  return (
+    webhooks.webhook_hice.trim() ||
+    webhooks.webhook_genind.trim() ||
+    webhooks.webhook_sales.trim() ||
+    webhooks.webhook_sales_admin.trim() ||
+    webhooks.webhook_global.trim() ||
+    ''
+  );
+}
+
+async function ensureEffectiveWebhooks(
+  webhooks: TeamsWebhookSettings,
+): Promise<TeamsWebhookSettings> {
+  if (getAnyConfiguredWebhook(webhooks)) {
+    return webhooks;
+  }
+  const fromDb = await fetchWebhookSettingsFromDb();
+  return fromDb ?? webhooks;
+}
+
+function resolveWebhookForProductGroup(
+  group: ProductGroup | string | undefined,
+  webhooks: TeamsWebhookSettings,
+): string {
+  if (group === 'HICE' && webhooks.webhook_hice.trim()) {
+    return webhooks.webhook_hice.trim();
+  }
+  if (group === 'General Industrial' && webhooks.webhook_genind.trim()) {
+    return webhooks.webhook_genind.trim();
+  }
+  return getAnyConfiguredWebhook(webhooks);
+}
+
+function resolveWebhookForSales(webhooks: TeamsWebhookSettings): string {
+  return (
+    webhooks.webhook_sales.trim() ||
+    webhooks.webhook_hice.trim() ||
+    webhooks.webhook_genind.trim() ||
+    webhooks.webhook_sales_admin.trim() ||
+    webhooks.webhook_global.trim() ||
+    ''
+  );
+}
+
+function formatClockHms(durationMs: number): string {
+  const totalSeconds = Math.floor(Math.max(0, durationMs) / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function getSlaAdaptiveColor(session: SlaSessionInfo): 'Good' | 'Accent' | 'Warning' | 'Attention' {
+  if (session.isOverdue || session.sessionNumber >= 7) return 'Attention'; // Red
+  if (session.sessionNumber <= 2) return 'Good'; // Green (0-8h)
+  if (session.sessionNumber === 3) return 'Accent'; // Blue (8-12h)
+  return 'Warning'; // Amber/Orange (12-24h)
+}
+
 async function postTeamsCard(
   webhookUrl: string,
   payload: ReturnType<typeof buildAdaptiveCardPayload>,
+  contextLabel = '',
 ): Promise<{ ok: boolean; note: string }> {
   const trimmed = webhookUrl.trim();
   if (!trimmed) {
+    console.log('[Teams Webhook] Status:', 'Skipped (empty webhook URL)', contextLabel);
     return { ok: false, note: 'Webhook URL is empty.' };
   }
   const check = validateTeamsWebhookUrl(trimmed);
   if (!check.valid) {
+    console.log('[Teams Webhook] Status:', `Skipped (${check.error})`, contextLabel);
     return { ok: false, note: check.error || 'Invalid webhook URL.' };
   }
 
@@ -190,6 +368,12 @@ async function postTeamsCard(
       },
       body: JSON.stringify(payload),
     });
+    console.log(
+      '[Teams Webhook] Status:',
+      response.status,
+      response.ok ? 'OK' : 'ERROR',
+      contextLabel,
+    );
     if (!response.ok) {
       return {
         ok: false,
@@ -200,7 +384,7 @@ async function postTeamsCard(
       ok: true,
       note: 'Adaptive Card delivered to Microsoft Teams.',
     };
-  } catch {
+  } catch (err) {
     // Power Automate / Logic Apps webhooks sometimes reject browser CORS preflight
     // while still accepting simple POST payloads in no-cors mode.
     try {
@@ -212,11 +396,22 @@ async function postTeamsCard(
         },
         body: JSON.stringify(payload),
       });
+      console.log(
+        '[Teams Webhook] Status:',
+        'Dispatched (no-cors opaque response)',
+        contextLabel,
+      );
       return {
         ok: true,
         note: 'Webhook POST dispatched (browser CORS prevented reading response status).',
       };
-    } catch {
+    } catch (fallbackErr) {
+      console.log(
+        '[Teams Webhook] Status:',
+        'FAILED',
+        contextLabel,
+        fallbackErr instanceof Error ? fallbackErr.message : err,
+      );
       return {
         ok: false,
         note: 'Network error contacting Microsoft Teams webhook URL.',
@@ -243,62 +438,286 @@ export async function testTeamsWebhookChannel(
       'If you see this message in Microsoft Teams, automated RFQ workflow notifications are ready.',
   });
 
-  return postTeamsCard(webhookUrl, card);
+  return postTeamsCard(webhookUrl, card, `Test:${channel.key}`);
 }
 
-// 1. New or Edited RFQ -> HICE & General Industrial channels
-export async function notifyTeamsRfqSubmittedOrEdited(params: {
-  webhooks: TeamsWebhookSettings;
-  rfq: RFQ;
-  categoryConfigs: ProductCategoryConfig[];
-  isEdit: boolean;
-}): Promise<void> {
+const MAX_ADAPTIVE_CARD_ITEMS = 10;
+
+function resolveItemAssignedPics(item: RfqItem, users: AppUser[]): {
+  matchedUsers: AppUser[];
+  isBroadcastPool: boolean;
+} {
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  const matchedUsers: AppUser[] = [];
+  const seenIds = new Set<string>();
+
+  const candidateIds = new Set<string>();
+  if (
+    item.assignedPicId &&
+    item.assignedPicId !== 'BROADCAST' &&
+    item.assignedPicId !== 'POOL' &&
+    item.assignedPicId !== 'Unassigned'
+  ) {
+    candidateIds.add(item.assignedPicId);
+  }
+  for (const id of item.assignedPicIds ?? []) {
+    if (id && id !== 'BROADCAST' && id !== 'POOL' && id !== 'Unassigned') {
+      candidateIds.add(id);
+    }
+  }
+
+  for (const id of candidateIds) {
+    const user = userMap.get(id);
+    if (user && !seenIds.has(user.id)) {
+      seenIds.add(user.id);
+      matchedUsers.push(user);
+    }
+  }
+
+  const isBroadcastPool = matchedUsers.length === 0;
+  return { matchedUsers, isBroadcastPool };
+}
+
+export type TeamsNotificationPayload =
+  | {
+      event: 'RFQ_CREATED';
+      webhooks: TeamsWebhookSettings;
+      rfq: RFQ;
+      users: AppUser[];
+      categoryConfigs: ProductCategoryConfig[];
+    }
+  | {
+      event: 'RFQ_EDITED';
+      webhooks: TeamsWebhookSettings;
+      rfq: RFQ;
+      users: AppUser[];
+      categoryConfigs: ProductCategoryConfig[];
+    }
+  | {
+      event: 'RFQ_ACCEPTED';
+      webhooks: TeamsWebhookSettings;
+      rfq: RFQ;
+      users: AppUser[];
+      acceptedByUser: AppUser;
+      acceptedAtIso: string;
+    };
+
+export async function sendTeamsNotification(
+  payload: TeamsNotificationPayload,
+): Promise<void> {
   try {
-    const groups = new Set(
-      params.rfq.items.map((item) =>
-        getProductGroupForCategory(item.category, params.categoryConfigs),
-      ),
-    );
-    const categoriesList = Array.from(new Set(params.rfq.items.map((i) => i.category))).join(
-      ', ',
-    );
+    const effectiveWebhooks = await ensureEffectiveWebhooks(payload.webhooks);
 
-    const card = buildAdaptiveCardPayload({
-      badge: params.isEdit
-        ? 'BFBPerjuangan · RFQ Updated (24h Window)'
-        : 'BFBPerjuangan · New Incoming RFQ',
-      accentColor: 'Accent',
-      title: `${params.rfq.rfqNumber} — ${params.rfq.title}`,
-      subtitle: params.isEdit
-        ? `Updated by ${params.rfq.salesName} (${params.rfq.salesSector} Sector)`
-        : `Submitted by ${params.rfq.salesName} (${params.rfq.salesSector} Sector)`,
-      facts: [
-        { title: 'Customer', value: params.rfq.customerName },
-        { title: 'Categories', value: categoriesList || '-' },
-        { title: 'Line Items', value: `${params.rfq.items.length} item(s)` },
-        { title: 'RFQ Status', value: params.rfq.status },
-      ],
-    });
+    if (payload.event === 'RFQ_CREATED' || payload.event === 'RFQ_EDITED') {
+      const isEdit = payload.event === 'RFQ_EDITED';
+      const { rfq, users, categoryConfigs } = payload;
 
-    if (groups.has('HICE') && params.webhooks.webhook_hice.trim()) {
-      await postTeamsCard(params.webhooks.webhook_hice, card);
+      // Group items by resolved target webhook URL so we send ONE consolidated card per target channel
+      const channelBuckets = new Map<string, RfqItem[]>();
+
+      if (rfq.items.length === 0) {
+        const fallbackUrl = getAnyConfiguredWebhook(effectiveWebhooks);
+        if (fallbackUrl) {
+          channelBuckets.set(fallbackUrl, []);
+        }
+      } else {
+        for (const item of rfq.items) {
+          const group = getProductGroupForCategory(item.category, categoryConfigs);
+          const targetUrl = resolveWebhookForProductGroup(group, effectiveWebhooks);
+          if (!targetUrl) continue;
+          const existing = channelBuckets.get(targetUrl) ?? [];
+          existing.push(item);
+          channelBuckets.set(targetUrl, existing);
+        }
+      }
+
+      if (channelBuckets.size === 0) {
+        console.log(
+          '[Teams Webhook] Status:',
+          `Skipped ${payload.event} (${rfq.rfqNumber}) — no webhook URL configured in system_settings`,
+        );
+        return;
+      }
+
+      for (const [targetUrl, channelItems] of channelBuckets.entries()) {
+        const uniquePicsMap = new Map<string, AppUser>();
+        let hasBroadcastPoolItem = false;
+
+        for (const item of channelItems) {
+          const { matchedUsers, isBroadcastPool } = resolveItemAssignedPics(item, users);
+          if (isBroadcastPool) {
+            hasBroadcastPoolItem = true;
+          }
+          for (const pic of matchedUsers) {
+            uniquePicsMap.set(pic.id, pic);
+          }
+        }
+
+        const uniquePics = Array.from(uniquePicsMap.values());
+        const mentionRecipients: TeamsMentionRecipient[] = uniquePics
+          .filter((u) => Boolean(u.name?.trim()) && Boolean(u.email?.trim()) && u.email.includes('@'))
+          .map((u) => ({ name: u.name.trim(), email: u.email.trim() }));
+
+        const mentionParts: string[] = [];
+        for (const pic of uniquePics) {
+          if (pic.email?.trim() && pic.email.includes('@')) {
+            mentionParts.push(`<at>${pic.name.trim()}</at>`);
+          } else if (pic.name?.trim()) {
+            mentionParts.push(pic.name.trim());
+          }
+        }
+        if (hasBroadcastPoolItem || mentionParts.length === 0) {
+          mentionParts.push('All Product PICs (Broadcast Pool)');
+        }
+
+        const recipientText = `Attention: ${mentionParts.join(', ')}`;
+        const categoriesList =
+          Array.from(new Set(channelItems.map((i) => i.category))).join(', ') || '-';
+
+        // Cap displayed line items to the first 10 items to stay well below Teams' 28 KB limit
+        const displayedItems = channelItems.slice(0, MAX_ADAPTIVE_CARD_ITEMS);
+        const remainingItemsCount = channelItems.length - displayedItems.length;
+        const itemLines = displayedItems.map(
+          (item, idx) =>
+            `${idx + 1}. **${item.title}** (${item.category}) — Qty: ${item.quantity}`,
+        );
+        if (remainingItemsCount > 0) {
+          itemLines.push(`+ ${remainingItemsCount} more items — view full list in portal`);
+        }
+
+        const card = buildAdaptiveCardPayload({
+          badge: isEdit
+            ? 'BFBPerjuangan · RFQ Updated (24h Window)'
+            : 'BFBPerjuangan · New Incoming RFQ (24h SLA Active)',
+          accentColor: 'Accent',
+          title: `${rfq.rfqNumber} — ${rfq.title}`,
+          subtitle: isEdit
+            ? `Updated by ${rfq.salesName} (${rfq.salesSector} Sector)`
+            : `Submitted by ${rfq.salesName} (${rfq.salesSector} Sector)`,
+          mentionText: recipientText,
+          facts: [
+            { title: 'Customer', value: rfq.customerName },
+            { title: 'Sales Sector', value: rfq.salesSector },
+            { title: 'Categories', value: categoriesList },
+            { title: 'Total Line Items', value: `${channelItems.length} item(s)` },
+            { title: 'RFQ Status', value: rfq.status },
+          ],
+          detailSectionTitle:
+            channelItems.length > 0 ? `Requested Items (${channelItems.length})` : undefined,
+          detailSectionBody: itemLines.length > 0 ? itemLines.join('\n\n') : undefined,
+          mentions: mentionRecipients,
+        });
+
+        await postTeamsCard(
+          targetUrl,
+          card,
+          `${payload.event}:${rfq.rfqNumber}`,
+        );
+      }
+      return;
     }
-    if (groups.has('General Industrial') && params.webhooks.webhook_genind.trim()) {
-      await postTeamsCard(params.webhooks.webhook_genind, card);
+
+    if (payload.event === 'RFQ_ACCEPTED') {
+      const { rfq, users, acceptedByUser, acceptedAtIso } = payload;
+      const targetUrl = resolveWebhookForSales(effectiveWebhooks);
+      if (!targetUrl) {
+        console.log(
+          '[Teams Webhook] Status:',
+          `Skipped RFQ_ACCEPTED (${rfq.rfqNumber}) — no webhook URL configured in system_settings`,
+        );
+        return;
+      }
+
+      const salesOwner =
+        users.find((u) => u.id === rfq.salesId) ??
+        users.find(
+          (u) =>
+            Boolean(rfq.salesEmail) &&
+            u.email.toLowerCase() === rfq.salesEmail.toLowerCase(),
+        );
+
+      const salesName = (salesOwner?.name || rfq.salesName || 'Sales Owner').trim();
+      const salesEmail = (salesOwner?.email || rfq.salesEmail || '').trim();
+      const hasValidSalesEmail = Boolean(salesName && salesEmail && salesEmail.includes('@'));
+
+      const mentionRecipients: TeamsMentionRecipient[] = hasValidSalesEmail
+        ? [{ name: salesName, email: salesEmail }]
+        : [];
+      const mentionText = hasValidSalesEmail
+        ? `Sales Owner: <at>${salesName}</at>`
+        : `Sales Owner: ${salesName}`;
+
+      const acceptedMs = new Date(acceptedAtIso).getTime();
+      const slaInfo = getSlaSessionInfo(
+        rfq.createdAt,
+        acceptedAtIso,
+        Number.isNaN(acceptedMs) ? Date.now() : acceptedMs,
+      );
+      const slaColor = getSlaAdaptiveColor(slaInfo);
+      const durationClock = slaInfo.isOverdue
+        ? `Overdue +${formatClockHms(slaInfo.overdueMs)}`
+        : `Remaining ${formatClockHms(slaInfo.remainingMs)}`;
+      const slaSessionSummary = `${slaInfo.label} · ${durationClock}`;
+      const acceptedTimestampDisplay = formatSlaTimestamp(acceptedAtIso, true);
+
+      const card = buildAdaptiveCardPayload({
+        badge: 'BFBPerjuangan · RFQ Accepted by Product PIC',
+        accentColor: slaColor,
+        title: `${rfq.rfqNumber} — ${rfq.customerName}`,
+        subtitle: rfq.title,
+        mentionText,
+        highlightText: `24h SLA Session Status: ${slaSessionSummary}`,
+        highlightColor: slaColor,
+        facts: [
+          { title: 'RFQ Number', value: rfq.rfqNumber },
+          { title: 'Customer Name', value: rfq.customerName },
+          { title: 'Accepted By', value: acceptedByUser.name },
+          { title: 'Accepted Timestamp', value: acceptedTimestampDisplay },
+          { title: '24h SLA Session', value: slaSessionSummary },
+        ],
+        summaryText:
+          'The 24-hour acceptance SLA clock is now frozen. Product PIC is preparing COGS pricing.',
+        mentions: mentionRecipients,
+      });
+
+      await postTeamsCard(targetUrl, card, `RFQ_ACCEPTED:${rfq.rfqNumber}`);
     }
-  } catch {
-    // Never block main workflow
+  } catch (err) {
+    console.log(
+      '[Teams Webhook] Status:',
+      'ERROR in sendTeamsNotification',
+      err instanceof Error ? err.message : err,
+    );
   }
 }
 
-// 2. Product PIC marks item Priced -> Sales channel
+// 1. New or Edited RFQ -> HICE & General Industrial channels (with automatic fallback)
+export async function notifyTeamsRfqSubmittedOrEdited(params: {
+  webhooks: TeamsWebhookSettings;
+  rfq: RFQ;
+  users?: AppUser[];
+  categoryConfigs: ProductCategoryConfig[];
+  isEdit: boolean;
+}): Promise<void> {
+  await sendTeamsNotification({
+    event: params.isEdit ? 'RFQ_EDITED' : 'RFQ_CREATED',
+    webhooks: params.webhooks,
+    rfq: params.rfq,
+    users: params.users ?? [],
+    categoryConfigs: params.categoryConfigs,
+  });
+}
+
+// 2. Product PIC marks item Priced -> Sales channel (with fallback)
 export async function notifyTeamsProductPriced(params: {
   webhooks: TeamsWebhookSettings;
   rfq: RFQ;
   picName: string;
 }): Promise<void> {
   try {
-    if (!params.webhooks.webhook_sales.trim()) return;
+    const effectiveWebhooks = await ensureEffectiveWebhooks(params.webhooks);
+    const targetUrl = resolveWebhookForSales(effectiveWebhooks);
+    if (!targetUrl) return;
     const pricedCount = params.rfq.items.filter(
       (i) => i.pricingStatus === 'Priced' || i.pricingStatus === 'Quoted',
     ).length;
@@ -317,13 +736,13 @@ export async function notifyTeamsProductPriced(params: {
         'Sales can now review COGS and request a Customer Quotation via Sales Admin.',
     });
 
-    await postTeamsCard(params.webhooks.webhook_sales, card);
+    await postTeamsCard(targetUrl, card, `PRODUCT_PRICED:${params.rfq.rfqNumber}`);
   } catch {
     // Non-blocking
   }
 }
 
-// 3. Sales requests quotation (Waiting Sales Admin) -> Sales Admin channel
+// 3. Sales requests quotation (Waiting Sales Admin) -> Sales Admin channel (with fallback)
 export async function notifyTeamsQuotationRequested(params: {
   webhooks: TeamsWebhookSettings;
   rfq: RFQ;
@@ -333,7 +752,11 @@ export async function notifyTeamsQuotationRequested(params: {
   assignedAdminName?: string;
 }): Promise<void> {
   try {
-    if (!params.webhooks.webhook_sales_admin.trim()) return;
+    const effectiveWebhooks = await ensureEffectiveWebhooks(params.webhooks);
+    const targetUrl =
+      effectiveWebhooks.webhook_sales_admin.trim() ||
+      getAnyConfiguredWebhook(effectiveWebhooks);
+    if (!targetUrl) return;
     const recipientLabel =
       params.assignmentMode === 'BROADCAST'
         ? 'All Sales Admins (Broadcast Pool)'
@@ -352,20 +775,22 @@ export async function notifyTeamsQuotationRequested(params: {
       ],
     });
 
-    await postTeamsCard(params.webhooks.webhook_sales_admin, card);
+    await postTeamsCard(targetUrl, card, `QUOTATION_REQUESTED:${params.quotationNumber}`);
   } catch {
     // Non-blocking
   }
 }
 
-// 4. Sales Admin generates PDF Quotation -> Sales channel
+// 4. Sales Admin generates PDF Quotation -> Sales channel (with fallback)
 export async function notifyTeamsQuotationPublished(params: {
   webhooks: TeamsWebhookSettings;
   rfq: RFQ;
   batch: QuotationBatch;
 }): Promise<void> {
   try {
-    if (!params.webhooks.webhook_sales.trim()) return;
+    const effectiveWebhooks = await ensureEffectiveWebhooks(params.webhooks);
+    const targetUrl = resolveWebhookForSales(effectiveWebhooks);
+    if (!targetUrl) return;
     const ppnRate = params.batch.ppn_rate ?? params.batch.ppnRate ?? 11;
     const grandTotal = params.batch.grand_total_incl_ppn ?? params.batch.totalIdr;
 
@@ -385,7 +810,7 @@ export async function notifyTeamsQuotationPublished(params: {
       summaryText: 'Download the Customer Quotation PDF directly from On-Going RFQs.',
     });
 
-    await postTeamsCard(params.webhooks.webhook_sales, card);
+    await postTeamsCard(targetUrl, card, `QUOTATION_PUBLISHED:${params.batch.quotationNumber}`);
   } catch {
     // Non-blocking
   }
@@ -399,12 +824,13 @@ export async function notifyTeamsOutcomeClosed(params: {
   reason: string;
 }): Promise<void> {
   try {
+    const effectiveWebhooks = await ensureEffectiveWebhooks(params.webhooks);
     const latestBatch = params.rfq.quotations[params.rfq.quotations.length - 1];
     const valueLabel = latestBatch
       ? formatIdr(latestBatch.grand_total_incl_ppn ?? latestBatch.totalIdr)
       : formatIdr(
           params.rfq.items.reduce(
-            (sum, i) => sum + ((i.sellingPriceIdr || i.cogsIdr || 0) * i.quantity),
+            (sum, i) => sum + (i.sellingPriceIdr || i.cogsIdr || 0) * i.quantity,
             0,
           ),
         );
@@ -422,11 +848,20 @@ export async function notifyTeamsOutcomeClosed(params: {
       ],
     });
 
-    if (params.webhooks.webhook_global.trim()) {
-      await postTeamsCard(params.webhooks.webhook_global, card);
+    const targets = new Set<string>();
+    if (effectiveWebhooks.webhook_global.trim()) {
+      targets.add(effectiveWebhooks.webhook_global.trim());
     }
-    if (params.webhooks.webhook_sales.trim()) {
-      await postTeamsCard(params.webhooks.webhook_sales, card);
+    if (effectiveWebhooks.webhook_sales.trim()) {
+      targets.add(effectiveWebhooks.webhook_sales.trim());
+    }
+    if (targets.size === 0) {
+      const fallback = getAnyConfiguredWebhook(effectiveWebhooks);
+      if (fallback) targets.add(fallback);
+    }
+
+    for (const url of targets) {
+      await postTeamsCard(url, card, `OUTCOME_CLOSED:${params.rfq.rfqNumber}`);
     }
   } catch {
     // Non-blocking

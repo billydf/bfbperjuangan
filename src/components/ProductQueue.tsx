@@ -20,7 +20,7 @@ interface ProductQueueProps {
   statusFilter: UnifiedStatusFilter;
   dataVersion?: number;
   onChangeStatusFilter: (filter: UnifiedStatusFilter) => void;
-  onAcceptRfq: (rfqId: string) => void;
+  onAcceptRfq: (rfqId: string) => Promise<void> | void;
   onOpenPricing: (rfq: RFQ) => void;
   onOpenExport?: () => void;
 }
@@ -49,8 +49,19 @@ export function ProductQueue({
   onOpenExport,
 }: ProductQueueProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [acceptingRfqId, setAcceptingRfqId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const queueContainerRef = useRef<HTMLDivElement>(null);
+
+  const handleAcceptClick = async (rfqId: string) => {
+    if (acceptingRfqId) return;
+    setAcceptingRfqId(rfqId);
+    try {
+      await onAcceptRfq(rfqId);
+    } finally {
+      setAcceptingRfqId(null);
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -306,11 +317,18 @@ export function ProductQueue({
                         {needsAcceptance ? (
                           <button
                             type="button"
-                            onClick={() => onAcceptRfq(rfq.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                            disabled={acceptingRfqId === rfq.id}
+                            onClick={() => void handleAcceptClick(rfq.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium cursor-pointer disabled:cursor-not-allowed"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>{isSubmitted ? 'Accept RFQ' : 'Accept Item'}</span>
+                            <span>
+                              {acceptingRfqId === rfq.id
+                                ? 'Accepting...'
+                                : isSubmitted
+                                ? 'Accept RFQ'
+                                : 'Accept Item'}
+                            </span>
                           </button>
                         ) : (
                           <button

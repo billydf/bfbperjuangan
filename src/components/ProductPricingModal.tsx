@@ -24,7 +24,7 @@ interface ProductPricingModalProps {
   rfq: RFQ;
   currentUser: AppUser;
   onClose: () => void;
-  onAcceptRfq?: (rfqId: string) => void;
+  onAcceptRfq?: (rfqId: string) => Promise<void> | void;
   onSaveAndReturnToSales: (rfqId: string, updatedItems: RfqItem[]) => void;
 }
 
@@ -66,6 +66,17 @@ export function ProductPricingModal({
   );
 
   const [errorMsg, setErrorMsg] = useState('');
+  const [isAccepting, setIsAccepting] = useState(false);
+
+  const handleAcceptClick = async () => {
+    if (!onAcceptRfq || isAccepting) return;
+    setIsAccepting(true);
+    try {
+      await onAcceptRfq(rfq.id);
+    } finally {
+      setIsAccepting(false);
+    }
+  };
 
   const canEditItem = (item: RfqItem) => assignedCategories.includes(item.category);
 
@@ -266,11 +277,18 @@ export function ProductPricingModal({
               {hasUnacceptedMyItems && onAcceptRfq && (
                 <button
                   type="button"
-                  onClick={() => onAcceptRfq(rfq.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                  disabled={isAccepting}
+                  onClick={() => void handleAcceptClick()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>{rfq.status === 'Submitted' ? 'Accept RFQ' : 'Accept Item'}</span>
+                  <span>
+                    {isAccepting
+                      ? 'Accepting...'
+                      : rfq.status === 'Submitted'
+                      ? 'Accept RFQ'
+                      : 'Accept Item'}
+                  </span>
                 </button>
               )}
             </div>

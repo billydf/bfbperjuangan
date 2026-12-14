@@ -38,7 +38,7 @@ interface SalesCreateRfqProps {
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
   onAddCustomer: (customer: Customer) => void;
-  onCreateRfq: (rfq: RFQ) => void;
+  onCreateRfq: (rfq: RFQ) => Promise<void> | void;
 }
 
 export function SalesCreateRfq({
@@ -84,6 +84,7 @@ export function SalesCreateRfq({
 
   const [formError, setFormError] = useState('');
   const [successBanner, setSuccessBanner] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [headerRefImageName, setHeaderRefImageName] = useState<string | undefined>(undefined);
   const [headerRefImageUrl, setHeaderRefImageUrl] = useState<string | undefined>(undefined);
 
@@ -202,8 +203,9 @@ export function SalesCreateRfq({
     setShowNewCustomerModal(false);
   };
 
-  const handleSubmitRfq = (e: React.FormEvent) => {
+  const handleSubmitRfq = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setFormError('');
     setSuccessBanner('');
 
@@ -288,22 +290,27 @@ export function SalesCreateRfq({
       items: rfqItems,
     };
 
-    onCreateRfq(newRfq);
-    setSuccessBanner(
-      `${newRfq.rfqNumber} created and submitted. Assigned Product PICs have been notified.`,
-    );
-    setRfqTitle('');
-    setHeaderRefImageName(undefined);
-    setHeaderRefImageUrl(undefined);
-    setRows([
-      {
-        tempId: `row-${Date.now()}`,
-        category: defaultCategory,
-        title: '',
-        quantity: 1,
-        estimatedQuotationDate: defaultEstDate,
-      },
-    ]);
+    setIsSubmitting(true);
+    try {
+      await onCreateRfq(newRfq);
+      setSuccessBanner(
+        `${newRfq.rfqNumber} created and submitted. Assigned Product PICs have been notified.`,
+      );
+      setRfqTitle('');
+      setHeaderRefImageName(undefined);
+      setHeaderRefImageUrl(undefined);
+      setRows([
+        {
+          tempId: `row-${Date.now()}`,
+          category: defaultCategory,
+          title: '',
+          quantity: 1,
+          estimatedQuotationDate: defaultEstDate,
+        },
+      ]);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -730,9 +737,10 @@ export function SalesCreateRfq({
             </div>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 py-2.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              disabled={isSubmitting}
+              className="inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium px-5 py-2.5 rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
             >
-              <span>Create RFQ</span>
+              <span>{isSubmitting ? 'Creating & Notifying...' : 'Create RFQ'}</span>
             </button>
           </div>
         </div>

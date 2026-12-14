@@ -43,6 +43,7 @@ import {
   notifyTeamsQuotationPublished,
   notifyTeamsQuotationRequested,
   notifyTeamsRfqSubmittedOrEdited,
+  sendTeamsNotification,
 } from './lib/teamsWebhook';
 import {
   AppNotification,
@@ -450,14 +451,16 @@ export default function App() {
     }
   };
 
-  const handleCreateRfq = (newRfq: RFQ) => {
+  const handleCreateRfq = async (newRfq: RFQ): Promise<void> => {
     setRfqs((prev) => [newRfq, ...prev]);
-    void upsertRfqAndItemsInDb(newRfq);
-    void notifyTeamsRfqSubmittedOrEdited({
+    await upsertRfqAndItemsInDb(newRfq);
+    setRfqDataVersion((v) => v + 1);
+    await sendTeamsNotification({
+      event: 'RFQ_CREATED',
       webhooks: webhookSettings,
       rfq: newRfq,
+      users,
       categoryConfigs,
-      isEdit: false,
     });
 
     const recipientIds = new Set<string>();
@@ -581,6 +584,7 @@ export default function App() {
     void notifyTeamsRfqSubmittedOrEdited({
       webhooks: webhookSettings,
       rfq: updatedRfq,
+      users,
       categoryConfigs,
       isEdit: true,
     });
@@ -590,9 +594,9 @@ export default function App() {
     }
   };
 
-  const handleAcceptRfq = (rfqId: string) => {
+  const handleAcceptRfq = async (rfqId: string): Promise<void> => {
     if (!currentUser) return;
-    const target = rfqs.find((r) => r.id === rfqId);
+    const target = rfqs.find((r) => r.id === rfqId) ?? (await fetchRfqDetailFromDb(rfqId));
     if (!target) return;
 
     const now = new Date().toISOString();
@@ -622,8 +626,21 @@ export default function App() {
       updatedAt: now,
     };
 
-    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
-    void upsertRfqAndItemsInDb(updatedRfq);
+    setRfqs((prev) =>
+      prev.some((r) => r.id === rfqId)
+        ? prev.map((r) => (r.id === rfqId ? updatedRfq : r))
+        : [updatedRfq, ...prev],
+    );
+    await upsertRfqAndItemsInDb(updatedRfq);
+    setRfqDataVersion((v) => v + 1);
+    await sendTeamsNotification({
+      event: 'RFQ_ACCEPTED',
+      webhooks: webhookSettings,
+      rfq: updatedRfq,
+      users,
+      acceptedByUser: currentUser,
+      acceptedAtIso: now,
+    });
 
     pushNotifications([
       {

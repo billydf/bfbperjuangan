@@ -1034,6 +1034,23 @@ export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
   }
 }
 
+export async function fetchWebhookSettingsFromDb(): Promise<TeamsWebhookSettings | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase.from('system_settings').select('key,value');
+    if (error || !data) return null;
+    const settings: TeamsWebhookSettings = { ...EMPTY_WEBHOOK_SETTINGS };
+    for (const row of data as Array<{ key: string; value: string }>) {
+      if (WEBHOOK_KEYS.includes(row.key as TeamsWebhookKey)) {
+        settings[row.key as TeamsWebhookKey] = (row.value || '').trim();
+      }
+    }
+    return settings;
+  } catch {
+    return null;
+  }
+}
+
 export async function saveWebhookSettingsInDb(
   settings: TeamsWebhookSettings,
 ): Promise<{ ok: boolean; error?: string }> {
