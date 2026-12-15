@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Copy, Download, Eye, FileDown, Search } from 'lucide-react';
 import { usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
-import { AppUser, RFQ } from '../types/rfq';
+import { AppUser, Customer, RFQ } from '../types/rfq';
 import {
   formatDisplayDate,
   getEditWindowInfo,
@@ -18,6 +18,7 @@ interface SalesRfqListProps {
   currentUser?: AppUser;
   rfqs: RFQ[];
   users?: AppUser[];
+  customers?: Customer[];
   statusFilter: UnifiedStatusFilter;
   dataVersion?: number;
   onChangeStatusFilter: (filter: UnifiedStatusFilter) => void;
@@ -45,6 +46,7 @@ export function SalesRfqList({
   currentUser,
   rfqs,
   users = [],
+  customers = [],
   statusFilter,
   dataVersion = 0,
   onChangeStatusFilter,
@@ -291,7 +293,13 @@ export function SalesRfqList({
                       <div className="text-xs text-slate-500 font-sans flex flex-wrap items-center gap-1.5 mt-0.5">
                         <span className="font-mono tabular-nums">{rfq.customerId}</span>
                         <span aria-hidden="true">·</span>
-                        <span>TOP {rfq.topDays ?? 30} Days</span>
+                        <span>
+                          {(rfq.topDays !== null && rfq.topDays !== undefined
+                            ? Number(rfq.topDays)
+                            : 0) === 0
+                            ? 'TOP 0 Days (CBD)'
+                            : `TOP ${Number(rfq.topDays)} Days`}
+                        </span>
                       </div>
                     </td>
                     <td className="py-3 px-4 text-xs font-sans text-slate-500 whitespace-nowrap tabular-nums">
@@ -317,7 +325,7 @@ export function SalesRfqList({
                             onClick={(e) => {
                               e.stopPropagation();
                               const latest = rfq.quotations[rfq.quotations.length - 1];
-                              downloadQuotationPdf(rfq, latest, users);
+                              void downloadQuotationPdf(rfq, latest, users, customers);
                             }}
                             title={`Download ${rfq.quotations[rfq.quotations.length - 1].quotationNumber}.pdf`}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"

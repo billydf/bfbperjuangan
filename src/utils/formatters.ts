@@ -459,7 +459,8 @@ export function getCofProductGroup(categoryName: string): CofGroup {
 }
 
 export function calculateCofPercent(topDays: number | undefined, categoryName: string): number {
-  const days = Math.max(0, Number(topDays ?? 30));
+  const days =
+    topDays !== null && topDays !== undefined ? Math.max(0, Number(topDays)) : 0;
   const group = getCofProductGroup(categoryName);
 
   if (group === 'GADGET') {

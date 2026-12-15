@@ -130,7 +130,8 @@ export function SalesRequestQuotationModal({
     [rfq.items, selectedIds],
   );
 
-  const effectiveTopDays = rfq.topDays ?? 30;
+  const effectiveTopDays =
+    rfq.topDays !== null && rfq.topDays !== undefined ? Number(rfq.topDays) : 0;
   const estimatedPreShippingTotal = selectedItems.reduce((sum, item) => {
     const cfg = itemInputs[item.id];
     const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);

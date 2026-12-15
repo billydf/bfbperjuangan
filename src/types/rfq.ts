@@ -53,6 +53,7 @@ export interface AppUser {
   id: string;
   name: string;
   email: string;
+  phone?: string;
   password?: string;
   role: UserRole;
   title: string;
@@ -82,6 +83,17 @@ export interface TeamsWebhookSettings {
   webhook_sales_admin: string;
   webhook_sales: string;
   webhook_global: string;
+}
+
+export type BrandingSettingKey =
+  | 'branding_logo_left'
+  | 'branding_logo_right'
+  | 'branding_footer_banner';
+
+export interface BrandingSettings {
+  branding_logo_left: string;
+  branding_logo_right: string;
+  branding_footer_banner: string;
 }
 
 export interface Customer {

@@ -34,7 +34,12 @@ export function ExecutiveRfqDetailModal({
       c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
       c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
   );
-  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
+  const effectiveTopDays =
+    rfq.topDays !== null && rfq.topDays !== undefined
+      ? Number(rfq.topDays)
+      : matchedCustomer?.topDays !== null && matchedCustomer?.topDays !== undefined
+      ? Number(matchedCustomer.topDays)
+      : 0;
   const isClosed = rfq.status === 'Win' || rfq.status === 'Loss';
   const editWindow = getEditWindowInfo(rfq.createdAt, rfq.status);
   const scopedCategories =

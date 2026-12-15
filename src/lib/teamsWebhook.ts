@@ -599,7 +599,10 @@ export async function sendTeamsNotification(
           mentionText: recipientText,
           facts: [
             { title: 'Customer', value: rfq.customerName },
-            { title: 'Terms of Payment', value: `TOP ${rfq.topDays ?? 30} Days` },
+            {
+              title: 'Terms of Payment',
+              value: `TOP ${rfq.topDays !== null && rfq.topDays !== undefined ? Number(rfq.topDays) : 0} Days`,
+            },
             { title: 'Sales Sector', value: rfq.salesSector },
             { title: 'Categories', value: categoriesList },
             { title: 'Total Line Items', value: `${channelItems.length} item(s)` },
@@ -932,7 +935,14 @@ export async function notifyTeamsReNegotiation(params: {
         highlightColor: 'Warning',
         facts: [
           { title: 'Customer', value: params.rfq.customerName },
-          { title: 'Terms of Payment', value: `TOP ${params.rfq.topDays ?? 30} Days` },
+          {
+            title: 'Terms of Payment',
+            value: `TOP ${
+              params.rfq.topDays !== null && params.rfq.topDays !== undefined
+                ? Number(params.rfq.topDays)
+                : 0
+            } Days`,
+          },
           { title: 'Round', value: `Round #${params.round}` },
           { title: 'Items Affected', value: `${items.length} item(s)` },
           { title: 'Sales Note', value: params.note || '-' },

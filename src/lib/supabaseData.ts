@@ -1,6 +1,8 @@
 import { DEFAULT_USER_PASSWORD, INITIAL_CUSTOMERS } from '../data/seedData';
 import {
   AppUser,
+  BrandingSettingKey,
+  BrandingSettings,
   Customer,
   ItemPricingStatus,
   ProductCategoryConfig,
@@ -177,6 +179,18 @@ const WEBHOOK_KEYS: TeamsWebhookKey[] = [
   'webhook_global',
 ];
 
+export const EMPTY_BRANDING_SETTINGS: BrandingSettings = {
+  branding_logo_left: '',
+  branding_logo_right: '',
+  branding_footer_banner: '',
+};
+
+export const BRANDING_KEYS: BrandingSettingKey[] = [
+  'branding_logo_left',
+  'branding_logo_right',
+  'branding_footer_banner',
+];
+
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -258,6 +272,7 @@ interface DbAppUser {
   id: string;
   name: string;
   email: string;
+  phone?: string | null;
   password?: string | null;
   role: string;
   title?: string | null;
@@ -285,6 +300,7 @@ export function mapDbUserToAppUser(row: DbAppUser): AppUser {
     id: row.id,
     name: row.name,
     email: row.email,
+    phone: row.phone ?? undefined,
     password: row.password || DEFAULT_USER_PASSWORD,
     role,
     title: row.title || row.role,
@@ -310,6 +326,7 @@ export function mapAppUserToDbUser(user: AppUser): DbAppUser {
     id: user.id,
     name: user.name,
     email: user.email.toLowerCase(),
+    phone: user.phone?.trim() || null,
     password: user.password || DEFAULT_USER_PASSWORD,
     role: mapUserRoleToDbRole(user.role),
     title: user.title || '',
@@ -380,7 +397,12 @@ export function mapDbCustomerToCustomer(row: DbCustomer): Customer {
     companyName: row.company_name,
     address: row.address,
     picEmail: row.pic_email,
-    topDays: row.top_days != null ? Number(row.top_days) : seedMatch?.topDays ?? 30,
+    topDays:
+      row.top_days !== null && row.top_days !== undefined
+        ? Number(row.top_days)
+        : seedMatch?.topDays !== null && seedMatch?.topDays !== undefined
+        ? Number(seedMatch.topDays)
+        : 0,
   };
 }
 
@@ -391,7 +413,10 @@ export function mapCustomerToDbCustomer(customer: Customer): DbCustomer {
     company_name: customer.companyName,
     address: customer.address,
     pic_email: customer.picEmail,
-    top_days: customer.topDays ?? 30,
+    top_days:
+      customer.topDays !== null && customer.topDays !== undefined
+        ? Number(customer.topDays)
+        : 0,
   };
 }
 
@@ -598,9 +623,12 @@ function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
 function mapRfqItemToDbItem(rfqId: string, item: RfqItem, rfqTopDays?: number): DbRfqItem {
   const isDropship = Boolean(item.isDropship || item.shippingType === 'DIRECT_DROPSHIP');
   const resolvedCofPct =
-    item.cofPercent != null
+    item.cofPercent !== null && item.cofPercent !== undefined
       ? Number(item.cofPercent)
-      : calculateCofPercent(rfqTopDays ?? 30, item.category);
+      : calculateCofPercent(
+          rfqTopDays !== null && rfqTopDays !== undefined ? Number(rfqTopDays) : 0,
+          item.category,
+        );
   return {
     id: item.id,
     rfq_id: rfqId,
@@ -657,7 +685,10 @@ function mapRfqItemToDbItem(rfqId: string, item: RfqItem, rfqTopDays?: number): 
   };
 }
 
-function mapRfqToDbRfq(rfq: RFQ): DbRfq {
+function mapRfqToDbRfq(
+  rfq: RFQ,
+  options?: { includeTopDays?: boolean },
+): Record<string, unknown> {
   const latestBatch = rfq.quotations[rfq.quotations.length - 1];
   const latestReq = rfq.quotationRequests?.[rfq.quotationRequests.length - 1];
   const assignedAdmin =
@@ -666,7 +697,7 @@ function mapRfqToDbRfq(rfq: RFQ): DbRfq {
     latestReq?.assignedSalesAdminName ||
     null;
 
-  return {
+  const basePayload: Omit<DbRfq, 'top_days'> = {
     id: rfq.id,
     rfq_number: rfq.rfqNumber,
     title: rfq.title,
@@ -674,7 +705,6 @@ function mapRfqToDbRfq(rfq: RFQ): DbRfq {
     customer_name: rfq.customerName,
     customer_address: rfq.customerAddress,
     customer_pic_email: rfq.customerPicEmail,
-    top_days: rfq.topDays ?? 30,
     parent_rfq_id: rfq.parentRfqId ?? null,
     negotiation_round: rfq.negotiationRound ?? 0,
     other_cost_idr: Number(rfq.otherCostIdr ?? latestBatch?.otherCostIdr ?? 0),
@@ -706,6 +736,16 @@ function mapRfqToDbRfq(rfq: RFQ): DbRfq {
     created_at: rfq.createdAt,
     updated_at: rfq.updatedAt,
   };
+
+  if (options?.includeTopDays) {
+    return {
+      ...basePayload,
+      top_days:
+        rfq.topDays !== null && rfq.topDays !== undefined ? Number(rfq.topDays) : 0,
+    };
+  }
+
+  return basePayload;
 }
 
 function buildCustomerLookup(rows: DbCustomer[]): {
@@ -805,9 +845,13 @@ function mapDbRfqToRfq(
   const latestReq = quotationRequests[quotationRequests.length - 1];
 
   const effectiveTopDays =
-    row.top_days != null
+    row.top_days !== null && row.top_days !== undefined
       ? Number(row.top_days)
-      : matchedCustomer?.topDays ?? seedCustomerMatch?.topDays ?? 30;
+      : matchedCustomer?.topDays !== null && matchedCustomer?.topDays !== undefined
+      ? Number(matchedCustomer.topDays)
+      : seedCustomerMatch?.topDays !== null && seedCustomerMatch?.topDays !== undefined
+      ? Number(seedCustomerMatch.topDays)
+      : 0;
 
   const syncedItems = items.map((item) => {
     const expectedCof = calculateCofPercent(effectiveTopDays, item.category);
@@ -880,6 +924,7 @@ export interface SupabaseHydrationResult {
   customers?: Customer[];
   rfqs?: RFQ[];
   webhookSettings?: TeamsWebhookSettings;
+  brandingSettings?: BrandingSettings;
   error?: string;
 }
 
@@ -919,13 +964,23 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
         .range(0, 199);
     };
 
+    const selectUsersWithFallback = async () => {
+      const fullCols =
+        'id,name,email,phone,password,role,title,sector,product_group,department,manager_id,assigned_categories,managed_sectors,managed_groups,status';
+      const res = await supabase!.from('app_users').select(fullCols).order('name', { ascending: true });
+      if (res.error && /phone/i.test(res.error.message)) {
+        return supabase!
+          .from('app_users')
+          .select(
+            'id,name,email,password,role,title,sector,product_group,department,manager_id,assigned_categories,managed_sectors,managed_groups,status',
+          )
+          .order('name', { ascending: true });
+      }
+      return res;
+    };
+
     const [usersRes, catsRes, rfqsRes, settingsRes, customerBundle] = await Promise.all([
-      supabase
-        .from('app_users')
-        .select(
-          'id,name,email,password,role,title,sector,product_group,department,manager_id,assigned_categories,managed_sectors,managed_groups,status',
-        )
-        .order('name', { ascending: true }),
+      selectUsersWithFallback(),
       supabase
         .from('product_categories')
         .select('id,name,product_group,sector_access,restricted_sector')
@@ -1005,9 +1060,13 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
     );
 
     const webhookSettings: TeamsWebhookSettings = { ...EMPTY_WEBHOOK_SETTINGS };
+    const brandingSettings: BrandingSettings = { ...EMPTY_BRANDING_SETTINGS };
     for (const row of (settingsRes.data ?? []) as Array<{ key: string; value: string }>) {
       if (WEBHOOK_KEYS.includes(row.key as TeamsWebhookKey)) {
         webhookSettings[row.key as TeamsWebhookKey] = row.value || '';
+      }
+      if (BRANDING_KEYS.includes(row.key as BrandingSettingKey)) {
+        brandingSettings[row.key as BrandingSettingKey] = row.value || '';
       }
     }
 
@@ -1020,6 +1079,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       customers: customerBundle.customers,
       rfqs: mappedRfqs,
       webhookSettings,
+      brandingSettings,
     };
   } catch (err) {
     return {
@@ -1295,11 +1355,23 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
 export async function upsertUserInDb(user: AppUser): Promise<void> {
   if (!supabase) return;
   try {
-    const dbUser = mapAppUserToDbUser(user);
-    const { error } = await supabase.from('app_users').upsert(dbUser, { onConflict: 'id' });
-    if (error && /department|manager_id/i.test(error.message)) {
-      const { department: _d, manager_id: _m, ...legacyUser } = dbUser;
-      await supabase.from('app_users').upsert(legacyUser, { onConflict: 'id' });
+    let payload: Record<string, unknown> = { ...mapAppUserToDbUser(user) };
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const { error } = await supabase.from('app_users').upsert(payload, { onConflict: 'id' });
+      if (!error) return;
+      const missingCol = extractMissingColumn(error.message, Object.keys(payload));
+      if (missingCol) {
+        const next = { ...payload };
+        delete next[missingCol];
+        payload = next;
+        continue;
+      }
+      if (/department|manager_id|phone/i.test(error.message)) {
+        const { department: _d, manager_id: _m, phone: _p, ...legacyUser } = payload as Record<string, unknown>;
+        payload = legacyUser;
+        continue;
+      }
+      return;
     }
   } catch {
     // Non-blocking fallback
@@ -1396,6 +1468,40 @@ export async function upsertCustomerInDb(customer: Customer): Promise<void> {
   }
 }
 
+export async function fetchLatestCustomerTopDays(
+  customerId: string,
+  customerName?: string,
+): Promise<number | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const cleanId = customerId.trim();
+    if (cleanId) {
+      const { data, error } = await supabase
+        .from('customers')
+        .select('top_days')
+        .or(`id.eq.${cleanId},company_code.eq.${cleanId}`)
+        .limit(1);
+      if (!error && data && data.length > 0 && data[0].top_days !== null && data[0].top_days !== undefined) {
+        return Number(data[0].top_days);
+      }
+    }
+    const cleanName = (customerName || '').trim();
+    if (cleanName) {
+      const { data, error } = await supabase
+        .from('customers')
+        .select('top_days')
+        .ilike('company_name', cleanName)
+        .limit(1);
+      if (!error && data && data.length > 0 && data[0].top_days !== null && data[0].top_days !== undefined) {
+        return Number(data[0].top_days);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function stripLegacyRfqColumns(dbRfq: DbRfq, includeAccepted: boolean): Record<string, unknown> {
   const {
     top_days: _td,
@@ -1471,15 +1577,79 @@ async function upsertWithSurgicalColumnFallback(
   }
 }
 
-export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
+async function updateExistingRfqWithoutTopDays(
+  rfqId: string,
+  initialRow: Record<string, unknown>,
+): Promise<boolean> {
+  if (!supabase) return false;
+
+  let currentRow = { ...initialRow };
+  delete currentRow.top_days;
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const { data, error } = await supabase
+      .from('rfqs')
+      .update(currentRow)
+      .eq('id', rfqId)
+      .select('id');
+
+    if (!error) {
+      return Array.isArray(data) && data.length > 0;
+    }
+
+    const candidateKeys = Object.keys(currentRow);
+    const missingCol = extractMissingColumn(error.message, candidateKeys);
+    if (missingCol) {
+      const next = { ...currentRow };
+      delete next[missingCol];
+      currentRow = next;
+      continue;
+    }
+
+    if (/column|schema cache|accepted_at|accepted_by/i.test(error.message)) {
+      const legacy = stripLegacyRfqColumns(currentRow as unknown as DbRfq, true);
+      const retry = await supabase.from('rfqs').update(legacy).eq('id', rfqId).select('id');
+      if (!retry.error) {
+        return Array.isArray(retry.data) && retry.data.length > 0;
+      }
+      if (/accepted_at|accepted_by/i.test(retry.error.message)) {
+        const older = stripLegacyRfqColumns(currentRow as unknown as DbRfq, false);
+        const retryOlder = await supabase.from('rfqs').update(older).eq('id', rfqId).select('id');
+        return !retryOlder.error && Array.isArray(retryOlder.data) && retryOlder.data.length > 0;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+export async function upsertRfqAndItemsInDb(
+  rfq: RFQ,
+  options?: { includeTopDays?: boolean },
+): Promise<void> {
   if (!supabase) return;
   try {
-    const dbRfq = mapRfqToDbRfq(rfq);
-    await upsertWithSurgicalColumnFallback(
-      'rfqs',
-      [dbRfq as unknown as Record<string, unknown>],
-      (rows, includeAccepted) => rows.map((r) => stripLegacyRfqColumns(r as unknown as DbRfq, includeAccepted)),
-    );
+    if (options?.includeTopDays) {
+      const dbRfq = mapRfqToDbRfq(rfq, { includeTopDays: true });
+      await upsertWithSurgicalColumnFallback(
+        'rfqs',
+        [dbRfq],
+        (rows, includeAccepted) =>
+          rows.map((r) => stripLegacyRfqColumns(r as unknown as DbRfq, includeAccepted)),
+      );
+    } else {
+      const updatePayload = mapRfqToDbRfq(rfq, { includeTopDays: false });
+      const updatedExisting = await updateExistingRfqWithoutTopDays(rfq.id, updatePayload);
+      if (!updatedExisting) {
+        const insertPayload = mapRfqToDbRfq(rfq, { includeTopDays: true });
+        await upsertWithSurgicalColumnFallback(
+          'rfqs',
+          [insertPayload],
+          (rows, includeAccepted) =>
+            rows.map((r) => stripLegacyRfqColumns(r as unknown as DbRfq, includeAccepted)),
+        );
+      }
+    }
 
     const dbItems = rfq.items.map((item) => mapRfqItemToDbItem(rfq.id, item, rfq.topDays));
     if (dbItems.length > 0) {
@@ -1550,6 +1720,30 @@ export async function saveWebhookSettingsInDb(
   }
 }
 
+export async function saveBrandingSettingsInDb(
+  settings: BrandingSettings,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: true };
+  try {
+    const now = new Date().toISOString();
+    const rows = BRANDING_KEYS.map((key) => ({
+      key,
+      value: (settings[key] || '').trim(),
+      updated_at: now,
+    }));
+    const { error } = await supabase
+      .from('system_settings')
+      .upsert(rows, { onConflict: 'key' });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save branding assets.',
+    };
+  }
+}
+
 // === SEEDER ===
 export async function seedDatabaseWithInitialData(params: {
   users: AppUser[];
@@ -1564,16 +1758,16 @@ export async function seedDatabaseWithInitialData(params: {
     );
     const dbCats = params.categories.map(mapConfigToDbCategory);
     const dbCustomers = params.customers.map(mapCustomerToDbCustomer);
-    const dbRfqs = params.rfqs.map(mapRfqToDbRfq);
+    const dbRfqs = params.rfqs.map((r) => mapRfqToDbRfq(r, { includeTopDays: true }));
     const dbItems = params.rfqs.flatMap((r) =>
-      r.items.map((item) => mapRfqItemToDbItem(r.id, item)),
+      r.items.map((item) => mapRfqItemToDbItem(r.id, item, r.topDays)),
     );
 
     let { error: uErr } = await supabase
       .from('app_users')
       .upsert(dbUsers, { onConflict: 'id' });
-    if (uErr && /department|manager_id/i.test(uErr.message)) {
-      const legacyUsers = dbUsers.map(({ department: _d, manager_id: _m, ...rest }) => rest);
+    if (uErr && /department|manager_id|phone/i.test(uErr.message)) {
+      const legacyUsers = dbUsers.map(({ department: _d, manager_id: _m, phone: _p, ...rest }) => rest);
       const retry = await supabase.from('app_users').upsert(legacyUsers, { onConflict: 'id' });
       uErr = retry.error;
     }
@@ -1600,7 +1794,10 @@ export async function seedDatabaseWithInitialData(params: {
     if (rfqErr && /top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc|column|accepted_at|accepted_by/i.test(rfqErr.message)) {
       const retry = await supabase
         .from('rfqs')
-        .upsert(dbRfqs.map((r) => stripLegacyRfqColumns(r, false)), { onConflict: 'id' });
+        .upsert(
+          dbRfqs.map((r) => stripLegacyRfqColumns(r as unknown as DbRfq, false)),
+          { onConflict: 'id' },
+        );
       rfqErr = retry.error;
     }
     if (rfqErr) return { ok: false, error: rfqErr.message };

@@ -1,18 +1,284 @@
 import { jsPDF } from 'jspdf';
-import { AppUser, Customer, QuotationBatch, RFQ } from '../types/rfq';
+import autoTable from 'jspdf-autotable';
+import { AppUser, BrandingSettings, Customer, QuotationBatch, RFQ } from '../types/rfq';
 import {
-  formatDisplayDate,
-  formatIdr,
+  calculateCofPercent,
+  computeLinePricing,
+  getMinMarginPercent,
   getTodayIsoDate,
   isItemDropshipOrNonPhysical,
 } from './formatters';
 
-export function downloadQuotationPdf(
+const BRANDING_CACHE_KEY = 'bfbperjuangan_branding_v1';
+
+const DEFAULT_BRANDING: BrandingSettings = {
+  branding_logo_left: '',
+  branding_logo_right: '',
+  branding_footer_banner: '',
+};
+
+let cachedBrandingSettings: BrandingSettings | null = null;
+
+export function setPdfBrandingSettings(settings: BrandingSettings): void {
+  cachedBrandingSettings = { ...settings };
+}
+
+export function getPdfBrandingSettings(): BrandingSettings {
+  if (cachedBrandingSettings) return cachedBrandingSettings;
+  try {
+    const raw = localStorage.getItem(BRANDING_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<BrandingSettings>;
+      return {
+        branding_logo_left: parsed.branding_logo_left || '',
+        branding_logo_right: parsed.branding_logo_right || '',
+        branding_footer_banner: parsed.branding_footer_banner || '',
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return DEFAULT_BRANDING;
+}
+
+const INDONESIAN_MONTHS = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+export function formatIndonesianDate(isoDateOrTimestamp: string): string {
+  const datePart = (isoDateOrTimestamp || getTodayIsoDate()).slice(0, 10);
+  const parts = datePart.split('-');
+  if (parts.length !== 3) return isoDateOrTimestamp;
+  const year = Number(parts[0]);
+  const monthIdx = Number(parts[1]) - 1;
+  const day = Number(parts[2]);
+  if (!year || monthIdx < 0 || monthIdx > 11 || !day) return isoDateOrTimestamp;
+  return `${String(day).padStart(2, '0')} ${INDONESIAN_MONTHS[monthIdx]} ${year}`;
+}
+
+function getYyMmFromDate(isoDateOrTimestamp: string): string {
+  const datePart = (isoDateOrTimestamp || getTodayIsoDate()).slice(0, 10);
+  const parts = datePart.split('-');
+  if (parts.length === 3 && parts[0].length === 4 && parts[1].length === 2) {
+    return `${parts[0].slice(2)}${parts[1]}`;
+  }
+  const now = new Date();
+  return `${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function formatDotsIdr(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `Rp ${new Intl.NumberFormat('id-ID').format(safe)}`;
+}
+
+function formatRecipientNameFromEmail(email: string): string {
+  const local = (email || '').split('@')[0]?.trim() || '';
+  if (!local) return 'Procurement';
+  const genericKeywords = [
+    'procurement',
+    'purchasing',
+    'procure',
+    'vendor',
+    'sourcing',
+    'admin',
+    'info',
+    'sales',
+    'finance',
+    'desk',
+    'ops',
+    'supplychain',
+    'it',
+  ];
+  const tokens = local
+    .split(/[._-]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (
+    tokens.length === 0 ||
+    tokens.every((t) => genericKeywords.includes(t.toLowerCase()))
+  ) {
+    return 'Procurement';
+  }
+  return tokens
+    .map((t) => t.charAt(0).toUpperCase() + t.slice(1).toLowerCase())
+    .join(' ');
+}
+
+function sanitizeFilePart(value: string): string {
+  return (value || '').replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
+}
+
+interface LoadedRasterImage {
+  dataUrl: string;
+  format: 'PNG' | 'JPEG';
+  width: number;
+  height: number;
+}
+
+async function loadImageForPdf(src: string): Promise<LoadedRasterImage | null> {
+  const cleanSrc = (src || '').trim();
+  if (!cleanSrc) return null;
+
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    if (!cleanSrc.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    const timer = window.setTimeout(() => resolve(null), 4000);
+
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        const isPng =
+          cleanSrc.startsWith('data:image/png') ||
+          /\.png(\?|$)/i.test(cleanSrc);
+
+        if (cleanSrc.startsWith('data:image/png') || cleanSrc.startsWith('data:image/jpeg')) {
+          resolve({
+            dataUrl: cleanSrc,
+            format: isPng ? 'PNG' : 'JPEG',
+            width: w,
+            height: h,
+          });
+          return;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = isPng
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.9);
+        resolve({
+          dataUrl,
+          format: isPng ? 'PNG' : 'JPEG',
+          width: w,
+          height: h,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+
+    img.src = cleanSrc;
+  });
+}
+
+function drawVectorGdnLogo(doc: jsPDF, x: number, y: number): void {
+  // Vector badge: GDN — Global Digital Niaga
+  doc.setFillColor(15, 23, 42);
+  doc.roundedRect(x, y, 12, 9.5, 1.5, 1.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text('GDN', x + 6, y + 6.2, { align: 'center' });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Global Digital Niaga', x + 14.5, y + 4.3);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('PT Global Digital Niaga Tbk', x + 14.5, y + 8.3);
+}
+
+function drawVectorBlibliLogo(doc: jsPDF, rightX: number, y: number): void {
+  // Vector badge: blibli for business
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(17);
+  doc.setTextColor(0, 149, 218); // Blibli cyan-blue
+  doc.text('blibli', rightX, y + 5.5, { align: 'right' });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(30, 41, 59);
+  doc.text('for business', rightX, y + 9.8, { align: 'right' });
+}
+
+function drawFooterBannerOnCurrentPage(
+  doc: jsPDF,
+  pageWidth: number,
+  pageHeight: number,
+  footerImg: LoadedRasterImage | null,
+): void {
+  const bannerHeight = 13;
+  const bannerY = pageHeight - bannerHeight;
+
+  if (footerImg) {
+    const scale = Math.min(pageWidth / footerImg.width, bannerHeight / footerImg.height);
+    const drawW = footerImg.width * scale;
+    const drawH = footerImg.height * scale;
+    const drawX = (pageWidth - drawW) / 2;
+    const drawY = pageHeight - drawH;
+    doc.addImage(footerImg.dataUrl, footerImg.format, drawX, drawY, drawW, drawH);
+    return;
+  }
+
+  // Crisp Blibli blue footer strip default
+  doc.setFillColor(0, 149, 218);
+  doc.rect(0, bannerY, pageWidth, bannerHeight, 'F');
+  doc.setFillColor(0, 118, 178);
+  doc.rect(0, bannerY, pageWidth, 1.2, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text('PT Global Digital Niaga Tbk (Blibli for Business)', pageWidth / 2, bannerY + 5.2, {
+    align: 'center',
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.text(
+    'Gedung Sarana Jaya, Jl. Budi Kemuliaan No.1, Gambir, Jakarta Pusat 10110 · +62 21 50881370',
+    pageWidth / 2,
+    bannerY + 9.6,
+    { align: 'center' },
+  );
+}
+
+export async function downloadQuotationPdf(
   rfq: RFQ,
   batch: QuotationBatch,
   users: AppUser[] = [],
   customers: Customer[] = [],
-): void {
+  branding?: BrandingSettings,
+): Promise<void> {
+  const activeBranding = branding ?? getPdfBrandingSettings();
+  const [leftLogoImg, rightLogoImg, footerBannerImg] = await Promise.all([
+    loadImageForPdf(activeBranding.branding_logo_left),
+    loadImageForPdf(activeBranding.branding_logo_right),
+    loadImageForPdf(activeBranding.branding_footer_banner),
+  ]);
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -23,320 +289,226 @@ export function downloadQuotationPdf(
   const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
   const margin = 14;
   const contentWidth = pageWidth - margin * 2;
+  const footerReservedHeight = 17;
+
   const matchedCustomer = customers.find(
     (c) =>
       c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
       c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
   );
-  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
+  const effectiveTopDays =
+    rfq.topDays !== null && rfq.topDays !== undefined
+      ? Number(rfq.topDays)
+      : matchedCustomer?.topDays !== null && matchedCustomer?.topDays !== undefined
+      ? Number(matchedCustomer.topDays)
+      : 0;
 
   const batchItems = rfq.items.filter((i) => batch.itemIds.includes(i.id));
-  const validityDates = batchItems
-    .map((i) => i.priceValidUntil)
-    .filter(Boolean)
-    .sort();
-  const validUntil = batch.validUntil || validityDates[0] || '';
 
-  const salesAdminUser =
-    users.find((u) => u.id === batch.salesAdminId) ||
-    (batch.salesAdminName
-      ? { name: batch.salesAdminName, email: batch.salesAdminEmail || 'sales.admin@company.com' }
-      : null);
+  // Track which pages have footer banner drawn so every page gets one cleanly
+  const drawnFooterPages = new Set<number>();
+  const ensureFooterOnCurrentPage = () => {
+    const pageNum = doc.getCurrentPageInfo().pageNumber;
+    if (!drawnFooterPages.has(pageNum)) {
+      drawFooterBannerOnCurrentPage(doc, pageWidth, pageHeight, footerBannerImg);
+      drawnFooterPages.add(pageNum);
+    }
+  };
 
-  let y = 16;
-
-  // === TOP HEADER BANNER ===
-  doc.setFillColor(15, 23, 42); // slate-900
-  doc.rect(margin, y, 10, 10, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(255, 255, 255);
-  doc.text('BF', margin + 2.2, y + 6.8);
-
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(14);
-  doc.text('PT BFBPerjuangan Teknologi Nusantara', margin + 13, y + 4.5);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(71, 85, 105);
-  doc.text(
-    'Menara Enterprise Lt. 12, Jl. Jend. Gatot Subroto Kav. 21, Jakarta Selatan 12930',
-    margin + 13,
-    y + 9.2,
-  );
-
-  // Right Quotation Metadata Box
-  const isPartial = batchItems.length > 0 && batchItems.length < rfq.items.length;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(37, 99, 235); // blue-600
-  doc.text(
-    isPartial ? 'OFFICIAL QUOTATION (PARTIAL)' : 'OFFICIAL QUOTATION',
-    pageWidth - margin,
-    y + 2,
-    { align: 'right' },
-  );
-
-  doc.setFontSize(12);
-  doc.setTextColor(15, 23, 42);
-  doc.text(batch.quotationNumber, pageWidth - margin, y + 7.5, { align: 'right' });
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(71, 85, 105);
-  const issueDateStr = formatDisplayDate(batch.createdAt.slice(0, 10) || getTodayIsoDate());
-  doc.text(`RFQ Ref: ${rfq.rfqNumber}`, pageWidth - margin, y + 12.5, { align: 'right' });
-  doc.text(`Quotation Date: ${issueDateStr}`, pageWidth - margin, y + 17, { align: 'right' });
-  if (validUntil) {
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(`Valid Until: ${formatDisplayDate(validUntil)}`, pageWidth - margin, y + 21.5, {
-      align: 'right',
-    });
+  // === 1. TOP HEADER ROW ===
+  let y = 12;
+  if (leftLogoImg) {
+    const maxW = 54;
+    const maxH = 12;
+    const scale = Math.min(maxW / leftLogoImg.width, maxH / leftLogoImg.height);
+    const drawW = leftLogoImg.width * scale;
+    const drawH = leftLogoImg.height * scale;
+    doc.addImage(leftLogoImg.dataUrl, leftLogoImg.format, margin, y, drawW, drawH);
+  } else {
+    drawVectorGdnLogo(doc, margin, y);
   }
 
-  y += 27;
+  if (rightLogoImg) {
+    const maxW = 48;
+    const maxH = 12;
+    const scale = Math.min(maxW / rightLogoImg.width, maxH / rightLogoImg.height);
+    const drawW = rightLogoImg.width * scale;
+    const drawH = rightLogoImg.height * scale;
+    doc.addImage(
+      rightLogoImg.dataUrl,
+      rightLogoImg.format,
+      pageWidth - margin - drawW,
+      y,
+      drawW,
+      drawH,
+    );
+  } else {
+    drawVectorBlibliLogo(doc, pageWidth - margin, y);
+  }
+
+  y += 15;
   doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
   doc.line(margin, y, pageWidth - margin, y);
   y += 6;
 
-  // === CUSTOMER & COMMERCIAL PIC TWO-COLUMN CARD (AUTO-WRAPPED) ===
-  const colLeftX = margin + 4;
-  const colMid = margin + contentWidth / 2 + 2;
-  const leftMaxW = contentWidth / 2 - 8;
-  const rightMaxW = pageWidth - margin - colMid - 4;
-  const lineH = 3.8;
+  // === 2. METADATA BLOCK & RECIPIENT ===
+  const issueDateIso = batch.createdAt ? batch.createdAt.slice(0, 10) : getTodayIsoDate();
+  const indonesianDate = formatIndonesianDate(issueDateIso);
+  const yymm = getYyMmFromDate(issueDateIso);
+  const batchSeq = batch.batchNumber || 1;
+  const noPenawaran = `B2B/211/${yymm}/${rfq.rfqNumber}/${batchSeq}/1`;
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  const custNameLines = doc.splitTextToSize(rfq.customerName || '-', leftMaxW).slice(0, 2);
+  const metaRows: Array<[string, string]> = [
+    ['Tanggal', indonesianDate],
+    ['No. Penawaran', noPenawaran],
+    ['Reff RFQ', rfq.rfqNumber],
+    ['Perihal', 'Surat Penawaran'],
+  ];
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  const addressLines = doc.splitTextToSize(rfq.customerAddress || '-', leftMaxW).slice(0, 2);
-  const attnLines = doc.splitTextToSize(`Attention: ${rfq.customerPicEmail}`, leftMaxW).slice(0, 2);
+  const labelX = margin;
+  const colonX = margin + 30;
+  const valX = margin + 33;
 
-  doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  const projectTitleLines = doc.splitTextToSize(rfq.title || '-', rightMaxW).slice(0, 2);
+  metaRows.forEach(([label, val], idx) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, labelX, y);
+    doc.text(':', colonX, y);
+    doc.setFont('helvetica', idx === 1 || idx === 3 ? 'bold' : 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(val, valX, y);
+    y += 4.8;
+  });
 
+  y += 3.5;
+  const picDisplay = formatRecipientNameFromEmail(rfq.customerPicEmail);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  const salesRepLines = doc.splitTextToSize(
-    `Sales Rep: ${rfq.salesName} (${rfq.salesEmail})`,
-    rightMaxW,
-  );
-  const salesAdminLines = salesAdminUser
-    ? doc.splitTextToSize(
-        `Sales Admin PIC: ${salesAdminUser.name} (${salesAdminUser.email})`,
-        rightMaxW,
-      )
-    : [];
-  const topLineText = `Terms of Payment: TOP ${effectiveTopDays} Days · Currency: IDR`;
-
-  const leftBodyHeight =
-    custNameLines.length * 4.2 + addressLines.length * lineH + attnLines.length * lineH + 4;
-  const rightBodyHeight =
-    projectTitleLines.length * 4.2 +
-    salesRepLines.length * lineH +
-    (salesAdminLines.length > 0 ? salesAdminLines.length * lineH + 1 : 0) +
-    lineH +
-    4.5;
-  const boxHeight = Math.max(32, 10 + Math.max(leftBodyHeight, rightBodyHeight) + 3);
-
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(margin, y, contentWidth, boxHeight, 2, 2, 'FD');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.setTextColor(100, 116, 139);
-  doc.text('PREPARED FOR (CUSTOMER)', colLeftX, y + 5.5);
-  doc.text('COMMERCIAL & ACCOUNT CONTACTS', colMid, y + 5.5);
-
-  // Left column text
-  let ly = y + 11;
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Kepada Yth.', margin, y);
+  y += 4.5;
+  doc.text(`Bapak/Ibu ${picDisplay}`, margin, y);
+  y += 4.6;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(custNameLines, colLeftX, ly);
-  ly += custNameLines.length * 4.2 + 0.8;
+  const customerCompanyLines = doc.splitTextToSize(rfq.customerName || '-', contentWidth);
+  doc.text(customerCompanyLines, margin, y);
+  y += customerCompanyLines.length * 4.5 + 3;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(51, 65, 85);
-  doc.text(addressLines, colLeftX, ly);
-  ly += addressLines.length * lineH + 1.2;
-  doc.text(attnLines, colLeftX, ly);
-
-  // Right column text
-  let ry = y + 11;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(15, 23, 42);
-  doc.text(projectTitleLines, colMid, ry);
-  ry += projectTitleLines.length * 4.2 + 0.8;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(51, 65, 85);
-  doc.text(salesRepLines, colMid, ry);
-  ry += salesRepLines.length * lineH + 1;
-  if (salesAdminLines.length > 0) {
-    doc.text(salesAdminLines, colMid, ry);
-    ry += salesAdminLines.length * lineH + 1;
-  }
-  doc.text(topLineText, colMid, ry);
-
-  y += boxHeight + 7;
-
-  // === ITEMIZED QUOTATION TABLE (NO COGS, MARGIN, OR COF EXPOSED) ===
-  const colWidths = {
-    no: 7,
-    desc: 59,
-    cat: 23,
-    qty: 10,
-    unit: 28,
-    ship: 27,
-    total: 28,
-  };
-
-  const colX = {
-    no: margin,
-    desc: margin + colWidths.no,
-    cat: margin + colWidths.no + colWidths.desc,
-    qty: margin + colWidths.no + colWidths.desc + colWidths.cat,
-    unit: margin + colWidths.no + colWidths.desc + colWidths.cat + colWidths.qty,
-    ship:
-      margin +
-      colWidths.no +
-      colWidths.desc +
-      colWidths.cat +
-      colWidths.qty +
-      colWidths.unit,
-    total:
-      margin +
-      colWidths.no +
-      colWidths.desc +
-      colWidths.cat +
-      colWidths.qty +
-      colWidths.unit +
-      colWidths.ship,
-  };
-
-  const drawTableHeader = (yPos: number) => {
-    doc.setFillColor(15, 23, 42);
-    doc.rect(margin, yPos, contentWidth, 9, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.setTextColor(255, 255, 255);
-    doc.text('No', colX.no + 2, yPos + 5.8);
-    doc.text('Item Description', colX.desc + 2, yPos + 5.8);
-    doc.text('Category', colX.cat + 2, yPos + 5.8);
-    doc.text('Qty', colX.qty + colWidths.qty - 2, yPos + 5.8, { align: 'right' });
-    doc.text('Unit Price (Excl. PPN)', colX.unit + colWidths.unit - 2, yPos + 5.8, {
-      align: 'right',
-    });
-    doc.text('Shipping/Handling', colX.ship + colWidths.ship - 2, yPos + 5.8, {
-      align: 'right',
-    });
-    doc.text('Line Total (Excl. PPN)', colX.total + colWidths.total - 2, yPos + 5.8, {
-      align: 'right',
-    });
-    return yPos + 9;
-  };
-
-  y = drawTableHeader(y);
+  // === 3. 7-COLUMN BORDERED LINE-ITEM TABLE (jspdf-autotable) ===
+  const activePpnRate =
+    batch.ppn_rate ?? batch.ppnRate ?? (batch.includeTaxPpn ? 11 : 0);
 
   let computedItemsSubtotalExclPpn = 0;
   let computedShippingTotal = 0;
-  let hasWarehouseItem = false;
 
-  batchItems.forEach((item, idx) => {
-    const unitSell = item.sellingPriceIdr || 0;
+  const tableBody = batchItems.map((item) => {
+    const qty = Math.max(1, Number(item.quantity || 1));
+    const cofPct =
+      item.cofPercent !== null && item.cofPercent !== undefined
+        ? Number(item.cofPercent)
+        : calculateCofPercent(effectiveTopDays, item.category);
+    const marginPct =
+      item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
     const isDropship = isItemDropshipOrNonPhysical(item);
-    if (!isDropship && item.shippingType === 'VIA_WAREHOUSE') {
-      hasWarehouseItem = true;
-    }
-    const shipCost = isDropship ? 0 : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
-    const lineTotal =
-      item.finalLineTotalIdr && item.finalLineTotalIdr > 0
-        ? item.finalLineTotalIdr
-        : unitSell * item.quantity + shipCost;
+    const shipCost = isDropship
+      ? 0
+      : Number(item.shippingCostTotalIdr ?? item.shipping_cost ?? 0);
 
-    computedItemsSubtotalExclPpn += Math.max(0, lineTotal - shipCost);
-    computedShippingTotal += shipCost;
-
-    const descLines = doc.splitTextToSize(item.title, colWidths.desc - 4);
-    const noteLine = item.productNotes
-      ? doc.splitTextToSize(`Spec: ${item.productNotes}`, colWidths.desc - 4).slice(0, 2)
-      : [];
-    const totalDescLines = descLines.length + noteLine.length;
-    const rowHeight = Math.max(11, totalDescLines * 3.8 + 5);
-
-    if (y + rowHeight > pageHeight - 66) {
-      doc.addPage();
-      y = 18;
-      y = drawTableHeader(y);
-    }
-
-    if (idx % 2 === 1) {
-      doc.setFillColor(248, 250, 252);
-      doc.rect(margin, y, contentWidth, rowHeight, 'F');
-    }
-
-    doc.setDrawColor(226, 232, 240);
-    doc.line(margin, y + rowHeight, pageWidth - margin, y + rowHeight);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(71, 85, 105);
-    doc.text(String(idx + 1), colX.no + 2, y + 5.2);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(descLines, colX.desc + 2, y + 5.2);
-
-    if (noteLine.length > 0) {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7);
-      doc.setTextColor(100, 116, 139);
-      doc.text(noteLine, colX.desc + 2, y + 5.2 + descLines.length * 3.8);
-    }
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
-    doc.setTextColor(51, 65, 85);
-    const catLines = doc.splitTextToSize(item.category, colWidths.cat - 3);
-    doc.text(catLines, colX.cat + 2, y + 5.2);
-
-    doc.text(String(item.quantity), colX.qty + colWidths.qty - 2, y + 5.2, { align: 'right' });
-    doc.text(formatIdr(unitSell), colX.unit + colWidths.unit - 2, y + 5.2, { align: 'right' });
-
-    const shippingLabel =
-      shipCost > 0
-        ? formatIdr(shipCost)
-        : item.isDropship || item.shippingType === 'DIRECT_DROPSHIP'
-        ? 'Rp 0 - Dropship'
-        : 'Rp 0';
-    doc.text(shippingLabel, colX.ship + colWidths.ship - 2, y + 5.2, { align: 'right' });
-
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(formatIdr(lineTotal), colX.total + colWidths.total - 2, y + 5.2, {
-      align: 'right',
+    const breakdown = computeLinePricing({
+      cogsIdr: Number(item.cogsIdr || 0),
+      quantity: qty,
+      marginPercent: marginPct,
+      cofPercent: cofPct,
+      shippingCostIdr: shipCost,
     });
 
-    y += rowHeight;
+    const unitSellExclPpn =
+      item.sellingPriceIdr && item.sellingPriceIdr > 0
+        ? Math.round(item.sellingPriceIdr)
+        : breakdown.unitSellingPrice;
+
+    const lineExclPpn = unitSellExclPpn * qty;
+    const lineInclPpn = Math.round(lineExclPpn * (1 + activePpnRate / 100));
+
+    computedItemsSubtotalExclPpn += lineExclPpn;
+    computedShippingTotal += shipCost;
+
+    const titleText = item.blibliSku
+      ? `${item.title}\nSKU: ${item.blibliSku}`
+      : item.title;
+    const keteranganText = item.productNotes?.trim()
+      ? `${item.productNotes.trim()} · ready berjalan, harga tidak mengikat, mohon konfirmasi sebelum PO`
+      : 'ready berjalan, harga tidak mengikat, mohon konfirmasi sebelum PO';
+
+    return [
+      titleText,
+      String(qty),
+      'Unit',
+      keteranganText,
+      formatDotsIdr(unitSellExclPpn),
+      formatDotsIdr(lineExclPpn),
+      formatDotsIdr(lineInclPpn),
+    ];
   });
 
-  y += 8;
-  if (y > pageHeight - 70) {
-    doc.addPage();
-    y = 20;
-  }
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin, bottom: footerReservedHeight + 4 },
+    head: [
+      [
+        'Produk Blibli',
+        'Qty',
+        'Satuan',
+        'Keterangan',
+        'Harga per Unit',
+        'Total Harga',
+        'Total Harga Inc',
+      ],
+    ],
+    body: tableBody,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.8,
+      cellPadding: { top: 2.3, right: 2.2, bottom: 2.3, left: 2.2 },
+      textColor: [15, 23, 42],
+      lineColor: [148, 163, 184],
+      lineWidth: 0.2,
+      valign: 'middle',
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: [0, 149, 218],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.8,
+      halign: 'center',
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    columnStyles: {
+      0: { cellWidth: 46, halign: 'left' },
+      1: { cellWidth: 11, halign: 'center' },
+      2: { cellWidth: 14, halign: 'center' },
+      3: { cellWidth: 36, halign: 'center', fontSize: 7.2 },
+      4: { cellWidth: 24, halign: 'right' },
+      5: { cellWidth: 25, halign: 'right' },
+      6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+    },
+    didDrawPage: () => {
+      ensureFooterOnCurrentPage();
+    },
+  });
 
-  // === TOTALS & COMMERCIAL TERMS ===
+  const lastAutoTable = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
+  y = (lastAutoTable?.finalY ?? y + 20) + 4;
+
+  // === 4. RIGHT-ALIGNED TOTALS BOX DIRECTLY BELOW TABLE ===
   const effectiveOtherCost = Math.max(
     0,
     Math.round(batch.otherCostIdr ?? rfq.otherCostIdr ?? 0),
@@ -346,134 +518,186 @@ export function downloadQuotationPdf(
     rfq.otherCostDescription ??
     ''
   ).trim();
-  const effectiveShipping = batch.shippingTotalIdr ?? computedShippingTotal;
+  const effectiveShipping = Math.max(
+    0,
+    Math.round(batch.shippingTotalIdr ?? computedShippingTotal),
+  );
   const effectiveSubtotal =
     batch.subtotal_excl_ppn ??
     batch.subtotalIdr ??
     computedItemsSubtotalExclPpn + effectiveShipping + effectiveOtherCost;
-  const effectivePpnRate =
-    batch.ppn_rate ?? batch.ppnRate ?? (batch.includeTaxPpn ? 11 : 0);
   const effectivePpn =
     batch.ppn_amount ??
     batch.ppnIdr ??
-    Math.round(effectiveSubtotal * (effectivePpnRate / 100));
+    Math.round(effectiveSubtotal * (activePpnRate / 100));
   const effectiveTotal =
     batch.grand_total_incl_ppn ?? batch.totalIdr ?? effectiveSubtotal + effectivePpn;
 
-  // Left: Commercial Terms
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text('Commercial Terms & Conditions', margin, y + 4);
+  const totalsRows: Array<[string, string]> = [];
+  if (effectiveShipping > 0) {
+    totalsRows.push(['Ongkos Kirim', formatDotsIdr(effectiveShipping)]);
+  }
+  if (effectiveOtherCost > 0) {
+    totalsRows.push([
+      `Biaya Lain-Lain${effectiveOtherDesc ? ` (${effectiveOtherDesc})` : ''}`,
+      formatDotsIdr(effectiveOtherCost),
+    ]);
+  }
+  totalsRows.push(['Subtotal', formatDotsIdr(effectiveSubtotal)]);
+  totalsRows.push([
+    activePpnRate > 0 ? `PPN (${activePpnRate}%)` : 'PPN (0% - Bebas Pajak)',
+    formatDotsIdr(effectivePpn),
+  ]);
+  totalsRows.push(['Grand Total', formatDotsIdr(effectiveTotal)]);
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
-  doc.setTextColor(71, 85, 105);
-  const terms = [
-    '1. All prices are quoted in Indonesian Rupiah (IDR).',
-    effectivePpnRate > 0
-      ? `2. Line prices exclude PPN; ${effectivePpnRate}% PPN is applied on Total Subtotal.`
-      : '2. Prices exclude PPN (0% PPN / Tax-Exempt status applies as detailed above).',
-    `3. Terms of Payment: TOP ${effectiveTopDays} Days from invoice receipt.`,
-    '4. Direct Dropship items include standard delivery; warehouse shipping is itemized.',
-    validUntil
-      ? `5. Quotation remains valid until ${formatDisplayDate(validUntil)}.`
-      : '5. Quotation validity is subject to principal stock confirmation.',
-    '6. Address Purchase Order (PO) to PT BFBPerjuangan Teknologi Nusantara.',
-  ];
-  terms.forEach((line, i) => {
-    const wrapped = doc.splitTextToSize(line, contentWidth - 94);
-    doc.text(wrapped[0] || line, margin, y + 10 + i * 4.5);
-  });
-
-  // Right: Financial Summary Box
-  const sumWidth = 88;
-  const sumX = pageWidth - margin - sumWidth;
-  const hasOtherCost = effectiveOtherCost > 0;
-  const otherLabel = hasOtherCost
-    ? `Biaya Lain-Lain${effectiveOtherDesc ? ` (${effectiveOtherDesc})` : ''}`
-    : '';
-  const otherLabelLines = hasOtherCost
-    ? doc.splitTextToSize(otherLabel, sumWidth - 36).slice(0, 2)
-    : [];
-  const otherRowHeight = hasOtherCost ? Math.max(5.8, otherLabelLines.length * 3.8 + 2) : 0;
-  const sumHeight = 40 + otherRowHeight;
-
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(sumX, y, sumWidth, sumHeight, 2, 2, 'FD');
-
-  let sy = y + 6.2;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Items Subtotal (Excl. PPN)', sumX + 4, sy);
-  doc.setTextColor(15, 23, 42);
-  doc.text(formatIdr(computedItemsSubtotalExclPpn), sumX + sumWidth - 4, sy, { align: 'right' });
-
-  sy += 5.5;
-  doc.setTextColor(71, 85, 105);
-  doc.text('Shipping / Freight', sumX + 4, sy);
-  doc.setTextColor(15, 23, 42);
-  const totalShipLabel =
-    effectiveShipping > 0
-      ? formatIdr(effectiveShipping)
-      : hasWarehouseItem
-      ? 'Rp 0'
-      : 'Rp 0 - Dropship';
-  doc.text(totalShipLabel, sumX + sumWidth - 4, sy, { align: 'right' });
-
-  if (hasOtherCost) {
-    sy += 5.5;
-    doc.setTextColor(71, 85, 105);
-    doc.text(otherLabelLines, sumX + 4, sy);
-    doc.setTextColor(15, 23, 42);
-    doc.text(formatIdr(effectiveOtherCost), sumX + sumWidth - 4, sy, { align: 'right' });
-    if (otherLabelLines.length > 1) {
-      sy += (otherLabelLines.length - 1) * 3.5;
-    }
+  const estimatedTotalsHeight = totalsRows.length * 7 + 4;
+  if (y + estimatedTotalsHeight > pageHeight - footerReservedHeight) {
+    doc.addPage();
+    y = 16;
+    ensureFooterOnCurrentPage();
   }
 
-  sy += 5.5;
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(51, 65, 85);
-  doc.text('Subtotal (Exclude PPN)', sumX + 4, sy);
-  doc.setTextColor(15, 23, 42);
-  doc.text(formatIdr(effectiveSubtotal), sumX + sumWidth - 4, sy, { align: 'right' });
+  const totalsBoxWidth = 86;
+  const totalsLeftMargin = pageWidth - margin - totalsBoxWidth;
 
-  sy += 5.5;
+  autoTable(doc, {
+    startY: y,
+    margin: { left: totalsLeftMargin, right: margin, bottom: footerReservedHeight + 4 },
+    body: totalsRows,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.2,
+      cellPadding: { top: 2, right: 2.5, bottom: 2, left: 2.5 },
+      textColor: [15, 23, 42],
+      lineColor: [148, 163, 184],
+      lineWidth: 0.2,
+    },
+    columnStyles: {
+      0: { cellWidth: 48, halign: 'left', fontStyle: 'bold' },
+      1: { cellWidth: 38, halign: 'right' },
+    },
+    didParseCell: (data) => {
+      const isLastRow = data.row.index === totalsRows.length - 1;
+      if (isLastRow) {
+        data.cell.styles.fillColor = [239, 246, 255];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.fontSize = 8.8;
+        if (data.column.index === 1) {
+          data.cell.styles.textColor = [29, 78, 216];
+        }
+      }
+    },
+    didDrawPage: () => {
+      ensureFooterOnCurrentPage();
+    },
+  });
+
+  const totalsEndTable = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
+  y = (totalsEndTable?.finalY ?? y + 26) + 7;
+
+  // === 5. SYARAT & KETENTUAN + 6. SALES SIGNATURE ===
+  const topClauseText =
+    effectiveTopDays === 0
+      ? '- Tempo pembayaran adalah CBD (Cash Before Delivery).'
+      : `- Tempo pembayaran adalah TOP ${effectiveTopDays} hari kalender sejak invoice diterima.`;
+
+  const shippingClauseText =
+    effectiveShipping > 0
+      ? '- Harga akhir sudah termasuk biaya pengiriman sesuai rincian di atas, belum termasuk pajak lainnya (jika ada).'
+      : '- Harga akhir sudah termasuk biaya pengiriman, belum termasuk pajak lainnya (jika ada).';
+
+  const termsLines = [
+    shippingClauseText,
+    '- Harga Franco Nasional',
+    '- Jangka waktu pengiriman, tidak termasuk produk indent atau custom:',
+    '   • Jabodetabek: 3 - 6 hari kerja',
+    '   • Pulau Jawa, Bali, dan Sumatra: 6 - 11 Hari Kerja',
+    '   • Pulau Kalimantan dan Indonesia Timur: 11 - 21 hari kerja',
+    '- Penawaran berlaku selama 7 hari kalender sejak tanggal quotation.',
+    topClauseText,
+    '- Purchase Order yang telah dikirim akan dikonfirmasi dalam maksimal 2 hari kerja.',
+    '- Purchase Order yang telah kami konfirmasi bersifat mengikat dan tidak dapat dibatalkan dengan alasan apapun.',
+    '- Purchase Order yang tidak kami konfirmasi dapat dianggap batal.',
+  ];
+
+  // Pre-wrap lines cleanly to compute exact height needed for Terms + Signature
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  doc.text(
-    effectivePpnRate > 0 ? `PPN (${effectivePpnRate}%)` : 'PPN (0% - Tax Exempt)',
-    sumX + 4,
-    sy,
+  doc.setFontSize(8);
+  const wrappedTerms: string[][] = termsLines.map((line) =>
+    doc.splitTextToSize(line, contentWidth),
   );
+  const termsLineHeight = 3.7;
+  const totalTermsHeight =
+    6 +
+    wrappedTerms.reduce((acc, lines) => acc + lines.length * termsLineHeight + 0.5, 0) +
+    32; // + signature block height
+
+  if (y + totalTermsHeight > pageHeight - footerReservedHeight) {
+    doc.addPage();
+    y = 16;
+    ensureFooterOnCurrentPage();
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.8);
   doc.setTextColor(15, 23, 42);
-  doc.text(formatIdr(effectivePpn), sumX + sumWidth - 4, sy, { align: 'right' });
+  doc.text('Syarat & Ketentuan :', margin, y);
+  y += 5;
 
-  sy += 3.5;
-  doc.setDrawColor(203, 213, 225);
-  doc.line(sumX + 4, sy, sumX + sumWidth - 4, sy);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(51, 65, 85);
 
-  sy += 6;
+  wrappedTerms.forEach((lines) => {
+    doc.text(lines, margin, y);
+    y += lines.length * termsLineHeight + 0.6;
+  });
+
+  // === 6. SALES SIGNATURE BLOCK ===
+  y += 4;
+  if (y + 26 > pageHeight - footerReservedHeight) {
+    doc.addPage();
+    y = 18;
+    ensureFooterOnCurrentPage();
+  }
+
+  const salesCreator =
+    users.find(
+      (u) =>
+        u.id === rfq.salesId ||
+        u.email.toLowerCase() === (rfq.salesEmail || '').toLowerCase(),
+    ) ?? null;
+
+  const salesName = salesCreator?.name || rfq.salesName;
+  const salesPhone = salesCreator?.phone?.trim() || '';
+  const salesEmail = salesCreator?.email || rfq.salesEmail;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Hormat kami,', margin, y);
+
+  y += 12;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
-  doc.text('Grand Total (Include PPN)', sumX + 4, sy);
-  doc.setTextColor(29, 78, 216);
-  doc.text(formatIdr(effectiveTotal), sumX + sumWidth - 4, sy, { align: 'right' });
+  doc.text(salesName, margin, y);
 
-  // Footer
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.setTextColor(148, 163, 184);
-  doc.text(
-    `Generated electronically by BFBPerjuangan B2B Quotation System · ${batch.quotationNumber}`,
-    margin,
-    pageHeight - 10,
-  );
+  doc.setFontSize(8.3);
+  doc.setTextColor(51, 65, 85);
+  if (salesPhone) {
+    y += 4.2;
+    doc.text(salesPhone, margin, y);
+  }
+  y += 4.2;
+  doc.text(salesEmail, margin, y);
 
-  doc.save(`${batch.quotationNumber}.pdf`);
+  ensureFooterOnCurrentPage();
+
+  const fileName = `Quotation ${sanitizeFilePart(rfq.rfqNumber)} - ${sanitizeFilePart(
+    rfq.customerName,
+  )}.pdf`;
+  doc.save(fileName);
 }
-

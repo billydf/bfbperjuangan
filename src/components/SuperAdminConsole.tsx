@@ -7,12 +7,15 @@ import {
   Eye,
   EyeOff,
   FolderPlus,
+  Image as ImageIcon,
   Mail,
   MessageSquareShare,
   Plus,
+  RotateCcw,
   Save,
   Search,
   Send,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -22,7 +25,11 @@ import {
   PRODUCT_GROUPS,
   SALES_SECTORS,
 } from '../data/seedData';
-import { EMPTY_WEBHOOK_SETTINGS, sendUserEmailInvite } from '../lib/supabaseData';
+import {
+  EMPTY_BRANDING_SETTINGS,
+  EMPTY_WEBHOOK_SETTINGS,
+  sendUserEmailInvite,
+} from '../lib/supabaseData';
 import {
   TEAMS_WEBHOOK_CHANNELS,
   testTeamsWebhookChannel,
@@ -30,6 +37,8 @@ import {
 } from '../lib/teamsWebhook';
 import {
   AppUser,
+  BrandingSettingKey,
+  BrandingSettings,
   ProductCategoryConfig,
   ProductGroup,
   RFQ,
@@ -53,7 +62,7 @@ import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
 import { TablePagination } from './TablePagination';
 
-export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams';
+export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams' | 'branding';
 
 interface SuperAdminConsoleProps {
   activeTab: SuperAdminTab;
@@ -65,6 +74,10 @@ interface SuperAdminConsoleProps {
   webhookSettings?: TeamsWebhookSettings;
   onSaveWebhookSettings?: (
     settings: TeamsWebhookSettings,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  brandingSettings?: BrandingSettings;
+  onSaveBrandingSettings?: (
+    settings: BrandingSettings,
   ) => Promise<{ ok: boolean; error?: string }>;
   onSelectRfq: (rfq: RFQ) => void;
   onSaveUser: (user: AppUser, isNew: boolean) => void;
@@ -112,6 +125,8 @@ export function SuperAdminConsole({
   categoryConfigs,
   webhookSettings = EMPTY_WEBHOOK_SETTINGS,
   onSaveWebhookSettings,
+  brandingSettings = EMPTY_BRANDING_SETTINGS,
+  onSaveBrandingSettings,
   onSelectRfq,
   onSaveUser,
   onSaveCategory,
@@ -150,6 +165,7 @@ export function SuperAdminConsole({
   // User Form State
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
+  const [uPhone, setUPhone] = useState('');
   const [uPassword, setUPassword] = useState(DEFAULT_USER_PASSWORD);
   const [showUPassword, setShowUPassword] = useState(false);
   const [uRole, setURole] = useState<UserRole>('SALES');
@@ -186,9 +202,21 @@ export function SuperAdminConsole({
     Partial<Record<TeamsWebhookKey, { ok: boolean; note: string }>>
   >({});
 
+  // === TAB 5: QUOTATION BRANDING ASSETS STATE ===
+  const [draftBranding, setDraftBranding] = useState<BrandingSettings>(brandingSettings);
+  const [savingBranding, setSavingBranding] = useState(false);
+  const [brandingStatus, setBrandingStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
   useEffect(() => {
     setDraftWebhooks(webhookSettings);
   }, [webhookSettings]);
+
+  useEffect(() => {
+    setDraftBranding(brandingSettings);
+  }, [brandingSettings]);
 
   // Dynamic sector list across seed + users + RFQs + categories
   const availableSectors = useMemo(() => {
@@ -399,6 +427,7 @@ export function SuperAdminConsole({
     setEditingUser(null);
     setUName('');
     setUEmail('');
+    setUPhone('');
     setUPassword(DEFAULT_USER_PASSWORD);
     setShowUPassword(false);
     setURole('SALES');
@@ -419,6 +448,7 @@ export function SuperAdminConsole({
     setEditingUser(user);
     setUName(user.name);
     setUEmail(user.email);
+    setUPhone(user.phone ?? '');
     setUPassword(user.password || DEFAULT_USER_PASSWORD);
     setShowUPassword(false);
     setURole(user.role);
@@ -521,6 +551,7 @@ export function SuperAdminConsole({
       id: editingUser?.id ?? `user-${Date.now()}`,
       name: trimmedName,
       email: trimmedEmail,
+      phone: uPhone.trim() || undefined,
       password: uPassword.trim() || DEFAULT_USER_PASSWORD,
       role: uRole,
       title: uTitle.trim() || defaultTitle,
@@ -625,6 +656,96 @@ export function SuperAdminConsole({
       ...prev,
       [key]: res,
     }));
+  };
+
+  const compressBrandingImage = (
+    file: File,
+    maxWidth: number,
+    maxHeight: number,
+  ): Promise<string> =>
+    new Promise((resolve, reject) => {
+      if (!['image/png', 'image/jpeg', 'image/jpg'].includes(file.type.toLowerCase())) {
+        reject(new Error('Only PNG or JPEG images are supported for quotation PDF branding.'));
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        reject(new Error('Image file must be 5 MB or smaller.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== 'string') {
+          reject(new Error('Failed to read image file.'));
+          return;
+        }
+        const img = new window.Image();
+        img.onload = () => {
+          const scale = Math.min(1, maxWidth / img.width, maxHeight / img.height);
+          const targetW = Math.max(1, Math.round(img.width * scale));
+          const targetH = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(reader.result as string);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const isPng = file.type.toLowerCase() === 'image/png';
+          const dataUrl = isPng
+            ? canvas.toDataURL('image/png')
+            : canvas.toDataURL('image/jpeg', 0.88);
+          resolve(dataUrl);
+        };
+        img.onerror = () => reject(new Error('Invalid image file.'));
+        img.src = reader.result;
+      };
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleBrandingFileSelect = async (
+    key: BrandingSettingKey,
+    file: File | undefined,
+  ) => {
+    if (!file) return;
+    setBrandingStatus(null);
+    try {
+      const isFooter = key === 'branding_footer_banner';
+      const compressed = await compressBrandingImage(
+        file,
+        isFooter ? 1200 : 520,
+        isFooter ? 180 : 180,
+      );
+      setDraftBranding((prev) => ({ ...prev, [key]: compressed }));
+    } catch (err) {
+      setBrandingStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to process image.',
+      });
+    }
+  };
+
+  const handleSaveBrandingSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBrandingStatus(null);
+    setSavingBranding(true);
+    if (onSaveBrandingSettings) {
+      const res = await onSaveBrandingSettings(draftBranding);
+      setBrandingStatus({
+        ok: res.ok,
+        message: res.ok
+          ? 'Quotation PDF branding assets saved to system_settings.'
+          : res.error || 'Failed to save branding assets.',
+      });
+    } else {
+      setBrandingStatus({
+        ok: true,
+        message: 'Quotation PDF branding assets saved locally.',
+      });
+    }
+    setSavingBranding(false);
   };
 
   // === CATEGORY MODAL HANDLERS ===
@@ -1445,10 +1566,15 @@ export function SuperAdminConsole({
                         <div className="text-xs text-slate-500">{user.title}</div>
                       </td>
                       <td
-                        className="py-3 px-4 text-slate-700 whitespace-nowrap max-w-[220px] truncate"
+                        className="py-3 px-4 text-slate-700 whitespace-nowrap max-w-[240px]"
                         title={user.email}
                       >
-                        {user.email}
+                        <div className="truncate">{user.email}</div>
+                        {user.phone && (
+                          <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                            {user.phone}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap font-medium text-slate-800">
                         {ROLE_LABELS[user.role]}
@@ -1623,6 +1749,20 @@ export function SuperAdminConsole({
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label htmlFor="u-phone" className="block text-xs font-medium text-slate-700 mb-1">
+                    Phone / WhatsApp Number (for Quotation Signature)
+                  </label>
+                  <input
+                    id="u-phone"
+                    type="tel"
+                    value={uPhone}
+                    onChange={(e) => setUPhone(e.target.value)}
+                    placeholder="e.g., +62857-1006-5623"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
                 </div>
 
                 <div>
@@ -1991,6 +2131,205 @@ export function SuperAdminConsole({
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{savingWebhooks ? 'Saving...' : 'Save Webhook Settings'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    );
+  }
+
+  // ================= TAB 5: QUOTATION PDF BRANDING ASSETS =================
+  if (activeTab === 'branding') {
+    const brandingFields: Array<{
+      key: BrandingSettingKey;
+      label: string;
+      description: string;
+      fallbackSummary: string;
+      acceptHint: string;
+    }> = [
+      {
+        key: 'branding_logo_left',
+        label: 'Top-Left Corporate Logo (GDN — Global Digital Niaga)',
+        description:
+          'Appears on the top-left of every generated A4 Surat Penawaran PDF. Leave blank to render the crisp vector GDN Global Digital Niaga badge.',
+        fallbackSummary: 'Vector Default: GDN — PT Global Digital Niaga Tbk',
+        acceptHint: 'Recommended PNG/JPEG ~400×120px',
+      },
+      {
+        key: 'branding_logo_right',
+        label: 'Top-Right Brand Logo (Blibli for Business)',
+        description:
+          'Appears on the top-right of every generated A4 Surat Penawaran PDF. Leave blank to render the crisp vector blibli for business badge.',
+        fallbackSummary: 'Vector Default: blibli for business',
+        acceptHint: 'Recommended PNG/JPEG ~400×120px',
+      },
+      {
+        key: 'branding_footer_banner',
+        label: 'Bottom Footer Banner (Gedung Sarana Jaya Strip)',
+        description:
+          'Appears along the bottom edge of every PDF page. Leave blank to render the Blibli blue footer strip with Gedung Sarana Jaya address & phone.',
+        fallbackSummary:
+          'Vector Default: Gedung Sarana Jaya, Jl. Budi Kemuliaan No.1, Gambir, Jakarta Pusat 10110 · +62 21 50881370',
+        acceptHint: 'Recommended wide banner PNG/JPEG ~1200×140px',
+      },
+    ];
+
+    return (
+      <div className="space-y-6">
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+                <ImageIcon className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-800">
+                  Official Quotation PDF Branding Assets (Surat Penawaran)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Upload custom PNG/JPEG logos or paste HTTPS image URLs stored in{' '}
+                  <span className="font-mono text-slate-700">system_settings</span>. Vector defaults apply automatically whenever a slot is empty.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveBrandingSubmit} className="p-6 space-y-5">
+            {brandingStatus && (
+              <div
+                className={`rounded-lg border px-4 py-3 text-xs font-medium ${
+                  brandingStatus.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {brandingStatus.message}
+              </div>
+            )}
+
+            <div className="space-y-4">
+              {brandingFields.map((field) => {
+                const value = draftBranding[field.key];
+                return (
+                  <div
+                    key={field.key}
+                    className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900">{field.label}</div>
+                        <p className="text-xs text-slate-500 mt-0.5">{field.description}</p>
+                      </div>
+                      <span className="text-xs font-mono text-slate-500">{field.key}</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                      <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-3 min-h-[76px] flex items-center justify-center overflow-hidden">
+                        {value ? (
+                          <img
+                            src={value}
+                            alt={field.label}
+                            className="max-h-14 max-w-full object-contain"
+                          />
+                        ) : (
+                          <div className="text-center px-2">
+                            {field.key === 'branding_logo_left' && (
+                              <div className="inline-flex items-center gap-2">
+                                <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-bold tracking-wider">
+                                  GDN
+                                </span>
+                                <span className="text-xs font-semibold text-slate-800">
+                                  PT Global Digital Niaga Tbk
+                                </span>
+                              </div>
+                            )}
+                            {field.key === 'branding_logo_right' && (
+                              <div className="inline-flex flex-col items-end leading-tight">
+                                <span className="text-base font-extrabold text-sky-600 tracking-tight lowercase">
+                                  blibli
+                                </span>
+                                <span className="text-[11px] font-semibold text-slate-600 -mt-1">
+                                  for business
+                                </span>
+                              </div>
+                            )}
+                            {field.key === 'branding_footer_banner' && (
+                              <div className="w-full bg-sky-600 text-white text-[11px] font-medium px-3 py-1.5 rounded">
+                                Gedung Sarana Jaya, Jl. Budi Kemuliaan No.1, Gambir, Jakarta Pusat 10110 · +62 21 50881370
+                              </div>
+                            )}
+                            <div className="text-[11px] text-slate-400 mt-1">
+                              {field.fallbackSummary}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="lg:col-span-7 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap">
+                            <Upload className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Upload PNG / JPEG</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                void handleBrandingFileSelect(field.key, file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          {value && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftBranding((prev) => ({ ...prev, [field.key]: '' }))
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Use Vector Default</span>
+                            </button>
+                          )}
+                          <span className="text-xs text-slate-500">{field.acceptHint}</span>
+                        </div>
+
+                        <input
+                          type="text"
+                          value={value.startsWith('data:image/') ? '' : value}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setDraftBranding((prev) => ({ ...prev, [field.key]: nextVal }));
+                            setBrandingStatus(null);
+                          }}
+                          placeholder={
+                            value.startsWith('data:image/')
+                              ? 'Compressed image uploaded (clear to enter custom HTTPS URL)'
+                              : 'Or paste an HTTPS image URL (e.g., https://.../logo.png)'
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-4 flex-wrap">
+              <span className="text-xs text-slate-500">
+                Changes take effect immediately on all newly downloaded Surat Penawaran PDFs.
+              </span>
+              <button
+                type="submit"
+                disabled={savingBranding}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingBranding ? 'Saving...' : 'Save Branding Assets'}</span>
               </button>
             </div>
           </form>

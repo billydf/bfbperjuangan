@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, Printer, X } from 'lucide-react';
+import { CheckCircle2, FileDown, Loader2, X } from 'lucide-react';
 import { INITIAL_CUSTOMERS } from '../data/seedData';
-import { Customer, QuotationBatch, RFQ, RfqItem } from '../types/rfq';
+import { AppUser, BrandingSettings, Customer, QuotationBatch, RFQ, RfqItem } from '../types/rfq';
 import {
   calculateCofPercent,
   computeLinePricing,
@@ -12,6 +12,7 @@ import {
   getTodayIsoDate,
   isItemDropshipOrNonPhysical,
 } from '../utils/formatters';
+import { downloadQuotationPdf } from '../utils/pdfGenerator';
 
 export interface QuotationBatchExtraMeta {
   otherCostIdr: number;
@@ -23,7 +24,9 @@ export interface QuotationBatchExtraMeta {
 interface QuotationPreviewModalProps {
   rfq: RFQ;
   existingBatch?: QuotationBatch | null;
+  users?: AppUser[];
   customers?: Customer[];
+  brandingSettings?: BrandingSettings;
   onClose: () => void;
   onGenerateBatchQuotation: (
     selectedItemIds: string[],
@@ -44,7 +47,9 @@ interface QuotationPreviewModalProps {
 export function QuotationPreviewModal({
   rfq,
   existingBatch = null,
+  users = [],
   customers = INITIAL_CUSTOMERS,
+  brandingSettings,
   onClose,
   onGenerateBatchQuotation,
   onUpdateExistingBatch,
@@ -59,7 +64,12 @@ export function QuotationPreviewModal({
       c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
       c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
   );
-  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
+  const effectiveTopDays =
+    rfq.topDays !== null && rfq.topDays !== undefined
+      ? Number(rfq.topDays)
+      : matchedCustomer?.topDays !== null && matchedCustomer?.topDays !== undefined
+      ? Number(matchedCustomer.topDays)
+      : 0;
 
   const [items, setItems] = useState<RfqItem[]>(() =>
     rfq.items.map((item) => {
@@ -117,6 +127,7 @@ export function QuotationPreviewModal({
   const [validationError, setValidationError] = useState('');
   const [generatedBatchInSession, setGeneratedBatchInSession] = useState(false);
   const [generatedNotice, setGeneratedNotice] = useState('');
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   const handleToggleSelect = (itemId: string) => {
     setSelectedIds((prev) =>
@@ -294,25 +305,86 @@ export function QuotationPreviewModal({
     onClose();
   };
 
-  const handlePrint = () => {
+  const handleDownloadOfficialPdf = async () => {
     if (selectedIds.length === 0) return;
     if (!validateOtherCost()) return;
 
-    if (existingBatch && onUpdateExistingBatch) {
-      onUpdateExistingBatch(existingBatch.id, items, includePpn, extraMeta);
-    } else if (isBuilderMode && !generatedBatchInSession) {
-      onGenerateBatchQuotation(
-        selectedIds,
+    setIsDownloadingPdf(true);
+    try {
+      if (existingBatch && onUpdateExistingBatch) {
+        onUpdateExistingBatch(existingBatch.id, items, includePpn, extraMeta);
+      } else if (isBuilderMode && !generatedBatchInSession) {
+        onGenerateBatchQuotation(
+          selectedIds,
+          items,
+          includePpn,
+          quotationNumber,
+          nextBatchNumber,
+          extraMeta,
+        );
+        setGeneratedBatchInSession(true);
+      }
+
+      const rfqForPdf: RFQ = {
+        ...rfq,
+        topDays: effectiveTopDays,
+        includeTaxPpn: includePpn,
+        otherCostIdr: financials.normalizedOtherCost,
+        otherCostDescription: extraMeta.otherCostDescription,
         items,
-        includePpn,
-        quotationNumber,
-        nextBatchNumber,
-        extraMeta,
+      };
+
+      const batchForPdf: QuotationBatch = existingBatch
+        ? {
+            ...existingBatch,
+            includeTaxPpn: includePpn,
+            ppnRate: activePpnRate,
+            itemIds: selectedIds,
+            subtotalIdr: financials.subtotalExclPpn,
+            shippingTotalIdr: financials.totalShipping,
+            otherCostIdr: financials.normalizedOtherCost,
+            otherCostDescription: extraMeta.otherCostDescription,
+            cofTotalIdr: financials.totalCof,
+            marginTotalIdr: financials.totalMargin,
+            ppnIdr: financials.ppnAmount,
+            totalIdr: financials.grandTotal,
+            subtotal_excl_ppn: financials.subtotalExclPpn,
+            ppn_rate: activePpnRate,
+            ppn_amount: financials.ppnAmount,
+            grand_total_incl_ppn: financials.grandTotal,
+          }
+        : {
+            id: `quo-${Date.now()}`,
+            quotationNumber,
+            batchNumber: nextBatchNumber,
+            createdAt: new Date().toISOString(),
+            validUntil: earliestValidity || undefined,
+            includeTaxPpn: includePpn,
+            ppnRate: activePpnRate,
+            itemIds: selectedIds,
+            subtotalIdr: financials.subtotalExclPpn,
+            shippingTotalIdr: financials.totalShipping,
+            otherCostIdr: financials.normalizedOtherCost,
+            otherCostDescription: extraMeta.otherCostDescription,
+            cofTotalIdr: financials.totalCof,
+            marginTotalIdr: financials.totalMargin,
+            ppnIdr: financials.ppnAmount,
+            totalIdr: financials.grandTotal,
+            subtotal_excl_ppn: financials.subtotalExclPpn,
+            ppn_rate: activePpnRate,
+            ppn_amount: financials.ppnAmount,
+            grand_total_incl_ppn: financials.grandTotal,
+          };
+
+      await downloadQuotationPdf(rfqForPdf, batchForPdf, users, customers, brandingSettings);
+      setGeneratedNotice(`Downloaded Official PDF (${quotationNumber}).`);
+    } catch (err) {
+      setValidationError(
+        err instanceof Error ? `PDF export failed: ${err.message}` : 'Failed to generate Official PDF.',
       );
-      setGeneratedBatchInSession(true);
-      setGeneratedNotice(`Saved ${quotationNumber}.`);
+    } finally {
+      setIsDownloadingPdf(false);
     }
-    setTimeout(() => window.print(), 60);
   };
 
   return (
@@ -371,12 +443,16 @@ export function QuotationPreviewModal({
             </button>
             <button
               type="button"
-              onClick={handlePrint}
-              disabled={selectedIds.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-medium cursor-pointer whitespace-nowrap"
+              onClick={() => void handleDownloadOfficialPdf()}
+              disabled={selectedIds.length === 0 || isDownloadingPdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 text-blue-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print / Export PDF</span>
+              {isDownloadingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5" />
+              )}
+              <span>{isDownloadingPdf ? 'Generating PDF...' : 'Download Official PDF'}</span>
             </button>
             <button
               type="button"

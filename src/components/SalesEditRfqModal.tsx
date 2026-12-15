@@ -175,7 +175,9 @@ export function SalesEditRfqModal({
       const isCloud = row.category === 'Cloud';
       const picNamesStr = all.length > 0 ? all.map((p) => p.name).join(', ') : 'Unassigned';
       const minMargin = getMinMarginPercent(row.category);
-      const cofPercent = calculateCofPercent(rfq.topDays, row.category);
+      const effectiveTopDays =
+        rfq.topDays !== null && rfq.topDays !== undefined ? Number(rfq.topDays) : 0;
+      const cofPercent = calculateCofPercent(effectiveTopDays, row.category);
 
       if (row.isNew || !row.originalItem) {
         return {

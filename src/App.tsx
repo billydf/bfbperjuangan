@@ -26,9 +26,12 @@ import {
 } from './data/seedData';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
+  EMPTY_BRANDING_SETTINGS,
   EMPTY_WEBHOOK_SETTINGS,
   fetchAllAppData,
+  fetchLatestCustomerTopDays,
   fetchRfqDetailFromDb,
+  saveBrandingSettingsInDb,
   saveWebhookSettingsInDb,
   seedDatabaseWithInitialData,
   subscribeToDatabaseChanges,
@@ -49,6 +52,7 @@ import {
 import {
   AppNotification,
   AppUser,
+  BrandingSettings,
   Customer,
   ProductCategoryConfig,
   QuotationBatch,
@@ -58,6 +62,7 @@ import {
   RfqItem,
   TeamsWebhookSettings,
 } from './types/rfq';
+import { setPdfBrandingSettings } from './utils/pdfGenerator';
 import {
   calculateCofPercent,
   computeLinePricing,
@@ -80,6 +85,7 @@ const STORAGE_KEYS = {
   users: 'bfbperjuangan_users_v9',
   categories: 'bfbperjuangan_categories_v5',
   webhooks: 'bfbperjuangan_teams_webhooks_v1',
+  branding: 'bfbperjuangan_branding_v1',
 };
 
 function loadFromStorage<T>(key: string, fallback: () => T): T {
@@ -106,6 +112,9 @@ export default function App() {
   const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
   const [webhookSettings, setWebhookSettings] = useState<TeamsWebhookSettings>(() =>
     loadFromStorage(STORAGE_KEYS.webhooks, () => EMPTY_WEBHOOK_SETTINGS),
+  );
+  const [brandingSettings, setBrandingSettings] = useState<BrandingSettings>(() =>
+    loadFromStorage(STORAGE_KEYS.branding, () => EMPTY_BRANDING_SETTINGS),
   );
   const [isActivationRoute, setIsActivationRoute] = useState<boolean>(() => {
     try {
@@ -148,6 +157,7 @@ export default function App() {
       setCategoryConfigs(res.categoryConfigs ?? []);
       if (res.customers && res.customers.length > 0) setCustomers(res.customers);
       setWebhookSettings(res.webhookSettings ?? EMPTY_WEBHOOK_SETTINGS);
+      setBrandingSettings(res.brandingSettings ?? EMPTY_BRANDING_SETTINGS);
       setRfqDataVersion((v) => v + 1);
       return;
     }
@@ -161,6 +171,7 @@ export default function App() {
     }
     if (res.rfqs) setRfqs(res.rfqs);
     if (res.webhookSettings) setWebhookSettings(res.webhookSettings);
+    if (res.brandingSettings) setBrandingSettings(res.brandingSettings);
     setRfqDataVersion((v) => v + 1);
   }, []);
 
@@ -223,6 +234,15 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [webhookSettings]);
+
+  useEffect(() => {
+    setPdfBrandingSettings(brandingSettings);
+    try {
+      localStorage.setItem(STORAGE_KEYS.branding, JSON.stringify(brandingSettings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [brandingSettings]);
 
   useEffect(() => {
     try {
@@ -403,6 +423,14 @@ export default function App() {
     return saveWebhookSettingsInDb(nextSettings);
   };
 
+  const handleSaveBrandingSettings = async (
+    nextBranding: BrandingSettings,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setBrandingSettings(nextBranding);
+    setPdfBrandingSettings(nextBranding);
+    return saveBrandingSettingsInDb(nextBranding);
+  };
+
   const handleSaveCategory = (
     savedCat: ProductCategoryConfig,
     assignedPicIds: string[],
@@ -453,12 +481,18 @@ export default function App() {
 
   const resolveRfqTopDays = useCallback(
     (rfq: Pick<RFQ, 'topDays' | 'customerId' | 'customerName'>): number => {
+      if (rfq.topDays !== null && rfq.topDays !== undefined) {
+        return Number(rfq.topDays);
+      }
       const matched = customers.find(
         (c) =>
           c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
           c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
       );
-      return Number(rfq.topDays ?? matched?.topDays ?? 30);
+      if (matched && matched.topDays !== null && matched.topDays !== undefined) {
+        return Number(matched.topDays);
+      }
+      return 0;
     },
     [customers],
   );
@@ -475,7 +509,7 @@ export default function App() {
     };
 
     setRfqs((prev) => [normalizedRfq, ...prev]);
-    await upsertRfqAndItemsInDb(normalizedRfq);
+    await upsertRfqAndItemsInDb(normalizedRfq, { includeTopDays: true });
     setRfqDataVersion((v) => v + 1);
     await sendTeamsNotification({
       event: 'RFQ_CREATED',
@@ -754,15 +788,21 @@ export default function App() {
       nextRequests = [...nextRequests, autoCreatedReq];
     }
 
+    const lockedTopDays = resolveRfqTopDays(target);
     const finalItems = stampedItems.map((item) => {
+      const cofPercent = calculateCofPercent(lockedTopDays, item.category);
       if (isItemDropshipOrNonPhysical(item)) {
         return {
           ...item,
+          cofPercent,
           shippingCostTotalIdr: 0,
           shipping_cost: 0,
         };
       }
-      return item;
+      return {
+        ...item,
+        cofPercent,
+      };
     });
 
     const derivedStatus = deriveRfqStatusFromItems(
@@ -1490,13 +1530,31 @@ export default function App() {
     pushNotifications(alerts);
   };
 
-  const handleRepeatOrderRfq = (sourceRfq: RFQ) => {
+  const handleRepeatOrderRfq = async (sourceRfq: RFQ) => {
     if (!currentUser) return;
     const today = getTodayIsoDate();
     const now = new Date().toISOString();
     const nextRfqNumber = generateNextRfqNumber(rfqs, today);
     const estDate = getOffsetIsoDate(2);
-    const topDays = resolveRfqTopDays(sourceRfq);
+
+    // Repeat Orders refresh TOP terms from the customer's current active master record
+    const liveDbTop = await fetchLatestCustomerTopDays(
+      sourceRfq.customerId,
+      sourceRfq.customerName,
+    );
+    const matchedCustomer = customers.find(
+      (c) =>
+        c.id.toLowerCase() === (sourceRfq.customerId || '').toLowerCase() ||
+        c.companyName.trim().toLowerCase() === (sourceRfq.customerName || '').trim().toLowerCase(),
+    );
+    const topDays =
+      liveDbTop !== null && liveDbTop !== undefined
+        ? Number(liveDbTop)
+        : matchedCustomer?.topDays !== null && matchedCustomer?.topDays !== undefined
+        ? Number(matchedCustomer.topDays)
+        : sourceRfq.topDays !== null && sourceRfq.topDays !== undefined
+        ? Number(sourceRfq.topDays)
+        : 0;
 
     const clonedItems: RfqItem[] = sourceRfq.items.map((item, idx) => ({
       ...item,
@@ -1980,7 +2038,9 @@ export default function App() {
       ? 'Manage Users & Role Assignments'
       : superAdminTab === 'categories'
       ? 'Manage Product Categories'
-      : 'Microsoft Teams Integration'
+      : superAdminTab === 'teams'
+      ? 'Microsoft Teams Integration'
+      : 'Quotation PDF Branding'
     : isB2BHead
     ? executiveTab === 'overview'
       ? 'B2B Head Global Executive Dashboard'
@@ -2019,6 +2079,11 @@ export default function App() {
           onMarkAllRead={handleMarkAllNotificationsRead}
           onClickNotification={handleClickNotification}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onUpdateMyPhone={(phone) => {
+            if (currentUser) {
+              handleSaveUser({ ...currentUser, phone }, false);
+            }
+          }}
         />
 
         <main
@@ -2091,6 +2156,7 @@ export default function App() {
                   currentUser={currentUser}
                   rfqs={salesRfqs}
                   users={users}
+                  customers={customers}
                   statusFilter={salesStatusFilter}
                   dataVersion={rfqDataVersion}
                   onChangeStatusFilter={setSalesStatusFilter}
@@ -2239,6 +2305,8 @@ export default function App() {
               dataVersion={rfqDataVersion}
               webhookSettings={webhookSettings}
               onSaveWebhookSettings={handleSaveWebhookSettings}
+              brandingSettings={brandingSettings}
+              onSaveBrandingSettings={handleSaveBrandingSettings}
               onSelectRfq={handleOpenRfqDetail}
               onSaveUser={handleSaveUser}
               onSaveCategory={handleSaveCategory}

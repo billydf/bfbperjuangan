@@ -264,7 +264,10 @@ export function SalesCreateRfq({
       return;
     }
 
-    const activeTopDays = selectedCustomer.topDays ?? 30;
+    const activeTopDays =
+      selectedCustomer.topDays !== null && selectedCustomer.topDays !== undefined
+        ? Number(selectedCustomer.topDays)
+        : 0;
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
@@ -543,7 +546,11 @@ export function SalesCreateRfq({
                                     {c.companyName}
                                   </span>
                                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-xs font-sans font-medium text-amber-800 shrink-0">
-                                    TOP {c.topDays ?? 30} Days
+                                    {(c.topDays !== null && c.topDays !== undefined
+                                      ? Number(c.topDays)
+                                      : 0) === 0
+                                      ? 'TOP 0 Days (CBD)'
+                                      : `TOP ${Number(c.topDays)} Days`}
                                   </span>
                                 </div>
                                 <div
@@ -577,9 +584,11 @@ export function SalesCreateRfq({
                     ·
                   </span>
                   <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-xs font-medium text-amber-800 shrink-0">
-                    {(selectedCustomer.topDays ?? 30) === 0
+                    {(selectedCustomer.topDays !== null && selectedCustomer.topDays !== undefined
+                      ? Number(selectedCustomer.topDays)
+                      : 0) === 0
                       ? 'TOP 0 Days (CBD)'
-                      : `TOP ${selectedCustomer.topDays ?? 30} Days`}
+                      : `TOP ${Number(selectedCustomer.topDays)} Days`}
                   </span>
                   <span className="text-slate-300" aria-hidden="true">
                     ·
@@ -726,7 +735,12 @@ export function SalesCreateRfq({
                   const { all: assignedPics } = getPrimaryPicForCategory(row.category, users);
                   const minMargin = getMinMarginPercent(row.category);
                   const isBelowMin = row.requestedMarginPercent < minMargin;
-                  const activeTopDays = selectedCustomer?.topDays ?? 30;
+                  const activeTopDays =
+                    selectedCustomer &&
+                    selectedCustomer.topDays !== null &&
+                    selectedCustomer.topDays !== undefined
+                      ? Number(selectedCustomer.topDays)
+                      : 0;
                   const cofPreview = calculateCofPercent(activeTopDays, row.category);
                   return (
                     <tr key={row.tempId} className="align-top">

@@ -47,7 +47,12 @@ export function ProductPricingModal({
       c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
       c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
   );
-  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
+  const effectiveTopDays =
+    rfq.topDays !== null && rfq.topDays !== undefined
+      ? Number(rfq.topDays)
+      : matchedCustomer?.topDays !== null && matchedCustomer?.topDays !== undefined
+      ? Number(matchedCustomer.topDays)
+      : 0;
 
   const [items, setItems] = useState<RfqItem[]>(() =>
     rfq.items.map((item) => {

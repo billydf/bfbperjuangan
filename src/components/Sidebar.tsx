@@ -5,6 +5,7 @@ import {
   ClipboardList,
   FilePlus2,
   FolderCog,
+  Image as ImageIcon,
   Inbox,
   LayoutDashboard,
   LogOut,
@@ -152,6 +153,13 @@ export function Sidebar({
           active: superAdminTab === 'teams',
           icon: MessageSquareShare,
           onClick: () => onSelectSuperAdminTab('teams'),
+        },
+        {
+          id: 'branding',
+          label: 'Quotation Branding',
+          active: superAdminTab === 'branding',
+          icon: ImageIcon,
+          onClick: () => onSelectSuperAdminTab('branding'),
         },
       ]
     : isSales

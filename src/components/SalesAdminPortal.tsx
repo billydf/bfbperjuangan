@@ -89,12 +89,18 @@ export function SalesAdminPortal({
   onOpenExport,
 }: SalesAdminPortalProps) {
   const resolveEffectiveTopDays = (rfq: Pick<RFQ, 'topDays' | 'customerId' | 'customerName'>) => {
+    if (rfq.topDays !== null && rfq.topDays !== undefined) {
+      return Number(rfq.topDays);
+    }
     const matched = customers.find(
       (c) =>
         c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
         c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
     );
-    return rfq.topDays ?? matched?.topDays ?? 30;
+    if (matched && matched.topDays !== null && matched.topDays !== undefined) {
+      return Number(matched.topDays);
+    }
+    return 0;
   };
   const [searchQuery, setSearchQuery] = useState('');
   const [queueFilter, setQueueFilter] = useState<'all' | 'broadcast' | 'direct' | 'in_progress'>(
@@ -266,7 +272,7 @@ export function SalesAdminPortal({
   const handleDraftMarginPctChange = (item: RfqItem, pct: number) => {
     const safePct = Number.isFinite(pct) ? Math.max(0, pct) : 0;
     const cogs = item.cogsIdr || 0;
-    const topDays = activeBuilderTarget ? resolveEffectiveTopDays(activeBuilderTarget.rfq) : 30;
+    const topDays = activeBuilderTarget ? resolveEffectiveTopDays(activeBuilderTarget.rfq) : 0;
     const cofPct = calculateCofPercent(topDays, item.category);
     const breakdown = computeLinePricing({
       cogsIdr: cogs,
@@ -291,7 +297,7 @@ export function SalesAdminPortal({
     const cogs = item.cogsIdr || 0;
     const computedPct =
       cogs > 0 ? Number(((safeMargin / cogs) * 100).toFixed(2)) : 0;
-    const topDays = activeBuilderTarget ? resolveEffectiveTopDays(activeBuilderTarget.rfq) : 30;
+    const topDays = activeBuilderTarget ? resolveEffectiveTopDays(activeBuilderTarget.rfq) : 0;
     const cofPct = calculateCofPercent(topDays, item.category);
     const breakdown = computeLinePricing({
       cogsIdr: cogs,
@@ -1555,6 +1561,7 @@ export function SalesAdminPortal({
       {showPreviewModal && previewDraftRfq && (
         <QuotationPreviewModal
           rfq={previewDraftRfq}
+          users={users}
           customers={customers}
           onClose={() => setShowPreviewModal(false)}
           onGenerateBatchQuotation={(

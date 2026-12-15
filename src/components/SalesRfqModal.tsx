@@ -155,7 +155,12 @@ export function SalesRfqModal({
       c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
       c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
   );
-  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
+  const effectiveTopDays =
+    rfq.topDays !== null && rfq.topDays !== undefined
+      ? Number(rfq.topDays)
+      : matchedCustomer?.topDays !== null && matchedCustomer?.topDays !== undefined
+      ? Number(matchedCustomer.topDays)
+      : 0;
   const isClosed = rfq.status === 'Win' || rfq.status === 'Loss';
   const editWindow = getEditWindowInfo(rfq.createdAt, rfq.status, nowMs);
   const activeRequests = (rfq.quotationRequests ?? []).filter((q) => q.status !== 'Completed');
@@ -1158,6 +1163,7 @@ export function SalesRfqModal({
         <QuotationPreviewModal
           rfq={rfq}
           existingBatch={activeBatchToView}
+          users={users}
           customers={customers}
           onClose={() => {
             setShowBuilderModal(false);
