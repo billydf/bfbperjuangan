@@ -1976,26 +1976,34 @@ export default function App() {
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
         />
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-6">
-          {/* Welcome Header */}
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="min-w-0">
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-                {breadcrumb}
-              </h1>
-              <p className="text-xs text-slate-500 mt-1 break-words">
-                Signed in as <span className="font-medium text-slate-700">{currentUser.name}</span>{' '}
-                · <span className="text-slate-600">{currentUser.email}</span>
-                {currentUser.sector && ` · Sector: ${currentUser.sector}`}
-                {currentUser.sectors &&
-                  !currentUser.sector &&
-                  ` · Sectors: ${currentUser.sectors.join(' + ')}`}
-                {currentUser.assignedCategories &&
-                  currentUser.assignedCategories.length > 0 &&
-                  ` · Categories: ${currentUser.assignedCategories.join(', ')}`}
-              </p>
+        <main
+          className={`flex-1 max-w-[1520px] w-full mx-auto ${
+            isSales && salesTab === 'create'
+              ? 'px-4 sm:px-6 py-3 sm:py-4 space-y-4'
+              : 'p-4 sm:p-6 space-y-6'
+          }`}
+        >
+          {/* Welcome Header (Create RFQ renders its own combined compact top bar with RFQ number badge) */}
+          {!(isSales && salesTab === 'create') && (
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="min-w-0">
+                <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+                  {breadcrumb}
+                </h1>
+                <p className="text-xs text-slate-500 mt-1 break-words">
+                  Signed in as <span className="font-medium text-slate-700">{currentUser.name}</span>{' '}
+                  · <span className="text-slate-600">{currentUser.email}</span>
+                  {currentUser.sector && ` · Sector: ${currentUser.sector}`}
+                  {currentUser.sectors &&
+                    !currentUser.sector &&
+                    ` · Sectors: ${currentUser.sectors.join(' + ')}`}
+                  {currentUser.assignedCategories &&
+                    currentUser.assignedCategories.length > 0 &&
+                    ` · Categories: ${currentUser.assignedCategories.join(', ')}`}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Clickable Summary Widgets (Sales On-Going/Reports, Sales Admin & Product PIC) */}
           {((isSales && salesTab !== 'create') || isSalesAdmin || isProductPic) && (

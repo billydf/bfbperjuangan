@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   BarChart3,
   Calculator,
@@ -8,6 +9,8 @@ import {
   LayoutDashboard,
   LogOut,
   MessageSquareShare,
+  Pin,
+  PinOff,
   RotateCcw,
   UserCog,
   Users,
@@ -40,6 +43,18 @@ interface SidebarProps {
   onCloseMobile: () => void;
 }
 
+interface FloatingTooltipState {
+  label: string;
+  top: number;
+}
+
+function getUserInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export function Sidebar({
   currentUser,
   users,
@@ -59,6 +74,13 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const [isPinned, setIsPinned] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const [isClickedOpen, setIsClickedOpen] = useState(false);
+  const [tooltip, setTooltip] = useState<FloatingTooltipState | null>(null);
+
+  const isDesktopExpanded = isPinned || isHovered || isClickedOpen;
+
   const isSales = currentUser.role === 'SALES';
   const isSalesAdmin = currentUser.role === 'SALES_ADMIN';
   const isProductPic = currentUser.role === 'PRODUCT_PIC';
@@ -95,402 +117,434 @@ export function Sidebar({
     ? `Product Mgr · ${currentUser.productGroup}`
     : 'VP Product · All Divisions';
 
-  const navContent = (
-    <div className="flex flex-col h-full bg-slate-900 text-slate-100 w-[264px] shrink-0">
+  const navItems: Array<{
+    id: string;
+    label: string;
+    active: boolean;
+    icon: typeof LayoutDashboard;
+    onClick: () => void;
+  }> = isSuperAdmin
+    ? [
+        {
+          id: 'overview',
+          label: 'Global RFQ Dashboard',
+          active: superAdminTab === 'overview',
+          icon: LayoutDashboard,
+          onClick: () => onSelectSuperAdminTab('overview'),
+        },
+        {
+          id: 'users',
+          label: 'Manage Users',
+          active: superAdminTab === 'users',
+          icon: UserCog,
+          onClick: () => onSelectSuperAdminTab('users'),
+        },
+        {
+          id: 'categories',
+          label: 'Manage Categories',
+          active: superAdminTab === 'categories',
+          icon: FolderCog,
+          onClick: () => onSelectSuperAdminTab('categories'),
+        },
+        {
+          id: 'teams',
+          label: 'Teams Integration',
+          active: superAdminTab === 'teams',
+          icon: MessageSquareShare,
+          onClick: () => onSelectSuperAdminTab('teams'),
+        },
+      ]
+    : isSales
+    ? [
+        {
+          id: 'create',
+          label: 'Create RFQ',
+          active: salesTab === 'create',
+          icon: FilePlus2,
+          onClick: () => onSelectSalesTab('create'),
+        },
+        {
+          id: 'ongoing',
+          label: 'On-Going RFQs',
+          active: salesTab === 'ongoing',
+          icon: ClipboardList,
+          onClick: () => onSelectSalesTab('ongoing'),
+        },
+        {
+          id: 'reports',
+          label: 'Win/Loss & Reports',
+          active: salesTab === 'reports',
+          icon: BarChart3,
+          onClick: () => onSelectSalesTab('reports'),
+        },
+      ]
+    : isSalesAdmin
+    ? [
+        {
+          id: 'incoming',
+          label: 'Incoming Requests',
+          active: salesAdminTab === 'incoming',
+          icon: Inbox,
+          onClick: () => onSelectSalesAdminTab('incoming'),
+        },
+        {
+          id: 'builder',
+          label: 'Quotation Builder',
+          active: salesAdminTab === 'builder',
+          icon: Calculator,
+          onClick: () => onSelectSalesAdminTab('builder'),
+        },
+      ]
+    : isProductPic
+    ? [
+        {
+          id: 'queue',
+          label: 'Incoming & Active Queue',
+          active: productTab === 'queue',
+          icon: Inbox,
+          onClick: () => onSelectProductTab('queue'),
+        },
+        {
+          id: 'reports',
+          label: 'Win/Loss & Reports',
+          active: productTab === 'reports',
+          icon: BarChart3,
+          onClick: () => onSelectProductTab('reports'),
+        },
+      ]
+    : isExecutive || isB2BHead
+    ? [
+        {
+          id: 'overview',
+          label: isB2BHead ? 'Global Dashboard' : 'Executive Dashboard',
+          active: executiveTab === 'overview',
+          icon: LayoutDashboard,
+          onClick: () => onSelectExecutiveTab('overview'),
+        },
+        {
+          id: 'reports',
+          label: 'Win/Loss & History',
+          active: executiveTab === 'reports',
+          icon: BarChart3,
+          onClick: () => onSelectExecutiveTab('reports'),
+        },
+      ]
+    : [];
+
+  const portalLabel = isSales
+    ? 'Sales Portal'
+    : isSalesAdmin
+    ? 'Sales Admin Portal'
+    : isProductPic
+    ? 'Product PIC Portal'
+    : isSuperAdmin
+    ? 'Global Administration'
+    : isB2BHead
+    ? 'Global Executive (Read-Only)'
+    : 'Executive Monitoring (Read-Only)';
+
+  const showTooltip = (el: HTMLElement, label: string) => {
+    const rect = el.getBoundingClientRect();
+    setTooltip({
+      label,
+      top: rect.top + rect.height / 2,
+    });
+  };
+
+  const renderSidebarBody = (expanded: boolean, isMobileDrawer: boolean) => (
+    <div
+      className={`flex flex-col h-full bg-slate-900 text-slate-100 shrink-0 overflow-hidden transition-all duration-200 ${
+        expanded ? 'w-64' : 'w-16'
+      }`}
+    >
       {/* Brand Header */}
-      <div className="px-5 py-4 border-b border-slate-800 flex items-center gap-2.5">
-        <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
-          BF
+      <div
+        className={`border-b border-slate-800 flex items-center shrink-0 transition-all duration-200 ${
+          expanded ? 'px-4 py-3.5 justify-between gap-2' : 'px-0 py-3.5 justify-center'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (!isMobileDrawer && !expanded) {
+                setIsClickedOpen(true);
+              }
+            }}
+            title={expanded ? 'BFBPerjuangan' : 'Expand sidebar'}
+            className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0 cursor-pointer"
+          >
+            BF
+          </button>
+          {expanded && (
+            <div className="min-w-0">
+              <div className="font-bold text-base tracking-tight text-white truncate">
+                BFBPerjuangan
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">{roleSubtitle}</div>
+            </div>
+          )}
         </div>
-        <div className="min-w-0">
-          <div className="font-bold text-base tracking-tight text-white truncate">
-            BFBPerjuangan
-          </div>
-          <div className="text-[11px] text-slate-400 truncate">{roleSubtitle}</div>
-        </div>
+
+        {expanded && !isMobileDrawer && (
+          <button
+            type="button"
+            onClick={() => {
+              const nextPinned = !isPinned;
+              setIsPinned(nextPinned);
+              if (!nextPinned) {
+                setIsClickedOpen(false);
+              }
+            }}
+            title={isPinned ? 'Unpin Sidebar (Auto-collapse)' : 'Pin Sidebar Open'}
+            aria-label={isPinned ? 'Unpin Sidebar' : 'Pin Sidebar'}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+              isPinned
+                ? 'bg-blue-600/20 text-blue-300 hover:bg-blue-600/30'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+          </button>
+        )}
       </div>
 
       {/* Navigation Links */}
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        <div className="px-2.5 pb-1.5 text-[11px] font-medium text-slate-400">
-          {isSales
-            ? 'Sales Portal'
-            : isSalesAdmin
-            ? 'Sales Admin Portal'
-            : isProductPic
-            ? 'Product PIC Portal'
-            : isSuperAdmin
-            ? 'Global Administration'
-            : isB2BHead
-            ? 'Global Executive (Read-Only)'
-            : 'Executive Monitoring (Read-Only)'}
-        </div>
-
-        {isSuperAdmin && (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSuperAdminTab('overview');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                superAdminTab === 'overview'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4 shrink-0" />
-              <span>Global RFQ Dashboard</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSuperAdminTab('users');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                superAdminTab === 'users'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <UserCog className="w-4 h-4 shrink-0" />
-              <span>Manage Users</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSuperAdminTab('categories');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                superAdminTab === 'categories'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <FolderCog className="w-4 h-4 shrink-0" />
-              <span>Manage Categories</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSuperAdminTab('teams');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                superAdminTab === 'teams'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <MessageSquareShare className="w-4 h-4 shrink-0" />
-              <span>Teams Integration</span>
-            </button>
-          </>
+      <nav
+        className={`flex-1 py-4 space-y-1.5 overflow-y-auto overflow-x-hidden ${
+          expanded ? 'px-3' : 'px-2'
+        }`}
+      >
+        {expanded && (
+          <div className="px-2.5 pb-1 text-[11px] font-medium text-slate-400 truncate">
+            {portalLabel}
+          </div>
         )}
 
-        {isSales && (
-          <>
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          return (
             <button
+              key={item.id}
               type="button"
               onClick={() => {
-                onSelectSalesTab('create');
-                onCloseMobile();
+                item.onClick();
+                if (isMobileDrawer) onCloseMobile();
               }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                salesTab === 'create'
+              onMouseEnter={(e) => {
+                if (!expanded) showTooltip(e.currentTarget, item.label);
+              }}
+              onMouseLeave={() => setTooltip(null)}
+              title={!expanded ? item.label : undefined}
+              aria-label={item.label}
+              className={`w-full flex items-center rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                expanded ? 'gap-2.5 px-3 py-2.5 justify-start' : 'justify-center px-0 py-2.5'
+              } ${
+                item.active
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <FilePlus2 className="w-4 h-4 shrink-0" />
-              <span>Create RFQ</span>
+              <Icon className="w-4 h-4 shrink-0" />
+              {expanded && <span className="truncate">{item.label}</span>}
             </button>
+          );
+        })}
 
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSalesTab('ongoing');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                salesTab === 'ongoing'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
+        {/* Quick Account Switcher for Testing (Expanded only) */}
+        {expanded && (
+          <div className="pt-5 mt-5 border-t border-slate-800">
+            <label
+              htmlFor="sidebar-user-switcher"
+              className="flex items-center gap-1.5 px-2.5 pb-2 text-[11px] font-medium text-slate-400"
             >
-              <ClipboardList className="w-4 h-4 shrink-0" />
-              <span>On-Going RFQs</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSalesTab('reports');
-                onCloseMobile();
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Quick Switch User ({users.length})</span>
+            </label>
+            <select
+              id="sidebar-user-switcher"
+              value={currentUser.id}
+              onChange={(e) => {
+                const found = users.find((u) => u.id === e.target.value);
+                if (found) onSwitchUser(found);
               }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                salesTab === 'reports'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
+              className="w-full bg-slate-800 border border-slate-700 text-slate-100 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span>Win/Loss & Reports</span>
-            </button>
-          </>
-        )}
-
-        {isSalesAdmin && (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSalesAdminTab('incoming');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                salesAdminTab === 'incoming'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Inbox className="w-4 h-4 shrink-0" />
-              <span>Incoming Requests</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSalesAdminTab('builder');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                salesAdminTab === 'builder'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Calculator className="w-4 h-4 shrink-0" />
-              <span>Quotation Builder</span>
-            </button>
-          </>
-        )}
-
-        {isProductPic && (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                onSelectProductTab('queue');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                productTab === 'queue'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Inbox className="w-4 h-4 shrink-0" />
-              <span>Incoming & Active Queue</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectProductTab('reports');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                productTab === 'reports'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span>Win/Loss & Reports</span>
-            </button>
-          </>
-        )}
-
-        {(isExecutive || isB2BHead) && (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                onSelectExecutiveTab('overview');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                executiveTab === 'overview'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4 shrink-0" />
-              <span>{isB2BHead ? 'Global Dashboard' : 'Executive Dashboard'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectExecutiveTab('reports');
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                executiveTab === 'reports'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span>Win/Loss & History</span>
-            </button>
-          </>
-        )}
-
-        {/* Quick Account Switcher for Testing */}
-        <div className="pt-6 mt-6 border-t border-slate-800">
-          <label
-            htmlFor="sidebar-user-switcher"
-            className="flex items-center gap-1.5 px-2.5 pb-2 text-[11px] font-medium text-slate-400"
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Quick Switch User ({users.length})</span>
-          </label>
-          <select
-            id="sidebar-user-switcher"
-            value={currentUser.id}
-            onChange={(e) => {
-              const found = users.find((u) => u.id === e.target.value);
-              if (found) onSwitchUser(found);
-            }}
-            className="w-full bg-slate-800 border border-slate-700 text-slate-100 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <optgroup label="B2B Head (Global Read-Only)">
-              {b2bHeads.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Super Admin">
-              {superAdmins.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Sales Reps">
-              {salesReps.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name} ({u.sector})
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Sales Admins (Quotation Desk)">
-              {salesAdmins.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Sales Managers (Read-Only)">
-              {salesManagers.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="VP Sales (Read-Only)">
-              {vpSales.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Product PICs — HICE">
-              {productPics
-                .filter((u) => u.productGroup === 'HICE')
-                .map((u) => (
+              <optgroup label="B2B Head (Global Read-Only)">
+                {b2bHeads.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.name} ({(u.assignedCategories ?? []).join(', ')})
+                    {u.name}
                   </option>
                 ))}
-            </optgroup>
-            <optgroup label="Product PICs — General Industrial">
-              {productPics
-                .filter((u) => u.productGroup === 'General Industrial')
-                .map((u) => (
+              </optgroup>
+              <optgroup label="Super Admin">
+                {superAdmins.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.name} ({(u.assignedCategories ?? []).join(', ')})
+                    {u.name}
                   </option>
                 ))}
-            </optgroup>
-            <optgroup label="Product Managers & VP (Read-Only)">
-              {[...productManagers, ...vpProduct].map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </optgroup>
-          </select>
-        </div>
+              </optgroup>
+              <optgroup label="Sales Reps">
+                {salesReps.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.sector})
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Sales Admins (Quotation Desk)">
+                {salesAdmins.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Sales Managers (Read-Only)">
+                {salesManagers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="VP Sales (Read-Only)">
+                {vpSales.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Product PICs — HICE">
+                {productPics
+                  .filter((u) => u.productGroup === 'HICE')
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({(u.assignedCategories ?? []).join(', ')})
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="Product PICs — General Industrial">
+                {productPics
+                  .filter((u) => u.productGroup === 'General Industrial')
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({(u.assignedCategories ?? []).join(', ')})
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="Product Managers & VP (Read-Only)">
+                {[...productManagers, ...vpProduct].map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </div>
+        )}
       </nav>
 
       {/* Bottom User Card & Controls */}
-      <div className="p-3.5 border-t border-slate-800 space-y-2.5 min-w-0">
-        <div className="px-2 py-1 min-w-0">
-          <div className="text-sm font-medium text-white truncate">{currentUser.name}</div>
-          <div
-            className="text-xs text-slate-400 font-sans truncate"
-            title={currentUser.email}
-          >
-            {currentUser.email}
+      {expanded ? (
+        <div className="p-3.5 border-t border-slate-800 space-y-2.5 min-w-0 shrink-0">
+          <div className="px-2 py-1 min-w-0">
+            <div className="text-sm font-medium text-white truncate">{currentUser.name}</div>
+            <div
+              className="text-xs text-slate-400 font-sans truncate"
+              title={currentUser.email}
+            >
+              {currentUser.email}
+            </div>
+            {currentUser.assignedCategories && (
+              <div className="text-[11px] text-blue-300 mt-0.5 truncate">
+                {currentUser.assignedCategories.join(', ')}
+              </div>
+            )}
+            {currentUser.sectors && (
+              <div className="text-[11px] text-blue-300 mt-0.5 truncate">
+                Sectors: {currentUser.sectors.join(' + ')}
+              </div>
+            )}
           </div>
-          {currentUser.assignedCategories && (
-            <div className="text-[11px] text-blue-300 mt-0.5 truncate">
-              {currentUser.assignedCategories.join(', ')}
-            </div>
-          )}
-          {currentUser.sectors && (
-            <div className="text-[11px] text-blue-300 mt-0.5 truncate">
-              Sectors: {currentUser.sectors.join(' + ')}
-            </div>
-          )}
-        </div>
 
-        <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onResetData}
+              title="Restore initial sample RFQs, users, categories, and customers"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset</span>
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="py-3 px-2 border-t border-slate-800 flex flex-col items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onResetData}
-            title="Restore initial sample RFQs, users, categories, and customers"
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            onClick={() => setIsClickedOpen(true)}
+            onMouseEnter={(e) =>
+              showTooltip(e.currentTarget, `${currentUser.name} (${roleSubtitle})`)
+            }
+            onMouseLeave={() => setTooltip(null)}
+            title={`${currentUser.name} — Click to expand`}
+            aria-label="User Profile"
+            className="w-9 h-9 rounded-full bg-slate-800 border border-slate-700 text-slate-100 text-xs font-semibold flex items-center justify-center hover:bg-slate-700 transition-colors cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset</span>
+            {getUserInitials(currentUser.name)}
           </button>
           <button
             type="button"
             onClick={onLogout}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            onMouseEnter={(e) => showTooltip(e.currentTarget, 'Sign Out')}
+            onMouseLeave={() => setTooltip(null)}
+            title="Sign Out"
+            aria-label="Sign Out"
+            className="w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
+            <LogOut className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      )}
     </div>
   );
 
   return (
     <>
-      <aside className="hidden lg:flex h-screen sticky top-0 no-print">{navContent}</aside>
+      <aside
+        className="hidden lg:flex h-screen sticky top-0 z-30 no-print"
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => {
+          setIsHovered(false);
+          setIsClickedOpen(false);
+          setTooltip(null);
+        }}
+        onClick={() => {
+          if (!isDesktopExpanded) {
+            setIsClickedOpen(true);
+          }
+        }}
+      >
+        {renderSidebarBody(isDesktopExpanded, false)}
+      </aside>
+
+      {!isDesktopExpanded && tooltip && (
+        <div
+          role="tooltip"
+          style={{ top: `${tooltip.top}px` }}
+          className="hidden lg:block fixed left-[72px] -translate-y-1/2 z-50 pointer-events-none px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-white text-xs font-medium shadow-lg whitespace-nowrap"
+        >
+          {tooltip.label}
+        </div>
+      )}
+
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">
           <div
@@ -498,7 +552,7 @@ export function Sidebar({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative z-10 h-full">{navContent}</div>
+          <div className="relative z-10 h-full">{renderSidebarBody(true, true)}</div>
         </div>
       )}
     </>
