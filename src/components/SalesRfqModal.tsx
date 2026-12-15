@@ -16,8 +16,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { INITIAL_CUSTOMERS } from '../data/seedData';
 import {
   AppUser,
+  Customer,
   ProductCategoryConfig,
   QuotationBatch,
   QuotationRequestItemConfig,
@@ -41,7 +43,6 @@ import {
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPreviewModal';
 import { ReferenceImageLink } from './ReferenceImageModal';
-import { RfqSlaBadge, RfqSlaCell } from './RfqSlaBadge';
 import { SalesEditRfqModal } from './SalesEditRfqModal';
 import { SalesRequestQuotationModal } from './SalesRequestQuotationModal';
 import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
@@ -49,6 +50,7 @@ import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 interface SalesRfqModalProps {
   rfq: RFQ;
   users: AppUser[];
+  customers?: Customer[];
   categoryConfigs: ProductCategoryConfig[];
   onClose: () => void;
   onSaveEditedRfq: (
@@ -106,6 +108,7 @@ interface SalesRfqModalProps {
 export function SalesRfqModal({
   rfq,
   users,
+  customers = INITIAL_CUSTOMERS,
   categoryConfigs,
   onClose,
   onSaveEditedRfq,
@@ -147,7 +150,12 @@ export function SalesRfqModal({
   const [outcomeMode, setOutcomeMode] = useState<'Win' | 'Loss' | null>(null);
   const [outcomeReason, setOutcomeReason] = useState(rfq.winLossReason ?? '');
 
-  const effectiveTopDays = rfq.topDays ?? 30;
+  const matchedCustomer = customers.find(
+    (c) =>
+      c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+      c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+  );
+  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
   const isClosed = rfq.status === 'Win' || rfq.status === 'Loss';
   const editWindow = getEditWindowInfo(rfq.createdAt, rfq.status, nowMs);
   const activeRequests = (rfq.quotationRequests ?? []).filter((q) => q.status !== 'Completed');
@@ -210,7 +218,7 @@ export function SalesRfqModal({
     for (const item of editableItems) {
       const marginPct =
         item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
-      const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+      const cofPct = calculateCofPercent(effectiveTopDays, item.category);
       const ship = isItemDropshipOrNonPhysical(item)
         ? 0
         : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
@@ -276,7 +284,7 @@ export function SalesRfqModal({
     setEditableItems((prev) =>
       prev.map((i) => {
         if (i.id !== itemId) return i;
-        const cofPct = i.cofPercent ?? calculateCofPercent(effectiveTopDays, i.category);
+        const cofPct = calculateCofPercent(effectiveTopDays, i.category);
         const ship = isItemDropshipOrNonPhysical(i)
           ? 0
           : i.shippingCostTotalIdr ?? i.shipping_cost ?? 0;
@@ -475,7 +483,7 @@ export function SalesRfqModal({
               <div className="min-w-0">
                 <div className="text-xs font-medium text-slate-500">Customer PIC</div>
                 <div
-                  className="text-sm font-medium text-slate-900 mt-0.5 truncate"
+                  className="text-sm font-medium text-slate-900 mt-0.5 break-all"
                   title={rfq.customerPicEmail}
                 >
                   {rfq.customerPicEmail}
@@ -484,11 +492,11 @@ export function SalesRfqModal({
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-medium text-slate-500">Sales Owner</div>
-                <div className="text-sm font-medium text-slate-900 mt-0.5 truncate">
+                <div className="text-sm font-medium text-slate-900 mt-0.5 break-words">
                   {rfq.salesName}
                 </div>
                 <div
-                  className="text-xs text-slate-500 mt-0.5 truncate"
+                  className="text-xs text-slate-500 mt-0.5 break-all"
                   title={rfq.salesEmail}
                 >
                   {rfq.salesEmail}
@@ -516,12 +524,6 @@ export function SalesRfqModal({
                     Outcome Note: {rfq.winLossReason}
                   </div>
                 )}
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-slate-500 mb-1">
-                  SLA Accept (24h)
-                </div>
-                <RfqSlaCell rfq={rfq} nowMs={nowMs} />
               </div>
               {rfq.referenceImageName && rfq.referenceImageUrl && (
                 <div className="sm:col-span-2 pt-2 border-t border-slate-200 flex flex-wrap items-center gap-2 min-w-0">
@@ -605,7 +607,7 @@ export function SalesRfqModal({
                         </span>
                         <button
                           type="button"
-                          onClick={() => downloadQuotationPdf(rfq, batch, users)}
+                          onClick={() => downloadQuotationPdf(rfq, batch, users, customers)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
                         >
                           <Download className="w-3 h-3" />
@@ -648,8 +650,7 @@ export function SalesRfqModal({
                   const minMargin = getMinMarginPercent(item.category);
                   const currMargin =
                     item.markupPercent ?? item.requestedMarginPercent ?? minMargin;
-                  const cofPct =
-                    item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+                  const cofPct = calculateCofPercent(effectiveTopDays, item.category);
                   const shipCost = isItemDropshipOrNonPhysical(item)
                     ? 0
                     : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
@@ -730,18 +731,6 @@ export function SalesRfqModal({
                             </div>
                           )}
                         </div>
-                      </div>
-
-                      <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0">
-                        <span className="text-xs font-medium text-slate-600">
-                          Item Acceptance SLA (24h):
-                        </span>
-                        <RfqSlaBadge
-                          createdAt={rfq.createdAt}
-                          acceptedAt={item.acceptedAt}
-                          acceptedBy={item.acceptedBy ?? item.assignedPicName}
-                          nowMs={nowMs}
-                        />
                       </div>
 
                       {item.referenceImageName && item.referenceImageUrl && (
@@ -1073,7 +1062,7 @@ export function SalesRfqModal({
               {latestBatch && (
                 <button
                   type="button"
-                  onClick={() => downloadQuotationPdf(rfq, latestBatch, users)}
+                  onClick={() => downloadQuotationPdf(rfq, latestBatch, users, customers)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1169,6 +1158,7 @@ export function SalesRfqModal({
         <QuotationPreviewModal
           rfq={rfq}
           existingBatch={activeBatchToView}
+          customers={customers}
           onClose={() => {
             setShowBuilderModal(false);
             setActiveBatchToView(null);

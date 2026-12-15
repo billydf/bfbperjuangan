@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { AppUser, QuotationBatch, RFQ } from '../types/rfq';
+import { AppUser, Customer, QuotationBatch, RFQ } from '../types/rfq';
 import {
   formatDisplayDate,
   formatIdr,
@@ -11,6 +11,7 @@ export function downloadQuotationPdf(
   rfq: RFQ,
   batch: QuotationBatch,
   users: AppUser[] = [],
+  customers: Customer[] = [],
 ): void {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -22,7 +23,12 @@ export function downloadQuotationPdf(
   const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
   const margin = 14;
   const contentWidth = pageWidth - margin * 2;
-  const effectiveTopDays = rfq.topDays ?? 30;
+  const matchedCustomer = customers.find(
+    (c) =>
+      c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+      c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+  );
+  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
 
   const batchItems = rfq.items.filter((i) => batch.itemIds.includes(i.id));
   const validityDates = batchItems
@@ -94,53 +100,93 @@ export function downloadQuotationPdf(
   doc.line(margin, y, pageWidth - margin, y);
   y += 6;
 
-  // === CUSTOMER & COMMERCIAL PIC TWO-COLUMN CARD ===
-  const boxHeight = 32;
+  // === CUSTOMER & COMMERCIAL PIC TWO-COLUMN CARD (AUTO-WRAPPED) ===
+  const colLeftX = margin + 4;
+  const colMid = margin + contentWidth / 2 + 2;
+  const leftMaxW = contentWidth / 2 - 8;
+  const rightMaxW = pageWidth - margin - colMid - 4;
+  const lineH = 3.8;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  const custNameLines = doc.splitTextToSize(rfq.customerName || '-', leftMaxW).slice(0, 2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  const addressLines = doc.splitTextToSize(rfq.customerAddress || '-', leftMaxW).slice(0, 2);
+  const attnLines = doc.splitTextToSize(`Attention: ${rfq.customerPicEmail}`, leftMaxW).slice(0, 2);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  const projectTitleLines = doc.splitTextToSize(rfq.title || '-', rightMaxW).slice(0, 2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  const salesRepLines = doc.splitTextToSize(
+    `Sales Rep: ${rfq.salesName} (${rfq.salesEmail})`,
+    rightMaxW,
+  );
+  const salesAdminLines = salesAdminUser
+    ? doc.splitTextToSize(
+        `Sales Admin PIC: ${salesAdminUser.name} (${salesAdminUser.email})`,
+        rightMaxW,
+      )
+    : [];
+  const topLineText = `Terms of Payment: TOP ${effectiveTopDays} Days · Currency: IDR`;
+
+  const leftBodyHeight =
+    custNameLines.length * 4.2 + addressLines.length * lineH + attnLines.length * lineH + 4;
+  const rightBodyHeight =
+    projectTitleLines.length * 4.2 +
+    salesRepLines.length * lineH +
+    (salesAdminLines.length > 0 ? salesAdminLines.length * lineH + 1 : 0) +
+    lineH +
+    4.5;
+  const boxHeight = Math.max(32, 10 + Math.max(leftBodyHeight, rightBodyHeight) + 3);
+
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.roundedRect(margin, y, contentWidth, boxHeight, 2, 2, 'FD');
 
-  const colMid = margin + contentWidth / 2 + 2;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(100, 116, 139);
-  doc.text('PREPARED FOR (CUSTOMER)', margin + 4, y + 5.5);
+  doc.text('PREPARED FOR (CUSTOMER)', colLeftX, y + 5.5);
   doc.text('COMMERCIAL & ACCOUNT CONTACTS', colMid, y + 5.5);
 
+  // Left column text
+  let ly = y + 11;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(rfq.customerName, margin + 4, y + 11);
+  doc.text(custNameLines, colLeftX, ly);
+  ly += custNameLines.length * 4.2 + 0.8;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(51, 65, 85);
-  const addressLines = doc.splitTextToSize(rfq.customerAddress || '-', contentWidth / 2 - 10);
-  doc.text(addressLines.slice(0, 2), margin + 4, y + 15.5);
-  doc.text(`Attention: ${rfq.customerPicEmail}`, margin + 4, y + 26.5);
+  doc.text(addressLines, colLeftX, ly);
+  ly += addressLines.length * lineH + 1.2;
+  doc.text(attnLines, colLeftX, ly);
 
+  // Right column text
+  let ry = y + 11;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
-  const projectTitleLines = doc.splitTextToSize(rfq.title, contentWidth / 2 - 8);
-  doc.text(projectTitleLines[0] || rfq.title, colMid, y + 11);
+  doc.text(projectTitleLines, colMid, ry);
+  ry += projectTitleLines.length * 4.2 + 0.8;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(51, 65, 85);
-  doc.text(`Sales Rep: ${rfq.salesName} (${rfq.salesEmail})`, colMid, y + 16.5);
-  if (salesAdminUser) {
-    doc.text(
-      `Sales Admin PIC: ${salesAdminUser.name} (${salesAdminUser.email})`,
-      colMid,
-      y + 21.5,
-    );
+  doc.text(salesRepLines, colMid, ry);
+  ry += salesRepLines.length * lineH + 1;
+  if (salesAdminLines.length > 0) {
+    doc.text(salesAdminLines, colMid, ry);
+    ry += salesAdminLines.length * lineH + 1;
   }
-  doc.text(
-    `Terms of Payment: TOP ${effectiveTopDays} Days · Currency: IDR`,
-    colMid,
-    y + 26.5,
-  );
+  doc.text(topLineText, colMid, ry);
 
   y += boxHeight + 7;
 

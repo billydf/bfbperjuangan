@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -9,7 +9,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { AppUser, ItemPricingStatus, RFQ, RfqAttachment, RfqItem, ShippingType } from '../types/rfq';
+import { INITIAL_CUSTOMERS } from '../data/seedData';
+import { AppUser, Customer, ItemPricingStatus, RFQ, RfqAttachment, RfqItem, ShippingType } from '../types/rfq';
 import {
   calculateCofPercent,
   computeLinePricing,
@@ -20,12 +21,12 @@ import {
   getOffsetIsoDate,
 } from '../utils/formatters';
 import { ReferenceImageLink } from './ReferenceImageModal';
-import { RfqSlaBadge, RfqSlaCell } from './RfqSlaBadge';
 import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface ProductPricingModalProps {
   rfq: RFQ;
   currentUser: AppUser;
+  customers?: Customer[];
   onClose: () => void;
   onAcceptRfq?: (rfqId: string) => Promise<void> | void;
   onSaveAndReturnToSales: (rfqId: string, updatedItems: RfqItem[]) => void;
@@ -34,18 +35,19 @@ interface ProductPricingModalProps {
 export function ProductPricingModal({
   rfq,
   currentUser,
+  customers = INITIAL_CUSTOMERS,
   onClose,
   onAcceptRfq,
   onSaveAndReturnToSales,
 }: ProductPricingModalProps) {
   const assignedCategories = currentUser.assignedCategories ?? [];
   const defaultValidity = getOffsetIsoDate(14);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const matchedCustomer = customers.find(
+    (c) =>
+      c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+      c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+  );
+  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
 
   const [items, setItems] = useState<RfqItem[]>(() =>
     rfq.items.map((item) => {
@@ -222,7 +224,7 @@ export function ProductPricingModal({
         item.markupPercent ??
         item.requestedMarginPercent ??
         getMinMarginPercent(item.category);
-      const cofPct = calculateCofPercent(rfq.topDays, item.category);
+      const cofPct = calculateCofPercent(effectiveTopDays, item.category);
       const pricing = computeLinePricing({
         cogsIdr: item.cogsIdr || 0,
         quantity: item.quantity || 1,
@@ -276,8 +278,8 @@ export function ProductPricingModal({
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end">
       <div className="bg-white w-full max-w-4xl h-full flex flex-col border-l border-slate-200 shadow-2xl overflow-hidden">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-4">
+        {/* Compact Header */}
+        <div className="px-6 py-3.5 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
@@ -285,7 +287,7 @@ export function ProductPricingModal({
               </span>
               <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-xs font-sans font-medium text-amber-800">
-                TOP {rfq.topDays ?? 30} Days
+                TOP {effectiveTopDays} Days
               </span>
               {(rfq.negotiationRound ?? 0) > 0 && (
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-orange-200 bg-orange-50 text-xs font-medium text-orange-800">
@@ -293,43 +295,14 @@ export function ProductPricingModal({
                 </span>
               )}
             </div>
-            <h2 className="text-xl font-bold text-slate-900 mt-1.5 break-words">{rfq.title}</h2>
-            <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+            <h2 className="text-xl font-bold text-slate-900 mt-1 break-words">{rfq.title}</h2>
+            <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
               <span className="font-medium text-slate-700">{rfq.customerName}</span>
               <span aria-hidden="true">·</span>
               <span>Sales: {rfq.salesName}</span>
               <span className="truncate max-w-full" title={rfq.salesEmail}>
                 ({rfq.salesEmail})
               </span>
-            </div>
-            <div className="mt-2.5 bg-white border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-slate-500 mb-0.5">
-                  SLA Accept (24h)
-                </div>
-                <RfqSlaCell
-                  rfq={rfq}
-                  nowMs={nowMs}
-                  scopedCategories={assignedCategories}
-                />
-              </div>
-              {hasUnacceptedMyItems && onAcceptRfq && (
-                <button
-                  type="button"
-                  disabled={isAccepting}
-                  onClick={() => void handleAcceptClick()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>
-                    {isAccepting
-                      ? 'Accepting...'
-                      : rfq.status === 'Submitted'
-                      ? 'Accept RFQ'
-                      : 'Accept Item'}
-                  </span>
-                </button>
-              )}
             </div>
             {rfq.referenceImageName && rfq.referenceImageUrl && (
               <div className="mt-2">
@@ -343,14 +316,33 @@ export function ProductPricingModal({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close pricing workspace"
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {hasUnacceptedMyItems && onAcceptRfq && (
+              <button
+                type="button"
+                disabled={isAccepting}
+                onClick={() => void handleAcceptClick()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  {isAccepting
+                    ? 'Accepting...'
+                    : rfq.status === 'Submitted'
+                    ? 'Accept RFQ'
+                    : 'Accept Item'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close pricing workspace"
+              className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Form Body */}
@@ -481,18 +473,6 @@ export function ProductPricingModal({
                     </div>
                   </div>
 
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-slate-600">
-                      Item Acceptance SLA (24h):
-                    </span>
-                    <RfqSlaBadge
-                      createdAt={rfq.createdAt}
-                      acceptedAt={item.acceptedAt}
-                      acceptedBy={item.acceptedBy ?? item.assignedPicName}
-                      nowMs={nowMs}
-                    />
-                  </div>
-
                   {item.referenceImageName && item.referenceImageUrl && (
                     <div className="flex flex-wrap items-center gap-2 bg-blue-50/50 border border-blue-100 rounded-lg px-3 py-2">
                       <ReferenceImageLink
@@ -573,17 +553,17 @@ export function ProductPricingModal({
                             />
                           </div>
 
-                          {/* COGS & Price Valid Until & Software + Supplier CBD Checkboxes */}
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                          {/* COGS & Price Valid Until & Item Options */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
                             <div className="min-w-0">
-                              <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                              <div className="h-6 flex items-center gap-2 mb-1 min-w-0">
                                 <label
                                   htmlFor={`cogs-input-${item.id}`}
-                                  className="block text-xs font-medium text-slate-700"
+                                  className="text-xs font-medium text-slate-700 whitespace-nowrap"
                                 >
-                                  Unit COGS (IDR - Exclude PPN) <span className="text-rose-600">*</span>
+                                  Unit COGS (IDR) <span className="text-rose-600">*</span>
                                 </label>
-                                <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full border bg-amber-50 text-amber-800 border-amber-200">
+                                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full border bg-amber-50 text-amber-800 border-amber-200 whitespace-nowrap shrink-0">
                                   Excl. PPN
                                 </span>
                               </div>
@@ -600,65 +580,78 @@ export function ProductPricingModal({
                                     Math.max(0, Number.parseInt(e.target.value, 10) || 0),
                                   )
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
-                              <div className="text-xs font-sans text-slate-500 mt-1 tabular-nums">
-                                {formatIdr(item.cogsIdr)} / unit (Excl. PPN) · Total{' '}
+                              <div className="text-xs font-sans text-slate-600 mt-1.5 tabular-nums">
+                                {formatIdr(item.cogsIdr)} / unit · Total{' '}
                                 {formatIdr(item.cogsIdr * item.quantity)}
                               </div>
-                              <div className="mt-1.5 rounded-md bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 text-xs text-blue-900 leading-snug">
-                                Input base unit cost excluding PPN (VAT). PPN will be calculated by Sales Admin during Quotation generation.
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Excludes PPN — calculated by Sales Admin
                               </div>
                             </div>
 
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-slate-700 mb-1">
-                                Price Valid Until <span className="text-rose-600">*</span>
-                              </label>
+                              <div className="h-6 flex items-center mb-1 min-w-0">
+                                <label
+                                  htmlFor={`valid-until-input-${item.id}`}
+                                  className="text-xs font-medium text-slate-700 whitespace-nowrap"
+                                >
+                                  Price Valid Until <span className="text-rose-600">*</span>
+                                </label>
+                              </div>
                               <input
+                                id={`valid-until-input-${item.id}`}
                                 type="date"
                                 value={item.priceValidUntil}
                                 onChange={(e) =>
                                   handleFieldChange(item.id, 'priceValidUntil', e.target.value)
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
-                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
                                 <span className="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 font-sans font-medium tabular-nums">
                                   Sales Margin: {(item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category))}%
                                 </span>
                                 <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-sans font-medium tabular-nums">
-                                  CoF: {calculateCofPercent(rfq.topDays, item.category).toFixed(2)}%
+                                  CoF: {calculateCofPercent(effectiveTopDays, item.category).toFixed(2)}%
                                 </span>
                               </div>
                             </div>
 
-                            <div className="space-y-2.5 pt-2 min-w-0">
-                              <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.isNonPhysical}
-                                  onChange={(e) =>
-                                    handleToggleNonPhysical(item.id, e.target.checked)
-                                  }
-                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                                />
-                                <span>
-                                  Software / Digital License (Non-Physical)
-                                  {isCloud ? ' — Cloud' : ''}
+                            <div className="min-w-0">
+                              <div className="h-6 flex items-center mb-1 min-w-0">
+                                <span className="text-xs font-medium text-slate-700 whitespace-nowrap">
+                                  Item Options
                                 </span>
-                              </label>
-                              <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(item.supplierCbd)}
-                                  onChange={(e) =>
-                                    handleFieldChange(item.id, 'supplierCbd', e.target.checked)
-                                  }
-                                  className="rounded border-slate-300 text-purple-600 focus:ring-purple-600"
-                                />
-                                <span>Supplier CBD (Cash Before Delivery)</span>
-                              </label>
+                              </div>
+                              <div className="min-h-10 flex flex-col justify-center gap-1.5">
+                                <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.isNonPhysical}
+                                    onChange={(e) =>
+                                      handleToggleNonPhysical(item.id, e.target.checked)
+                                    }
+                                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                  />
+                                  <span>
+                                    Software / Digital License (Non-Physical)
+                                    {isCloud ? ' — Cloud' : ''}
+                                  </span>
+                                </label>
+                                <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(item.supplierCbd)}
+                                    onChange={(e) =>
+                                      handleFieldChange(item.id, 'supplierCbd', e.target.checked)
+                                    }
+                                    className="rounded border-slate-300 text-purple-600 focus:ring-purple-600"
+                                  />
+                                  <span>Supplier CBD (Cash Before Delivery)</span>
+                                </label>
+                              </div>
                             </div>
                           </div>
 

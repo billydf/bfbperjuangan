@@ -49,6 +49,7 @@ import {
 import {
   AppNotification,
   AppUser,
+  Customer,
   ProductCategoryConfig,
   QuotationBatch,
   QuotationRequest,
@@ -102,6 +103,7 @@ export default function App() {
   const [categoryConfigs, setCategoryConfigs] = useState<ProductCategoryConfig[]>(() =>
     loadFromStorage(STORAGE_KEYS.categories, () => INITIAL_PRODUCT_CATEGORIES),
   );
+  const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
   const [webhookSettings, setWebhookSettings] = useState<TeamsWebhookSettings>(() =>
     loadFromStorage(STORAGE_KEYS.webhooks, () => EMPTY_WEBHOOK_SETTINGS),
   );
@@ -144,6 +146,7 @@ export default function App() {
       setUsers([]);
       setRfqs([]);
       setCategoryConfigs(res.categoryConfigs ?? []);
+      if (res.customers && res.customers.length > 0) setCustomers(res.customers);
       setWebhookSettings(res.webhookSettings ?? EMPTY_WEBHOOK_SETTINGS);
       setRfqDataVersion((v) => v + 1);
       return;
@@ -152,6 +155,9 @@ export default function App() {
     if (res.users) setUsers(res.users);
     if (res.categoryConfigs && res.categoryConfigs.length > 0) {
       setCategoryConfigs(res.categoryConfigs);
+    }
+    if (res.customers && res.customers.length > 0) {
+      setCustomers(res.customers);
     }
     if (res.rfqs) setRfqs(res.rfqs);
     if (res.webhookSettings) setWebhookSettings(res.webhookSettings);
@@ -364,6 +370,7 @@ export default function App() {
     setNotifications(buildSeedNotifications());
     setUsers(ALL_USERS);
     setCategoryConfigs(INITIAL_PRODUCT_CATEGORIES);
+    setCustomers(INITIAL_CUSTOMERS);
     setSalesStatusFilter('All');
     setProductStatusFilter('All');
     setSelectedRfqId(null);
@@ -444,20 +451,42 @@ export default function App() {
     }
   };
 
+  const resolveRfqTopDays = useCallback(
+    (rfq: Pick<RFQ, 'topDays' | 'customerId' | 'customerName'>): number => {
+      const matched = customers.find(
+        (c) =>
+          c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+          c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+      );
+      return Number(rfq.topDays ?? matched?.topDays ?? 30);
+    },
+    [customers],
+  );
+
   const handleCreateRfq = async (newRfq: RFQ): Promise<void> => {
-    setRfqs((prev) => [newRfq, ...prev]);
-    await upsertRfqAndItemsInDb(newRfq);
+    const authoritativeTopDays = resolveRfqTopDays(newRfq);
+    const normalizedRfq: RFQ = {
+      ...newRfq,
+      topDays: authoritativeTopDays,
+      items: newRfq.items.map((item) => ({
+        ...item,
+        cofPercent: calculateCofPercent(authoritativeTopDays, item.category),
+      })),
+    };
+
+    setRfqs((prev) => [normalizedRfq, ...prev]);
+    await upsertRfqAndItemsInDb(normalizedRfq);
     setRfqDataVersion((v) => v + 1);
     await sendTeamsNotification({
       event: 'RFQ_CREATED',
       webhooks: webhookSettings,
-      rfq: newRfq,
+      rfq: normalizedRfq,
       users,
       categoryConfigs,
     });
 
     const recipientIds = new Set<string>();
-    for (const item of newRfq.items) {
+    for (const item of normalizedRfq.items) {
       for (const pic of getPicRecipientsForCategory(item.category, users)) {
         recipientIds.add(pic.id);
       }
@@ -467,10 +496,10 @@ export default function App() {
     const alerts: AppNotification[] = Array.from(recipientIds).map((uid, idx) => ({
       id: `notif-${Date.now()}-${idx}`,
       recipientUserId: uid,
-      rfqId: newRfq.id,
-      rfqNumber: newRfq.rfqNumber,
+      rfqId: normalizedRfq.id,
+      rfqNumber: normalizedRfq.rfqNumber,
       title: 'New Incoming RFQ',
-      message: `${newRfq.salesName} (${newRfq.salesSector}) submitted "${newRfq.title}" for ${newRfq.customerName}.`,
+      message: `${normalizedRfq.salesName} (${normalizedRfq.salesSector}) submitted "${normalizedRfq.title}" for ${normalizedRfq.customerName}.`,
       createdAt: now,
       read: false,
       type: 'new_rfq',
@@ -874,17 +903,33 @@ export default function App() {
       includeTaxPpn: payload.includeTaxPpn,
     };
 
+    const authoritativeTopDays = resolveRfqTopDays(target);
     const configMap = new Map(payload.itemConfigs.map((c) => [c.itemId, c]));
     const nextItems = target.items.map((item) => {
       const cfg = configMap.get(item.id);
       if (!cfg) return item;
+      const cofPct = calculateCofPercent(authoritativeTopDays, item.category);
+      const ship = isItemDropshipOrNonPhysical(item)
+        ? 0
+        : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+      const breakdown = computeLinePricing({
+        cogsIdr: item.cogsIdr || 0,
+        quantity: item.quantity || 1,
+        marginPercent: cfg.requestedMarginPercent,
+        cofPercent: cofPct,
+        shippingCostIdr: ship,
+      });
       return {
         ...item,
         requestedMarginPercent: cfg.requestedMarginPercent,
         targetMarginAmountIdr: cfg.targetMarginAmountIdr,
+        marginAmountIdr: breakdown.marginAmount,
+        cofPercent: cofPct,
+        cofAmountIdr: breakdown.cofAmount,
         salesAdminRequestNote: cfg.salesNote,
         markupPercent: cfg.requestedMarginPercent,
-        sellingPriceIdr: (item.cogsIdr || 0) + cfg.targetMarginAmountIdr,
+        sellingPriceIdr: breakdown.unitSellingPrice,
+        finalLineTotalIdr: breakdown.lineTotalWithShipping,
       };
     });
 
@@ -1102,9 +1147,9 @@ export default function App() {
       prev.map((r) => {
         if (r.id !== rfqId) return r;
 
-        const topDays = r.topDays ?? 30;
+        const topDays = resolveRfqTopDays(r);
         const nextItems = updatedItems.map((item) => {
-          const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+          const cofPct = calculateCofPercent(topDays, item.category);
           const marginPct =
             item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
           const ship = isItemDropshipOrNonPhysical(item)
@@ -1291,11 +1336,11 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
-    const topDays = target.topDays ?? 30;
+    const topDays = resolveRfqTopDays(target);
     const recalculatedItems = updatedItems.map((item) => {
       const marginPct =
         item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
-      const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+      const cofPct = calculateCofPercent(topDays, item.category);
       const ship = isItemDropshipOrNonPhysical(item)
         ? 0
         : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
@@ -1451,7 +1496,7 @@ export default function App() {
     const now = new Date().toISOString();
     const nextRfqNumber = generateNextRfqNumber(rfqs, today);
     const estDate = getOffsetIsoDate(2);
-    const topDays = sourceRfq.topDays ?? 30;
+    const topDays = resolveRfqTopDays(sourceRfq);
 
     const clonedItems: RfqItem[] = sourceRfq.items.map((item, idx) => ({
       ...item,
@@ -2075,6 +2120,7 @@ export default function App() {
               currentUser={currentUser}
               allRfqs={rfqs}
               users={users}
+              customers={customers}
               activeTab={salesAdminTab}
               selectedRequestId={selectedSalesAdminRequestId}
               onSelectRequestId={(reqId) => {
@@ -2207,6 +2253,7 @@ export default function App() {
         <SalesRfqModal
           rfq={selectedRfq}
           users={users}
+          customers={customers}
           categoryConfigs={categoryConfigs}
           onClose={() => setSelectedRfqId(null)}
           onSaveEditedRfq={handleSaveEditedRfq}
@@ -2226,6 +2273,7 @@ export default function App() {
         <ProductPricingModal
           rfq={selectedRfq}
           currentUser={currentUser}
+          customers={customers}
           onClose={() => setSelectedRfqId(null)}
           onAcceptRfq={handleAcceptRfq}
           onSaveAndReturnToSales={handlePicSavePricing}
@@ -2237,6 +2285,7 @@ export default function App() {
           rfq={selectedRfq}
           currentUser={currentUser}
           categoryConfigs={categoryConfigs}
+          customers={customers}
           onClose={() => setSelectedRfqId(null)}
         />
       )}

@@ -17,7 +17,7 @@ import {
   UserRole,
   UserStatus,
 } from '../types/rfq';
-import { UnifiedStatusFilter } from '../utils/formatters';
+import { calculateCofPercent, UnifiedStatusFilter } from '../utils/formatters';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 // Selective column lists to minimize Supabase free-tier egress (avoid select('*') on list views)
@@ -595,8 +595,12 @@ function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
   };
 }
 
-function mapRfqItemToDbItem(rfqId: string, item: RfqItem): DbRfqItem {
+function mapRfqItemToDbItem(rfqId: string, item: RfqItem, rfqTopDays?: number): DbRfqItem {
   const isDropship = Boolean(item.isDropship || item.shippingType === 'DIRECT_DROPSHIP');
+  const resolvedCofPct =
+    item.cofPercent != null
+      ? Number(item.cofPercent)
+      : calculateCofPercent(rfqTopDays ?? 30, item.category);
   return {
     id: item.id,
     rfq_id: rfqId,
@@ -628,7 +632,7 @@ function mapRfqItemToDbItem(rfqId: string, item: RfqItem): DbRfqItem {
     final_margin: Number(item.markupPercent ?? item.requestedMarginPercent ?? 0),
     target_margin_amount_idr: Number(item.targetMarginAmountIdr ?? 0),
     margin_amount_idr: Number(item.marginAmountIdr ?? item.targetMarginAmountIdr ?? 0),
-    cof_percent: Number(item.cofPercent ?? 0),
+    cof_percent: resolvedCofPct,
     cof_amount_idr: Number(item.cofAmountIdr ?? 0),
     sales_admin_request_note: item.salesAdminRequestNote ?? null,
     shipping_rate_per_kg_idr: Number(item.shippingRatePerKgIdr ?? 0),
@@ -704,21 +708,118 @@ function mapRfqToDbRfq(rfq: RFQ): DbRfq {
   };
 }
 
+function buildCustomerLookup(rows: DbCustomer[]): {
+  customers: Customer[];
+  lookup: Map<string, Customer>;
+} {
+  const lookup = new Map<string, Customer>();
+  const customers: Customer[] = [];
+  for (const row of rows) {
+    const mapped = mapDbCustomerToCustomer(row);
+    customers.push(mapped);
+    if (row.id) lookup.set(row.id.toLowerCase(), mapped);
+    if (row.company_code) lookup.set(row.company_code.toLowerCase(), mapped);
+    if (mapped.companyName) lookup.set(mapped.companyName.trim().toLowerCase(), mapped);
+  }
+  return { customers, lookup };
+}
+
+async function fetchCustomersLookupFromDb(): Promise<{
+  customers: Customer[];
+  lookup: Map<string, Customer>;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    const fallbackLookup = new Map<string, Customer>();
+    for (const c of INITIAL_CUSTOMERS) {
+      fallbackLookup.set(c.id.toLowerCase(), c);
+      fallbackLookup.set(c.companyName.trim().toLowerCase(), c);
+    }
+    return { customers: INITIAL_CUSTOMERS, lookup: fallbackLookup };
+  }
+
+  try {
+    let { data, error } = await supabase
+      .from('customers')
+      .select('id,company_code,company_name,address,pic_email,top_days')
+      .order('company_name', { ascending: true });
+
+    if (error && /top_days/i.test(error.message)) {
+      const retry = await supabase
+        .from('customers')
+        .select('id,company_code,company_name,address,pic_email')
+        .order('company_name', { ascending: true });
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
+
+    if (error || !data || data.length === 0) {
+      const fallbackLookup = new Map<string, Customer>();
+      for (const c of INITIAL_CUSTOMERS) {
+        fallbackLookup.set(c.id.toLowerCase(), c);
+        fallbackLookup.set(c.companyName.trim().toLowerCase(), c);
+      }
+      return { customers: INITIAL_CUSTOMERS, lookup: fallbackLookup };
+    }
+
+    return buildCustomerLookup(data as DbCustomer[]);
+  } catch {
+    const fallbackLookup = new Map<string, Customer>();
+    for (const c of INITIAL_CUSTOMERS) {
+      fallbackLookup.set(c.id.toLowerCase(), c);
+      fallbackLookup.set(c.companyName.trim().toLowerCase(), c);
+    }
+    return { customers: INITIAL_CUSTOMERS, lookup: fallbackLookup };
+  }
+}
+
+function extractMissingColumn(errorMessage: string, candidateColumns: string[]): string | null {
+  for (const col of candidateColumns) {
+    const pattern = new RegExp(`['"\\.]${col}(?:['"\\s]|$)`, 'i');
+    if (pattern.test(errorMessage)) return col;
+  }
+  return null;
+}
+
 function mapDbRfqToRfq(
   row: DbRfq,
   items: RfqItem[],
   customerLookup: Map<string, Customer>,
   userLookupByEmail: Map<string, AppUser>,
 ): RFQ {
-  const matchedCustomer = row.customer_id ? customerLookup.get(row.customer_id) : undefined;
-  const seedCustomerMatch = row.customer_id
-    ? INITIAL_CUSTOMERS.find((c) => c.id.toLowerCase() === row.customer_id?.toLowerCase())
-    : undefined;
+  const custIdKey = row.customer_id?.trim().toLowerCase() ?? '';
+  const custNameKey = row.customer_name?.trim().toLowerCase() ?? '';
+  const matchedCustomer =
+    (custIdKey ? customerLookup.get(custIdKey) : undefined) ??
+    (custNameKey ? customerLookup.get(custNameKey) : undefined);
+  const seedCustomerMatch =
+    (custIdKey
+      ? INITIAL_CUSTOMERS.find((c) => c.id.toLowerCase() === custIdKey)
+      : undefined) ??
+    (custNameKey
+      ? INITIAL_CUSTOMERS.find((c) => c.companyName.trim().toLowerCase() === custNameKey)
+      : undefined);
   const matchedSales = userLookupByEmail.get(row.sales_email.toLowerCase());
   const quotations = Array.isArray(row.quotations) ? row.quotations : [];
   const latestBatch = quotations[quotations.length - 1];
   const quotationRequests = Array.isArray(row.quotation_requests) ? row.quotation_requests : [];
   const latestReq = quotationRequests[quotationRequests.length - 1];
+
+  const effectiveTopDays =
+    row.top_days != null
+      ? Number(row.top_days)
+      : matchedCustomer?.topDays ?? seedCustomerMatch?.topDays ?? 30;
+
+  const syncedItems = items.map((item) => {
+    const expectedCof = calculateCofPercent(effectiveTopDays, item.category);
+    const syncedCof =
+      item.cofPercent == null || Math.abs(item.cofPercent - expectedCof) > 0.001
+        ? expectedCof
+        : item.cofPercent;
+    return {
+      ...item,
+      cofPercent: syncedCof,
+    };
+  });
 
   return {
     id: row.id,
@@ -735,10 +836,7 @@ function mapDbRfqToRfq(
     customerName: row.customer_name || matchedCustomer?.companyName || 'Corporate Customer',
     customerAddress: row.customer_address || matchedCustomer?.address || '',
     customerPicEmail: row.customer_pic_email || matchedCustomer?.picEmail || '',
-    topDays:
-      row.top_days != null
-        ? Number(row.top_days)
-        : matchedCustomer?.topDays ?? seedCustomerMatch?.topDays ?? 30,
+    topDays: effectiveTopDays,
     parentRfqId: row.parent_rfq_id ?? undefined,
     negotiationRound:
       row.negotiation_round != null ? Number(row.negotiation_round) : undefined,
@@ -768,7 +866,7 @@ function mapDbRfqToRfq(
     quotations,
     referenceImageName: row.reference_image_name ?? undefined,
     referenceImageUrl: row.reference_image_url ?? undefined,
-    items,
+    items: syncedItems,
   };
 }
 
@@ -791,7 +889,37 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
   }
 
   try {
-    const [usersRes, catsRes, initialRfqsRes, settingsRes] = await Promise.all([
+    const selectRfqColumns = async (initialCols: string) => {
+      let cols = initialCols.split(',');
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const res = await supabase!
+          .from('rfqs')
+          .select(cols.join(','))
+          .order('created_at', { ascending: false })
+          .range(0, 199);
+        if (!res.error) return res;
+        const missing = extractMissingColumn(res.error.message, cols);
+        if (missing) {
+          cols = cols.filter((c) => c !== missing);
+          continue;
+        }
+        if (/column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(res.error.message)) {
+          return supabase!
+            .from('rfqs')
+            .select(LEGACY_RFQ_SUMMARY_COLUMNS)
+            .order('created_at', { ascending: false })
+            .range(0, 199);
+        }
+        return res;
+      }
+      return supabase!
+        .from('rfqs')
+        .select(LEGACY_RFQ_SUMMARY_COLUMNS)
+        .order('created_at', { ascending: false })
+        .range(0, 199);
+    };
+
+    const [usersRes, catsRes, rfqsRes, settingsRes, customerBundle] = await Promise.all([
       supabase
         .from('app_users')
         .select(
@@ -802,27 +930,10 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
         .from('product_categories')
         .select('id,name,product_group,sector_access,restricted_sector')
         .order('name', { ascending: true }),
-      supabase
-        .from('rfqs')
-        .select(RFQ_SUMMARY_COLUMNS)
-        .order('created_at', { ascending: false })
-        .range(0, 199),
+      selectRfqColumns(RFQ_SUMMARY_COLUMNS),
       supabase.from('system_settings').select('key,value'),
+      fetchCustomersLookupFromDb(),
     ]);
-
-    let rfqsRes = initialRfqsRes;
-    if (
-      rfqsRes.error &&
-      /column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(
-        rfqsRes.error.message,
-      )
-    ) {
-      rfqsRes = await supabase
-        .from('rfqs')
-        .select(LEGACY_RFQ_SUMMARY_COLUMNS)
-        .order('created_at', { ascending: false })
-        .range(0, 199);
-    }
 
     const firstError =
       usersRes.error ||
@@ -843,20 +954,28 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
 
     let itemRows: DbRfqItem[] = [];
     if (rfqIds.length > 0) {
+      let itemCols = RFQ_ITEM_SUMMARY_COLUMNS.split(',');
       let itemsRes = await supabase
         .from('rfq_items')
-        .select(RFQ_ITEM_SUMMARY_COLUMNS)
+        .select(itemCols.join(','))
         .in('rfq_id', rfqIds);
-      if (
-        itemsRes.error &&
-        /column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(
-          itemsRes.error.message,
-        )
-      ) {
-        itemsRes = await supabase
-          .from('rfq_items')
-          .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
-          .in('rfq_id', rfqIds);
+      for (let attempt = 0; attempt < 10 && itemsRes.error; attempt += 1) {
+        const missing = extractMissingColumn(itemsRes.error.message, itemCols);
+        if (missing) {
+          itemCols = itemCols.filter((c) => c !== missing);
+          itemsRes = await supabase
+            .from('rfq_items')
+            .select(itemCols.join(','))
+            .in('rfq_id', rfqIds);
+          continue;
+        }
+        if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(itemsRes.error.message)) {
+          itemsRes = await supabase
+            .from('rfq_items')
+            .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
+            .in('rfq_id', rfqIds);
+        }
+        break;
       }
       if (itemsRes.error) {
         return {
@@ -871,7 +990,6 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
     const mappedUsers = ((usersRes.data ?? []) as DbAppUser[]).map(mapDbUserToAppUser);
     const mappedCats = ((catsRes.data ?? []) as DbProductCategory[]).map(mapDbCategoryToConfig);
 
-    const customerLookup = new Map<string, Customer>();
     const userLookupByEmail = new Map(mappedUsers.map((u) => [u.email.toLowerCase(), u]));
 
     const itemsByRfqId = new Map<string, RfqItem[]>();
@@ -883,7 +1001,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
     }
 
     const mappedRfqs = rfqRows.map((r) =>
-      mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], customerLookup, userLookupByEmail),
+      mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], customerBundle.lookup, userLookupByEmail),
     );
 
     const webhookSettings: TeamsWebhookSettings = { ...EMPTY_WEBHOOK_SETTINGS };
@@ -899,6 +1017,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       isEmpty: mappedUsers.length === 0,
       users: mappedUsers,
       categoryConfigs: mappedCats,
+      customers: customerBundle.customers,
       rfqs: mappedRfqs,
       webhookSettings,
     };
@@ -1025,17 +1144,25 @@ export async function fetchPaginatedRfqsFromDb(
       return query.order('updated_at', { ascending: false }).range(from, to);
     };
 
-    let { data, count, error } = await buildRfqQuery(RFQ_SUMMARY_COLUMNS);
-    if (
-      error &&
-      /column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(
-        error.message,
-      )
-    ) {
-      const retry = await buildRfqQuery(LEGACY_RFQ_SUMMARY_COLUMNS);
-      data = retry.data;
-      count = retry.count;
-      error = retry.error;
+    let rfqCols = RFQ_SUMMARY_COLUMNS.split(',');
+    let { data, count, error } = await buildRfqQuery(rfqCols.join(','));
+    for (let attempt = 0; attempt < 8 && error; attempt += 1) {
+      const missing = extractMissingColumn(error.message, rfqCols);
+      if (missing) {
+        rfqCols = rfqCols.filter((c) => c !== missing);
+        const retry = await buildRfqQuery(rfqCols.join(','));
+        data = retry.data;
+        count = retry.count;
+        error = retry.error;
+        continue;
+      }
+      if (/column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(error.message)) {
+        const retry = await buildRfqQuery(LEGACY_RFQ_SUMMARY_COLUMNS);
+        data = retry.data;
+        count = retry.count;
+        error = retry.error;
+      }
+      break;
     }
 
     if (error) {
@@ -1046,37 +1173,48 @@ export async function fetchPaginatedRfqsFromDb(
     const rfqIds = rfqRows.map((r) => r.id);
 
     const itemsByRfqId = new Map<string, RfqItem[]>();
-    if (rfqIds.length > 0) {
-      let itemRes = await supabase
-        .from('rfq_items')
-        .select(RFQ_ITEM_SUMMARY_COLUMNS)
-        .in('rfq_id', rfqIds);
-      if (
-        itemRes.error &&
-        /column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(
-          itemRes.error.message,
-        )
-      ) {
-        itemRes = await supabase
+    const [customerBundle] = await Promise.all([
+      fetchCustomersLookupFromDb(),
+      (async () => {
+        if (rfqIds.length === 0) return;
+        let itemCols = RFQ_ITEM_SUMMARY_COLUMNS.split(',');
+        let itemRes = await supabase!
           .from('rfq_items')
-          .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
+          .select(itemCols.join(','))
           .in('rfq_id', rfqIds);
-      }
-      if (itemRes.error) {
-        return { ok: false, rows: [], totalCount: 0, error: itemRes.error.message };
-      }
-      for (const rawItem of (itemRes.data ?? []) as unknown as DbRfqItem[]) {
-        const mapped = mapDbItemToRfqItem(rawItem);
-        const list = itemsByRfqId.get(rawItem.rfq_id) ?? [];
-        list.push(mapped);
-        itemsByRfqId.set(rawItem.rfq_id, list);
-      }
-    }
+        for (let attempt = 0; attempt < 10 && itemRes.error; attempt += 1) {
+          const missing = extractMissingColumn(itemRes.error.message, itemCols);
+          if (missing) {
+            itemCols = itemCols.filter((c) => c !== missing);
+            itemRes = await supabase!
+              .from('rfq_items')
+              .select(itemCols.join(','))
+              .in('rfq_id', rfqIds);
+            continue;
+          }
+          if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(itemRes.error.message)) {
+            itemRes = await supabase!
+              .from('rfq_items')
+              .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
+              .in('rfq_id', rfqIds);
+          }
+          break;
+        }
+        if (itemRes.error) {
+          throw new Error(itemRes.error.message);
+        }
+        for (const rawItem of (itemRes.data ?? []) as unknown as DbRfqItem[]) {
+          const mapped = mapDbItemToRfqItem(rawItem);
+          const list = itemsByRfqId.get(rawItem.rfq_id) ?? [];
+          list.push(mapped);
+          itemsByRfqId.set(rawItem.rfq_id, list);
+        }
+      })(),
+    ]);
 
-    const emptyCustomers = new Map<string, Customer>();
     const emptyUsers = new Map<string, AppUser>();
     const mappedRfqs = rfqRows.map((r) =>
-      mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], emptyCustomers, emptyUsers),
+      mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], customerBundle.lookup, emptyUsers),
     );
 
     return {
@@ -1099,17 +1237,47 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
   if (!isSupabaseConfigured || !supabase) return null;
 
   try {
-    let [rfqRes, itemsRes] = await Promise.all([
-      supabase.from('rfqs').select(RFQ_DETAIL_COLUMNS).eq('id', rfqId).single(),
-      supabase.from('rfq_items').select(RFQ_ITEM_DETAIL_COLUMNS).eq('rfq_id', rfqId),
-    ]);
+    const fetchRfqRow = async () => {
+      let cols = RFQ_DETAIL_COLUMNS.split(',');
+      let res = await supabase!.from('rfqs').select(cols.join(',')).eq('id', rfqId).single();
+      for (let attempt = 0; attempt < 8 && res.error; attempt += 1) {
+        const missing = extractMissingColumn(res.error.message, cols);
+        if (missing) {
+          cols = cols.filter((c) => c !== missing);
+          res = await supabase!.from('rfqs').select(cols.join(',')).eq('id', rfqId).single();
+          continue;
+        }
+        if (/column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(res.error.message)) {
+          res = await supabase!.from('rfqs').select(LEGACY_RFQ_DETAIL_COLUMNS).eq('id', rfqId).single();
+        }
+        break;
+      }
+      return res;
+    };
 
-    if (rfqRes.error && /column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(rfqRes.error.message)) {
-      rfqRes = await supabase.from('rfqs').select(LEGACY_RFQ_DETAIL_COLUMNS).eq('id', rfqId).single();
-    }
-    if (itemsRes.error && /column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(itemsRes.error.message)) {
-      itemsRes = await supabase.from('rfq_items').select(LEGACY_RFQ_ITEM_DETAIL_COLUMNS).eq('rfq_id', rfqId);
-    }
+    const fetchItemRows = async () => {
+      let cols = RFQ_ITEM_DETAIL_COLUMNS.split(',');
+      let res = await supabase!.from('rfq_items').select(cols.join(',')).eq('rfq_id', rfqId);
+      for (let attempt = 0; attempt < 10 && res.error; attempt += 1) {
+        const missing = extractMissingColumn(res.error.message, cols);
+        if (missing) {
+          cols = cols.filter((c) => c !== missing);
+          res = await supabase!.from('rfq_items').select(cols.join(',')).eq('rfq_id', rfqId);
+          continue;
+        }
+        if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(res.error.message)) {
+          res = await supabase!.from('rfq_items').select(LEGACY_RFQ_ITEM_DETAIL_COLUMNS).eq('rfq_id', rfqId);
+        }
+        break;
+      }
+      return res;
+    };
+
+    const [rfqRes, itemsRes, customerBundle] = await Promise.all([
+      fetchRfqRow(),
+      fetchItemRows(),
+      fetchCustomersLookupFromDb(),
+    ]);
 
     if (rfqRes.error || !rfqRes.data) return null;
 
@@ -1117,7 +1285,7 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
     const rawItems = (itemsRes.data ?? []) as unknown as DbRfqItem[];
     const mappedItems = rawItems.map(mapDbItemToRfqItem);
 
-    return mapDbRfqToRfq(rawRfq, mappedItems, new Map(), new Map());
+    return mapDbRfqToRfq(rawRfq, mappedItems, customerBundle.lookup, new Map());
   } catch {
     return null;
   }
@@ -1266,47 +1434,61 @@ function stripLegacyItemColumns(dbItem: DbRfqItem, includeAccepted: boolean): Re
   return rest;
 }
 
+async function upsertWithSurgicalColumnFallback(
+  table: 'rfqs' | 'rfq_items',
+  initialRows: Record<string, unknown>[],
+  legacyFallback: (rows: Record<string, unknown>[], includeAccepted: boolean) => Record<string, unknown>[],
+): Promise<void> {
+  if (!supabase || initialRows.length === 0) return;
+
+  let currentRows = initialRows.map((r) => ({ ...r }));
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const { error } = await supabase.from(table).upsert(currentRows, { onConflict: 'id' });
+    if (!error) return;
+
+    const candidateKeys = Object.keys(currentRows[0] ?? {});
+    const missingCol = extractMissingColumn(error.message, candidateKeys);
+    if (missingCol) {
+      currentRows = currentRows.map((row) => {
+        const copy = { ...row };
+        delete copy[missingCol];
+        return copy;
+      });
+      continue;
+    }
+
+    if (/column|schema cache|accepted_at|accepted_by/i.test(error.message)) {
+      const retry = await supabase
+        .from(table)
+        .upsert(legacyFallback(currentRows, true), { onConflict: 'id' });
+      if (retry.error && /accepted_at|accepted_by/i.test(retry.error.message)) {
+        await supabase
+          .from(table)
+          .upsert(legacyFallback(currentRows, false), { onConflict: 'id' });
+      }
+    }
+    return;
+  }
+}
+
 export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
   if (!supabase) return;
   try {
     const dbRfq = mapRfqToDbRfq(rfq);
-    const { error: rfqErr } = await supabase.from('rfqs').upsert(dbRfq, { onConflict: 'id' });
-    if (rfqErr) {
-      if (/top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc|column/i.test(rfqErr.message)) {
-        const retry = await supabase
-          .from('rfqs')
-          .upsert(stripLegacyRfqColumns(dbRfq, true), { onConflict: 'id' });
-        if (retry.error && /accepted_at|accepted_by/i.test(retry.error.message)) {
-          await supabase
-            .from('rfqs')
-            .upsert(stripLegacyRfqColumns(dbRfq, false), { onConflict: 'id' });
-        }
-      } else if (/accepted_at|accepted_by/i.test(rfqErr.message)) {
-        const { accepted_at: _a, accepted_by: _b, ...legacyRfq } = dbRfq;
-        await supabase.from('rfqs').upsert(legacyRfq, { onConflict: 'id' });
-      }
-    }
+    await upsertWithSurgicalColumnFallback(
+      'rfqs',
+      [dbRfq as unknown as Record<string, unknown>],
+      (rows, includeAccepted) => rows.map((r) => stripLegacyRfqColumns(r as unknown as DbRfq, includeAccepted)),
+    );
 
-    const dbItems = rfq.items.map((item) => mapRfqItemToDbItem(rfq.id, item));
+    const dbItems = rfq.items.map((item) => mapRfqItemToDbItem(rfq.id, item, rfq.topDays));
     if (dbItems.length > 0) {
-      const { error: itemErr } = await supabase
-        .from('rfq_items')
-        .upsert(dbItems, { onConflict: 'id' });
-      if (itemErr) {
-        if (/original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_|column/i.test(itemErr.message)) {
-          const retry = await supabase
-            .from('rfq_items')
-            .upsert(dbItems.map((i) => stripLegacyItemColumns(i, true)), { onConflict: 'id' });
-          if (retry.error && /accepted_at|accepted_by/i.test(retry.error.message)) {
-            await supabase
-              .from('rfq_items')
-              .upsert(dbItems.map((i) => stripLegacyItemColumns(i, false)), { onConflict: 'id' });
-          }
-        } else if (/accepted_at|accepted_by/i.test(itemErr.message)) {
-          const legacyItems = dbItems.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
-          await supabase.from('rfq_items').upsert(legacyItems, { onConflict: 'id' });
-        }
-      }
+      await upsertWithSurgicalColumnFallback(
+        'rfq_items',
+        dbItems as unknown as Record<string, unknown>[],
+        (rows, includeAccepted) =>
+          rows.map((i) => stripLegacyItemColumns(i as unknown as DbRfqItem, includeAccepted)),
+      );
     }
     // Remove orphaned items if items were dropped
     const { data: existingRows } = await supabase

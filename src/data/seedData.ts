@@ -505,7 +505,7 @@ export const INITIAL_CUSTOMERS: Customer[] = [
     companyName: 'PT Nusantara Tech',
     address: 'Jl. HR Rasuna Said Blok X-5 Kav. 13, Kuningan, Jakarta Selatan 12950',
     picEmail: 'it.sourcing@nusantaratech.id',
-    topDays: 45,
+    topDays: 60,
   },
   {
     id: 'CUST-003',

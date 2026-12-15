@@ -594,7 +594,7 @@ export function calculateRfqTotalSelling(rfq: RFQ, scopedCategories?: ProductCat
       return sum + item.sellingPriceIdr * (item.quantity || 0);
     }
     const marginPct = item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
-    const cofPct = item.cofPercent ?? calculateCofPercent(rfq.topDays, item.category);
+    const cofPct = calculateCofPercent(rfq.topDays, item.category);
     const breakdown = computeLinePricing({
       cogsIdr: item.cogsIdr || 0,
       quantity: item.quantity || 1,

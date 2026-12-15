@@ -1,6 +1,6 @@
 import { Clock, Eye, FileDown, Paperclip, X } from 'lucide-react';
-import { getCategoriesForUser } from '../data/seedData';
-import { AppUser, ProductCategoryConfig, RFQ } from '../types/rfq';
+import { getCategoriesForUser, INITIAL_CUSTOMERS } from '../data/seedData';
+import { AppUser, Customer, ProductCategoryConfig, RFQ } from '../types/rfq';
 import {
   calculateRfqProjectValue,
   calculateRfqTotalCogs,
@@ -12,13 +12,13 @@ import {
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { ReferenceImageLink } from './ReferenceImageModal';
-import { RfqSlaBadge, RfqSlaCell } from './RfqSlaBadge';
 import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface ExecutiveRfqDetailModalProps {
   rfq: RFQ;
   currentUser: AppUser;
   categoryConfigs: ProductCategoryConfig[];
+  customers?: Customer[];
   onClose: () => void;
 }
 
@@ -26,8 +26,15 @@ export function ExecutiveRfqDetailModal({
   rfq,
   currentUser,
   categoryConfigs,
+  customers = INITIAL_CUSTOMERS,
   onClose,
 }: ExecutiveRfqDetailModalProps) {
+  const matchedCustomer = customers.find(
+    (c) =>
+      c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+      c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+  );
+  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
   const isClosed = rfq.status === 'Win' || rfq.status === 'Loss';
   const editWindow = getEditWindowInfo(rfq.createdAt, rfq.status);
   const scopedCategories =
@@ -90,16 +97,16 @@ export function ExecutiveRfqDetailModal({
               </div>
               <div className="text-xs text-slate-600 mt-1 break-words">{rfq.customerAddress}</div>
               <div className="mt-1.5 inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-white text-slate-700 border-slate-200">
-                TOP {rfq.topDays ?? 30} Days
+                TOP {effectiveTopDays} Days
               </div>
             </div>
             <div className="min-w-0">
               <div className="text-xs font-medium text-slate-500">Sales Representative</div>
-              <div className="text-sm font-medium text-slate-900 mt-0.5 truncate">
+              <div className="text-sm font-medium text-slate-900 mt-0.5 break-words">
                 {rfq.salesName} ({rfq.salesSector})
               </div>
               <div
-                className="text-xs text-slate-500 mt-0.5 truncate"
+                className="text-xs text-slate-500 mt-0.5 break-all"
                 title={rfq.salesEmail}
               >
                 {rfq.salesEmail}
@@ -131,10 +138,6 @@ export function ExecutiveRfqDetailModal({
                   Outcome Note: {rfq.winLossReason}
                 </div>
               )}
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-slate-500 mb-1">SLA Accept (24h)</div>
-              <RfqSlaCell rfq={rfq} scopedCategories={scopedCategories} />
             </div>
             {rfq.referenceImageName && rfq.referenceImageUrl && (
               <div className="sm:col-span-2 pt-2 border-t border-slate-200 min-w-0">
@@ -175,7 +178,7 @@ export function ExecutiveRfqDetailModal({
                       </span>
                       <button
                         type="button"
-                        onClick={() => downloadQuotationPdf(rfq, batch)}
+                        onClick={() => downloadQuotationPdf(rfq, batch, [], customers)}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
                       >
                         <FileDown className="w-3 h-3" />
@@ -235,17 +238,6 @@ export function ExecutiveRfqDetailModal({
                       <div className="text-right text-sm font-medium text-slate-900 tabular-nums shrink-0">
                         {item.quantity} unit{item.quantity === 1 ? '' : 's'}
                       </div>
-                    </div>
-
-                    <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0">
-                      <span className="text-xs font-medium text-slate-600">
-                        Item Acceptance SLA (24h):
-                      </span>
-                      <RfqSlaBadge
-                        createdAt={rfq.createdAt}
-                        acceptedAt={item.acceptedAt}
-                        acceptedBy={item.acceptedBy ?? item.assignedPicName}
-                      />
                     </div>
 
                     {item.referenceImageName && item.referenceImageUrl && (

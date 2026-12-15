@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Printer, X } from 'lucide-react';
-import { QuotationBatch, RFQ, RfqItem } from '../types/rfq';
+import { INITIAL_CUSTOMERS } from '../data/seedData';
+import { Customer, QuotationBatch, RFQ, RfqItem } from '../types/rfq';
 import {
   calculateCofPercent,
   computeLinePricing,
@@ -22,6 +23,7 @@ export interface QuotationBatchExtraMeta {
 interface QuotationPreviewModalProps {
   rfq: RFQ;
   existingBatch?: QuotationBatch | null;
+  customers?: Customer[];
   onClose: () => void;
   onGenerateBatchQuotation: (
     selectedItemIds: string[],
@@ -42,6 +44,7 @@ interface QuotationPreviewModalProps {
 export function QuotationPreviewModal({
   rfq,
   existingBatch = null,
+  customers = INITIAL_CUSTOMERS,
   onClose,
   onGenerateBatchQuotation,
   onUpdateExistingBatch,
@@ -51,13 +54,18 @@ export function QuotationPreviewModal({
   const quotationNumber = existingBatch
     ? existingBatch.quotationNumber
     : generateBatchQuotationNumber(rfq.rfqNumber, nextBatchNumber);
-  const effectiveTopDays = rfq.topDays ?? 30;
+  const matchedCustomer = customers.find(
+    (c) =>
+      c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+      c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+  );
+  const effectiveTopDays = rfq.topDays ?? matchedCustomer?.topDays ?? 30;
 
   const [items, setItems] = useState<RfqItem[]>(() =>
     rfq.items.map((item) => {
       const marginPct =
         item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
-      const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+      const cofPct = calculateCofPercent(effectiveTopDays, item.category);
       const shipCost = isItemDropshipOrNonPhysical(item)
         ? 0
         : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
@@ -72,16 +80,16 @@ export function QuotationPreviewModal({
         ...item,
         markupPercent: marginPct,
         cofPercent: cofPct,
-        cofAmountIdr: item.cofAmountIdr ?? breakdown.cofAmount,
-        marginAmountIdr: item.marginAmountIdr ?? breakdown.marginAmount,
+        cofAmountIdr: breakdown.cofAmount,
+        marginAmountIdr: breakdown.marginAmount,
         targetMarginAmountIdr:
           item.cogsIdr > 0 ? Math.round(item.cogsIdr * (marginPct / 100)) : 0,
         sellingPriceIdr:
-          item.sellingPriceIdr && item.sellingPriceIdr > 0
+          !isBuilderMode && item.sellingPriceIdr && item.sellingPriceIdr > 0
             ? item.sellingPriceIdr
             : breakdown.unitSellingPrice,
         finalLineTotalIdr:
-          item.finalLineTotalIdr && item.finalLineTotalIdr > 0
+          !isBuilderMode && item.finalLineTotalIdr && item.finalLineTotalIdr > 0
             ? item.finalLineTotalIdr
             : breakdown.lineTotalWithShipping,
       };
@@ -121,7 +129,7 @@ export function QuotationPreviewModal({
       prev.map((item) => {
         if (item.id !== itemId) return item;
         const safeMarkup = Number.isFinite(markupPct) ? Math.max(0, markupPct) : 0;
-        const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+        const cofPct = calculateCofPercent(effectiveTopDays, item.category);
         const shipCost = isItemDropshipOrNonPhysical(item)
           ? 0
           : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
@@ -151,7 +159,7 @@ export function QuotationPreviewModal({
       prev.map((item) => {
         if (item.id !== itemId) return item;
         const safeSell = Math.max(0, Math.round(newUnitSell) || 0);
-        const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+        const cofPct = calculateCofPercent(effectiveTopDays, item.category);
         const qty = Math.max(1, item.quantity || 1);
         const itemBaseTotal = (item.cogsIdr || 0) * qty;
         const cofAmount = Math.round(itemBaseTotal * (cofPct / 100));
@@ -201,7 +209,7 @@ export function QuotationPreviewModal({
       const cogs = item.cogsIdr || 0;
       const qty = Math.max(1, item.quantity || 1);
       const marginPct = item.markupPercent ?? item.requestedMarginPercent ?? 0;
-      const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+      const cofPct = calculateCofPercent(effectiveTopDays, item.category);
       const isDropship = isItemDropshipOrNonPhysical(item);
       if (!isDropship && item.shippingType === 'VIA_WAREHOUSE') {
         hasWarehouseItem = true;
@@ -415,7 +423,7 @@ export function QuotationPreviewModal({
                     item.pricingStatus === 'Pending Pricing' ||
                     item.pricingStatus === 'Unable to Quote / Delayed';
                   const isChecked = selectedIds.includes(item.id);
-                  const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+                  const cofPct = calculateCofPercent(effectiveTopDays, item.category);
                   const minMargin = getMinMarginPercent(item.category);
                   const isBelowMin = (item.markupPercent ?? 0) < minMargin;
 
@@ -634,7 +642,7 @@ export function QuotationPreviewModal({
                     {rfq.customerAddress}
                   </div>
                   <div
-                    className="text-xs text-slate-600 mt-1 truncate"
+                    className="text-xs text-slate-600 mt-1 break-all"
                     title={rfq.customerPicEmail}
                   >
                     Attention: <span className="font-medium">{rfq.customerPicEmail}</span>
@@ -645,11 +653,11 @@ export function QuotationPreviewModal({
                     Project &amp; Account PIC
                   </div>
                   <div className="text-sm font-semibold text-slate-900 break-words">{rfq.title}</div>
-                  <div className="text-xs text-slate-600 mt-1">
+                  <div className="text-xs text-slate-600 mt-1 break-words">
                     Account Representative: {rfq.salesName}
                   </div>
                   <div
-                    className="text-xs text-slate-600 mt-0.5 truncate"
+                    className="text-xs text-slate-600 mt-0.5 break-all"
                     title={rfq.salesEmail}
                   >
                     {rfq.salesEmail}
@@ -675,8 +683,7 @@ export function QuotationPreviewModal({
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                     {selectedItems.map((item, idx) => {
-                      const cofPct =
-                        item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+                      const cofPct = calculateCofPercent(effectiveTopDays, item.category);
                       const marginPct = item.markupPercent ?? item.requestedMarginPercent ?? 0;
                       const isDropship = isItemDropshipOrNonPhysical(item);
                       const shipCost = isDropship

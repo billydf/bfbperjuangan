@@ -11,8 +11,9 @@ import {
   Search,
   Truck,
 } from 'lucide-react';
+import { INITIAL_CUSTOMERS } from '../data/seedData';
 import { useClientPagination } from '../hooks/usePaginatedRfqs';
-import { AppUser, QuotationBatch, QuotationRequest, RFQ, RfqItem } from '../types/rfq';
+import { AppUser, Customer, QuotationBatch, QuotationRequest, RFQ, RfqItem } from '../types/rfq';
 import {
   calculateChargeableWeightKg,
   calculateCofPercent,
@@ -36,6 +37,7 @@ interface SalesAdminPortalProps {
   currentUser: AppUser;
   allRfqs: RFQ[];
   users: AppUser[];
+  customers?: Customer[];
   activeTab: SalesAdminTab;
   selectedRequestId: string | null;
   onSelectRequestId: (reqId: string | null) => void;
@@ -77,6 +79,7 @@ export function SalesAdminPortal({
   currentUser,
   allRfqs,
   users,
+  customers = INITIAL_CUSTOMERS,
   activeTab,
   selectedRequestId,
   onSelectRequestId,
@@ -85,6 +88,14 @@ export function SalesAdminPortal({
   onPublishQuotation,
   onOpenExport,
 }: SalesAdminPortalProps) {
+  const resolveEffectiveTopDays = (rfq: Pick<RFQ, 'topDays' | 'customerId' | 'customerName'>) => {
+    const matched = customers.find(
+      (c) =>
+        c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+        c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+    );
+    return rfq.topDays ?? matched?.topDays ?? 30;
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [queueFilter, setQueueFilter] = useState<'all' | 'broadcast' | 'direct' | 'in_progress'>(
     'all',
@@ -210,7 +221,8 @@ export function SalesAdminPortal({
         item.requestedMarginPercent ??
         item.markupPercent ??
         getMinMarginPercent(item.category);
-      const cofPct = item.cofPercent ?? calculateCofPercent(rfq.topDays, item.category);
+      const rfqTopDays = resolveEffectiveTopDays(rfq);
+      const cofPct = calculateCofPercent(rfqTopDays, item.category);
       const breakdown = computeLinePricing({
         cogsIdr: cogs,
         quantity: item.quantity || 1,
@@ -254,8 +266,8 @@ export function SalesAdminPortal({
   const handleDraftMarginPctChange = (item: RfqItem, pct: number) => {
     const safePct = Number.isFinite(pct) ? Math.max(0, pct) : 0;
     const cogs = item.cogsIdr || 0;
-    const topDays = activeBuilderTarget?.rfq.topDays;
-    const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+    const topDays = activeBuilderTarget ? resolveEffectiveTopDays(activeBuilderTarget.rfq) : 30;
+    const cofPct = calculateCofPercent(topDays, item.category);
     const breakdown = computeLinePricing({
       cogsIdr: cogs,
       quantity: item.quantity || 1,
@@ -279,8 +291,8 @@ export function SalesAdminPortal({
     const cogs = item.cogsIdr || 0;
     const computedPct =
       cogs > 0 ? Number(((safeMargin / cogs) * 100).toFixed(2)) : 0;
-    const topDays = activeBuilderTarget?.rfq.topDays;
-    const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+    const topDays = activeBuilderTarget ? resolveEffectiveTopDays(activeBuilderTarget.rfq) : 30;
+    const cofPct = calculateCofPercent(topDays, item.category);
     const breakdown = computeLinePricing({
       cogsIdr: cogs,
       quantity: item.quantity || 1,
@@ -507,7 +519,7 @@ export function SalesAdminPortal({
                           <div className="text-xs font-sans text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
                             <span className="font-mono tabular-nums">{rfq.customerId}</span>
                             <span aria-hidden="true">·</span>
-                            <span>TOP {rfq.topDays ?? 30} Days</span>
+                            <span>TOP {resolveEffectiveTopDays(rfq)} Days</span>
                           </div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -602,7 +614,7 @@ export function SalesAdminPortal({
                     </span>
                     <button
                       type="button"
-                      onClick={() => downloadQuotationPdf(rfq, batch, users)}
+                      onClick={() => downloadQuotationPdf(rfq, batch, users, customers)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
                     >
                       <FileDown className="w-3.5 h-3.5" />
@@ -634,7 +646,9 @@ export function SalesAdminPortal({
       )
     : [];
 
-  const effectiveTopDays = activeBuilderTarget?.rfq.topDays ?? 30;
+  const effectiveTopDays = activeBuilderTarget
+    ? resolveEffectiveTopDays(activeBuilderTarget.rfq)
+    : 30;
   let itemsSellingSubtotal = 0;
   let totalShippingCost = 0;
   let totalCofIdr = 0;
@@ -645,7 +659,7 @@ export function SalesAdminPortal({
     const cogs = item.cogsIdr || 0;
     const defaultPct =
       item.requestedMarginPercent ?? item.markupPercent ?? getMinMarginPercent(item.category);
-    const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+    const cofPct = calculateCofPercent(effectiveTopDays, item.category);
     const defaultBreakdown = computeLinePricing({
       cogsIdr: cogs,
       quantity: item.quantity || 1,
@@ -726,10 +740,7 @@ export function SalesAdminPortal({
       const marginPct = override
         ? override.markupPercent ?? row?.draft.marginPercent ?? 0
         : row!.draft.marginPercent;
-      const cofPct =
-        override?.cofPercent ??
-        row?.cofPct ??
-        calculateCofPercent(effectiveTopDays, effectiveItem.category);
+      const cofPct = calculateCofPercent(effectiveTopDays, effectiveItem.category);
       const isWare =
         !isItemDropshipOrNonPhysical(effectiveItem) &&
         effectiveItem.shippingType === 'VIA_WAREHOUSE';
@@ -850,7 +861,7 @@ export function SalesAdminPortal({
     });
 
     if (result) {
-      downloadQuotationPdf(result.rfq, result.batch, users);
+      downloadQuotationPdf(result.rfq, result.batch, users, customers);
       setPublishNotice(
         `Published ${result.batch.quotationNumber} (${formatIdr(result.batch.totalIdr)}) and notified ${result.rfq.salesName}.`,
       );
@@ -862,6 +873,7 @@ export function SalesAdminPortal({
   const previewDraftRfq: RFQ | null = activeBuilderTarget
     ? {
         ...activeBuilderTarget.rfq,
+        topDays: effectiveTopDays,
         includeTaxPpn,
         otherCostIdr: normalizedOtherCostIdr,
         otherCostDescription:
@@ -1543,6 +1555,7 @@ export function SalesAdminPortal({
       {showPreviewModal && previewDraftRfq && (
         <QuotationPreviewModal
           rfq={previewDraftRfq}
+          customers={customers}
           onClose={() => setShowPreviewModal(false)}
           onGenerateBatchQuotation={(
             _selectedIds,
@@ -1597,7 +1610,7 @@ export function SalesAdminPortal({
                   </span>
                   <button
                     type="button"
-                    onClick={() => downloadQuotationPdf(rfq, batch, users)}
+                    onClick={() => downloadQuotationPdf(rfq, batch, users, customers)}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
                   >
                     <FileDown className="w-3.5 h-3.5" />
