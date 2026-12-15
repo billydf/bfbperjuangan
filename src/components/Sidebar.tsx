@@ -99,11 +99,11 @@ export function Sidebar({
     <div className="flex flex-col h-full bg-slate-900 text-slate-100 w-[264px] shrink-0">
       {/* Brand Header */}
       <div className="px-5 py-4 border-b border-slate-800 flex items-center gap-2.5">
-        <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-display font-bold text-sm shrink-0">
+        <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
           BF
         </div>
         <div className="min-w-0">
-          <div className="font-display font-bold text-base tracking-tight text-white truncate">
+          <div className="font-bold text-base tracking-tight text-white truncate">
             BFBPerjuangan
           </div>
           <div className="text-[11px] text-slate-400 truncate">{roleSubtitle}</div>
@@ -444,10 +444,15 @@ export function Sidebar({
       </nav>
 
       {/* Bottom User Card & Controls */}
-      <div className="p-3.5 border-t border-slate-800 space-y-2.5">
-        <div className="px-2 py-1">
+      <div className="p-3.5 border-t border-slate-800 space-y-2.5 min-w-0">
+        <div className="px-2 py-1 min-w-0">
           <div className="text-sm font-medium text-white truncate">{currentUser.name}</div>
-          <div className="text-xs text-slate-400 font-mono truncate">{currentUser.email}</div>
+          <div
+            className="text-xs text-slate-400 font-sans truncate"
+            title={currentUser.email}
+          >
+            {currentUser.email}
+          </div>
           {currentUser.assignedCategories && (
             <div className="text-[11px] text-blue-300 mt-0.5 truncate">
               {currentUser.assignedCategories.join(', ')}

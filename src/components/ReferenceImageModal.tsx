@@ -155,11 +155,11 @@ export function ReferenceImageModal({
               <ImageIcon className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-mono font-semibold text-slate-900 truncate">
+              <div className="text-sm font-semibold text-slate-900 truncate">
                 {imageName}
               </div>
               {contextLabel && (
-                <div className="text-[11px] text-slate-500 truncate">{contextLabel}</div>
+                <div className="text-xs text-slate-500 truncate">{contextLabel}</div>
               )}
             </div>
           </div>
@@ -175,7 +175,7 @@ export function ReferenceImageModal({
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="px-2 py-1 text-[11px] font-mono font-semibold text-slate-800 border-x border-slate-200 tabular-nums min-w-[46px] text-center">
+              <span className="px-2 py-1 text-xs font-semibold text-slate-800 border-x border-slate-200 tabular-nums min-w-[46px] text-center">
                 {zoomPercent}%
               </span>
               <button
@@ -276,7 +276,7 @@ export function ReferenceImageLink({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-900 hover:underline cursor-pointer max-w-full text-left"
         >
           <Paperclip className="w-3.5 h-3.5 shrink-0 text-blue-600" />
-          <span className="font-mono truncate">{imageName}</span>
+          <span className="truncate">{imageName}</span>
         </button>
         {onRemove && (
           <button

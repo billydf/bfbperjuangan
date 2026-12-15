@@ -312,17 +312,17 @@ export function QuotationPreviewModal({
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-area">
         {/* Top Action Bar (Hidden in Print) */}
         <div className="px-6 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 no-print">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-display font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-slate-800">
                 {isBuilderMode
                   ? `Quotation Builder — Batch ${nextBatchNumber}`
                   : `Quotation Preview — ${quotationNumber}`}
               </h3>
-              <span className="font-mono text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5">
+              <span className="font-mono text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2.5 py-0.5 tabular-nums">
                 {quotationNumber}
               </span>
-              <span className="font-mono text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded px-2 py-0.5">
+              <span className="text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-full px-2.5 py-0.5">
                 TOP {effectiveTopDays} Days
               </span>
             </div>
@@ -393,15 +393,16 @@ export function QuotationPreviewModal({
           {isBuilderMode && (
             <section className="border border-slate-200 rounded-xl overflow-hidden no-print">
               <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs font-display font-semibold text-slate-900">
-                    Step 1 — Select Ready Line Items & Verify Pricing for {quotationNumber}
+                <div className="min-w-0">
+                  <h4 className="text-base font-semibold text-slate-800">
+                    Step 1 — Select Ready Line Items &amp; Verify Pricing for{' '}
+                    <span className="font-mono">{quotationNumber}</span>
                   </h4>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-xs text-slate-500">
                     Formula: Selling Subtotal = (COGS × Qty) + Margin + CoF ({effectiveTopDays}d TOP).
                   </p>
                 </div>
-                <span className="text-xs font-mono text-slate-700 tabular-nums">
+                <span className="text-xs font-medium text-slate-700 tabular-nums shrink-0">
                   {selectedIds.length} of {items.length} selected
                 </span>
               </div>
@@ -426,7 +427,7 @@ export function QuotationPreviewModal({
                       }`}
                     >
                       <label
-                        className={`flex items-start gap-3 flex-1 min-w-[240px] ${
+                        className={`flex items-start gap-3 flex-1 min-w-[220px] ${
                           isReady ? 'cursor-pointer' : 'cursor-not-allowed'
                         }`}
                       >
@@ -439,28 +440,28 @@ export function QuotationPreviewModal({
                         />
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-semibold text-slate-900">
+                            <span className="text-sm font-semibold text-slate-900">
                               {item.title}
                             </span>
                             {isExcludedNotReady && (
-                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md border bg-amber-50 text-amber-800 border-amber-200">
+                              <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-amber-50 text-amber-800 border-amber-200">
                                 Price Not Ready - Excluded from this Quotation
                               </span>
                             )}
                             {isAlreadyQuoted && (
-                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md border bg-emerald-50 text-emerald-700 border-emerald-200">
+                              <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-emerald-50 text-emerald-700 border-emerald-200">
                                 Already Quoted ({item.quotedBatchNumber})
                               </span>
                             )}
                             {isBelowMin && (
-                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md border bg-amber-50 text-amber-800 border-amber-200">
+                              <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-amber-50 text-amber-800 border-amber-200">
                                 Below Min {minMargin}%
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
+                          <div className="text-xs text-slate-500 mt-0.5">
                             {item.category} · PIC: {item.assignedPicName} · Qty: {item.quantity} · CoF:{' '}
-                            <span className="font-mono font-semibold text-slate-700">
+                            <span className="font-semibold text-slate-700 tabular-nums">
                               {cofPct}%
                             </span>
                             {item.pricingStatus === 'Unable to Quote / Delayed' &&
@@ -471,15 +472,15 @@ export function QuotationPreviewModal({
                       </label>
 
                       {isReady ? (
-                        <div className="flex items-center gap-3 shrink-0">
+                        <div className="flex flex-wrap items-center gap-3 shrink-0">
                           <div className="text-right">
-                            <div className="text-[10px] text-slate-400">COGS / unit</div>
-                            <div className="text-xs font-mono text-slate-700 tabular-nums">
+                            <div className="text-xs text-slate-500">COGS / unit</div>
+                            <div className="text-sm font-medium text-slate-700 tabular-nums">
                               {formatIdr(item.cogsIdr)}
                             </div>
                           </div>
                           <div>
-                            <div className="text-[10px] text-slate-400">Margin %</div>
+                            <div className="text-xs text-slate-500">Margin %</div>
                             <input
                               type="number"
                               step="0.5"
@@ -488,11 +489,11 @@ export function QuotationPreviewModal({
                               onChange={(e) =>
                                 handleMarkupChange(item.id, Number.parseFloat(e.target.value))
                               }
-                              className="w-16 text-right rounded border border-slate-300 px-1.5 py-1 text-xs font-mono tabular-nums disabled:bg-slate-100"
+                              className="w-16 text-right rounded border border-slate-300 px-1.5 py-1 text-sm tabular-nums disabled:bg-slate-100"
                             />
                           </div>
                           <div>
-                            <div className="text-[10px] text-slate-400">Unit Sell (Incl. CoF)</div>
+                            <div className="text-xs text-slate-500">Unit Sell (Incl. CoF)</div>
                             <input
                               type="number"
                               min={0}
@@ -505,12 +506,12 @@ export function QuotationPreviewModal({
                                   Number.parseFloat(e.target.value) || 0,
                                 )
                               }
-                              className="w-32 text-right rounded border border-slate-300 px-2 py-1 text-xs font-mono text-slate-900 tabular-nums disabled:bg-slate-100"
+                              className="w-32 text-right rounded border border-slate-300 px-2 py-1 text-sm text-slate-900 tabular-nums disabled:bg-slate-100"
                             />
                           </div>
                         </div>
                       ) : (
-                        <div className="text-xs font-mono text-slate-400 shrink-0">
+                        <div className="text-sm font-medium text-slate-400 shrink-0 tabular-nums">
                           {isAlreadyQuoted ? formatIdr(item.sellingPriceIdr ?? 0) : 'COGS Pending'}
                         </div>
                       )}
@@ -521,8 +522,8 @@ export function QuotationPreviewModal({
 
               {/* Optional Other Costs (Biaya Lain-Lain) */}
               <div className="px-4 py-3.5 bg-slate-50 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                <div className="sm:col-span-4">
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                <div className="sm:col-span-4 min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
                     Biaya Lain-Lain / Other Costs (IDR)
                   </label>
                   <input
@@ -535,11 +536,11 @@ export function QuotationPreviewModal({
                       setOtherCostIdr(Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0);
                       setValidationError('');
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
-                <div className="sm:col-span-8">
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                <div className="sm:col-span-8 min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
                     Keterangan Biaya Lain-Lain{' '}
                     {otherCostIdr > 0 ? (
                       <span className="text-rose-600">* (Required when Other Cost &gt; 0)</span>
@@ -555,7 +556,7 @@ export function QuotationPreviewModal({
                       setValidationError('');
                     }}
                     placeholder="e.g., Special Packaging, Installation Service, Insurance..."
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
               </div>
@@ -570,13 +571,13 @@ export function QuotationPreviewModal({
           ) : (
             <div className="space-y-8">
               <div className="flex flex-wrap items-start justify-between gap-6 border-b border-slate-200 pb-6">
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center font-display font-bold text-sm">
+                    <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
                       BF
                     </div>
-                    <div>
-                      <div className="font-display font-bold text-xl tracking-tight text-slate-900">
+                    <div className="min-w-0">
+                      <div className="font-bold text-xl tracking-tight text-slate-900">
                         BFBPerjuangan
                       </div>
                       <div className="text-xs text-slate-500">
@@ -591,30 +592,32 @@ export function QuotationPreviewModal({
                   </p>
                 </div>
 
-                <div className="text-left sm:text-right space-y-1">
-                  <div className="text-xs font-medium text-blue-600">
+                <div className="text-left sm:text-right space-y-1 min-w-0">
+                  <div className="text-xs font-semibold text-blue-600">
                     {isPartialBatch ? 'OFFICIAL QUOTATION (PARTIAL BATCH)' : 'OFFICIAL QUOTATION'}
                   </div>
                   <div className="text-lg font-mono font-bold text-slate-900 tabular-nums">
                     {quotationNumber}
                   </div>
                   <div className="text-xs text-slate-600">
-                    RFQ Reference: <span className="font-mono">{rfq.rfqNumber}</span>
+                    RFQ Reference: <span className="font-mono tabular-nums">{rfq.rfqNumber}</span>
                   </div>
-                  <div className="text-xs text-slate-600">
+                  <div className="text-xs text-slate-600 tabular-nums">
                     Issue Date:{' '}
-                    <span className="font-mono">{formatDisplayDate(getTodayIsoDate())}</span>
+                    <span className="font-medium text-slate-900">
+                      {formatDisplayDate(getTodayIsoDate())}
+                    </span>
                   </div>
                   <div className="text-xs text-slate-600">
                     Terms of Payment:{' '}
-                    <span className="font-mono font-medium text-slate-900">
+                    <span className="font-medium text-slate-900">
                       TOP {effectiveTopDays} Days
                     </span>
                   </div>
                   {earliestValidity && (
-                    <div className="text-xs text-slate-600">
+                    <div className="text-xs text-slate-600 tabular-nums">
                       Valid Until:{' '}
-                      <span className="font-mono font-medium text-slate-900">
+                      <span className="font-medium text-slate-900">
                         {formatDisplayDate(earliestValidity)}
                       </span>
                     </div>
@@ -624,25 +627,33 @@ export function QuotationPreviewModal({
 
               {/* Customer & Project Block */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 bg-slate-50 border border-slate-200 rounded-xl p-5">
-                <div>
-                  <div className="text-[11px] font-medium text-slate-500 mb-1">Prepared For</div>
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-500 mb-1">Prepared For</div>
                   <div className="text-sm font-semibold text-slate-900">{rfq.customerName}</div>
-                  <div className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  <div className="text-xs text-slate-600 mt-1 leading-relaxed break-words">
                     {rfq.customerAddress}
                   </div>
-                  <div className="text-xs text-slate-600 mt-1">
-                    Attention: <span className="font-mono">{rfq.customerPicEmail}</span>
+                  <div
+                    className="text-xs text-slate-600 mt-1 truncate"
+                    title={rfq.customerPicEmail}
+                  >
+                    Attention: <span className="font-medium">{rfq.customerPicEmail}</span>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] font-medium text-slate-500 mb-1">
-                    Project & Account PIC
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-500 mb-1">
+                    Project &amp; Account PIC
                   </div>
-                  <div className="text-sm font-semibold text-slate-900">{rfq.title}</div>
+                  <div className="text-sm font-semibold text-slate-900 break-words">{rfq.title}</div>
                   <div className="text-xs text-slate-600 mt-1">
                     Account Representative: {rfq.salesName}
                   </div>
-                  <div className="text-xs text-slate-600 mt-0.5 font-mono">{rfq.salesEmail}</div>
+                  <div
+                    className="text-xs text-slate-600 mt-0.5 truncate"
+                    title={rfq.salesEmail}
+                  >
+                    {rfq.salesEmail}
+                  </div>
                 </div>
               </div>
 
@@ -650,9 +661,9 @@ export function QuotationPreviewModal({
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-medium text-slate-500">
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
                       <th className="py-2.5 px-3 w-10">#</th>
-                      <th className="py-2.5 px-3">Item Description & Specification</th>
+                      <th className="py-2.5 px-3">Item Description &amp; Specification</th>
                       <th className="py-2.5 px-3 text-right w-16">Qty</th>
                       <th className="py-2.5 px-3 text-right w-32 no-print">Internal COGS</th>
                       <th className="py-2.5 px-3 text-right w-20 no-print">Margin %</th>
@@ -662,7 +673,7 @@ export function QuotationPreviewModal({
                       <th className="py-2.5 px-3 text-right w-40">Line Total (Excl. PPN)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 text-xs">
+                  <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                     {selectedItems.map((item, idx) => {
                       const cofPct =
                         item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
@@ -686,27 +697,27 @@ export function QuotationPreviewModal({
 
                       return (
                         <tr key={item.id} className="align-top">
-                          <td className="py-3 px-3 font-mono text-slate-500 tabular-nums">
+                          <td className="py-3 px-3 text-slate-500 tabular-nums">
                             {idx + 1}
                           </td>
                           <td className="py-3 px-3">
                             <div className="font-medium text-slate-900">{item.title}</div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
+                            <div className="text-xs text-slate-500 mt-0.5">
                               {item.category}
                               {item.isNonPhysical
                                 ? ' · Digital / Non-Physical Delivery'
                                 : ` · ${item.lengthCm}×${item.widthCm}×${item.heightCm} cm · ${item.weightKg} kg`}
                             </div>
                             {item.productNotes && (
-                              <div className="text-[11px] text-slate-600 mt-1">
+                              <div className="text-xs text-slate-600 mt-1">
                                 Note: {item.productNotes}
                               </div>
                             )}
                           </td>
-                          <td className="py-3 px-3 text-right font-mono text-slate-900 tabular-nums">
+                          <td className="py-3 px-3 text-right text-slate-900 tabular-nums">
                             {item.quantity}
                           </td>
-                          <td className="py-3 px-3 text-right font-mono text-slate-500 tabular-nums no-print">
+                          <td className="py-3 px-3 text-right text-slate-500 tabular-nums no-print">
                             {formatIdr(item.cogsIdr)}
                           </td>
                           <td className="py-3 px-3 text-right no-print">
@@ -717,13 +728,13 @@ export function QuotationPreviewModal({
                               onChange={(e) =>
                                 handleMarkupChange(item.id, Number.parseFloat(e.target.value))
                               }
-                              className="w-16 text-right rounded border border-slate-300 px-1.5 py-1 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              className="w-16 text-right rounded border border-slate-300 px-1.5 py-1 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                             />
                           </td>
-                          <td className="py-3 px-3 text-right font-mono text-slate-600 tabular-nums no-print">
+                          <td className="py-3 px-3 text-right text-slate-600 tabular-nums no-print">
                             {cofPct}%
                           </td>
-                          <td className="py-3 px-3 text-right font-mono tabular-nums">
+                          <td className="py-3 px-3 text-right tabular-nums">
                             <span className="hidden print:inline font-medium text-slate-900">
                               {formatIdr(unitSell)}
                             </span>
@@ -738,17 +749,17 @@ export function QuotationPreviewModal({
                                   Number.parseFloat(e.target.value) || 0,
                                 )
                               }
-                              className="w-32 text-right rounded border border-slate-300 px-2 py-1 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600 no-print"
+                              className="w-32 text-right rounded border border-slate-300 px-2 py-1 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600 no-print"
                             />
                           </td>
-                          <td className="py-3 px-3 text-right font-mono text-slate-700 tabular-nums">
+                          <td className="py-3 px-3 text-right text-slate-700 tabular-nums">
                             {shipCost > 0
                               ? formatIdr(shipCost)
                               : item.isDropship || item.shippingType === 'DIRECT_DROPSHIP'
                               ? 'Rp 0 - Dropship'
                               : 'Rp 0'}
                           </td>
-                          <td className="py-3 px-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                          <td className="py-3 px-3 text-right font-semibold text-slate-900 tabular-nums">
                             {formatIdr(lineTotal)}
                           </td>
                         </tr>
@@ -760,8 +771,8 @@ export function QuotationPreviewModal({
 
               {/* Totals & Internal Margin/CoF Breakdown */}
               <div className="flex flex-col lg:flex-row justify-between gap-6 items-start">
-                <div className="text-xs text-slate-600 space-y-1.5 max-w-md">
-                  <div className="font-semibold text-slate-900">Commercial Terms & Conditions</div>
+                <div className="text-xs text-slate-600 space-y-1.5 max-w-md min-w-0">
+                  <div className="font-semibold text-slate-900">Commercial Terms &amp; Conditions</div>
                   <p>1. All prices quoted in Indonesian Rupiah (IDR).</p>
                   <p>
                     {activePpnRate > 0
@@ -775,19 +786,19 @@ export function QuotationPreviewModal({
                   </p>
 
                   {/* Internal Margin & CoF Breakdown (NO-PRINT) */}
-                  <div className="mt-4 pt-3 border-t border-slate-200 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1 text-[11px] text-slate-600 no-print">
+                  <div className="mt-4 pt-3 border-t border-slate-200 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1 text-xs text-slate-600 no-print">
                     <div className="font-semibold text-slate-800">
-                      Internal Profitability & Cost Breakdown (Not Shown on Customer PDF)
+                      Internal Profitability &amp; Cost Breakdown (Not Shown on Customer PDF)
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span>Total Base COGS:</span>
-                      <span className="font-mono text-slate-900 tabular-nums">
+                      <span className="font-medium text-slate-900 tabular-nums">
                         {formatIdr(financials.totalCogs)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span>Total Net Margin:</span>
-                      <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                      <span className="font-semibold text-emerald-700 tabular-nums">
                         {formatIdr(financials.totalMargin)} (
                         {financials.totalCogs > 0
                           ? `${((financials.totalMargin / financials.totalCogs) * 100).toFixed(2)}%`
@@ -795,25 +806,25 @@ export function QuotationPreviewModal({
                         )
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span>Total CoF (TOP {effectiveTopDays}d):</span>
-                      <span className="font-mono font-semibold text-amber-700 tabular-nums">
+                      <span className="font-semibold text-amber-700 tabular-nums">
                         {formatIdr(financials.totalCof)}
                       </span>
                     </div>
                   </div>
                 </div>
 
-                <div className="w-full lg:w-96 border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50">
+                <div className="w-full lg:w-96 border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50 min-w-0">
                   <div className="flex items-center justify-between text-xs text-slate-600">
                     <span>Items Subtotal (Excl. PPN)</span>
-                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                    <span className="font-medium text-slate-900 tabular-nums">
                       {formatIdr(financials.itemsSellingSubtotal)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-600">
                     <span>Shipping / Freight</span>
-                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                    <span className="font-medium text-slate-900 tabular-nums">
                       {financials.totalShipping > 0
                         ? formatIdr(financials.totalShipping)
                         : financials.hasWarehouseItem
@@ -827,14 +838,14 @@ export function QuotationPreviewModal({
                         Biaya Lain-Lain
                         {otherCostDescription.trim() ? ` (${otherCostDescription.trim()})` : ''}
                       </span>
-                      <span className="font-mono font-medium text-slate-900 tabular-nums shrink-0">
+                      <span className="font-medium text-slate-900 tabular-nums shrink-0">
                         {formatIdr(financials.normalizedOtherCost)}
                       </span>
                     </div>
                   )}
                   <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs text-slate-700 font-medium">
                     <span>Total Subtotal (Exclude PPN)</span>
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    <span className="font-semibold text-slate-900 tabular-nums">
                       {formatIdr(financials.subtotalExclPpn)}
                     </span>
                   </div>
@@ -842,13 +853,13 @@ export function QuotationPreviewModal({
                     <span>
                       {activePpnRate > 0 ? `PPN (${activePpnRate}%)` : 'PPN (0% - Tax Exempt)'}
                     </span>
-                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                    <span className="font-medium text-slate-900 tabular-nums">
                       {formatIdr(financials.ppnAmount)}
                     </span>
                   </div>
-                  <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between text-sm font-display font-bold text-slate-900">
+                  <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-slate-900">
                     <span>Grand Total (Include PPN)</span>
-                    <span className="font-mono text-blue-700 tabular-nums">
+                    <span className="text-blue-700 tabular-nums">
                       {formatIdr(financials.grandTotal)}
                     </span>
                   </div>

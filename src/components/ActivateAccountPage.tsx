@@ -170,10 +170,10 @@ export function ActivateAccountPage({
       <header className="w-full border-b border-slate-200 bg-white">
         <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-display font-bold text-sm">
+            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
               BF
             </div>
-            <span className="font-display font-bold text-lg tracking-tight text-slate-900">
+            <span className="font-bold text-lg tracking-tight text-slate-900">
               BFBPerjuangan
             </span>
           </div>
@@ -194,9 +194,9 @@ export function ActivateAccountPage({
             <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center shrink-0">
               <KeyRound className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-xs font-medium text-blue-600">Account Activation</p>
-              <h1 className="text-xl font-display font-bold text-slate-900 tracking-tight">
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight">
                 Complete Your Workspace Setup
               </h1>
               <p className="text-xs text-slate-500 mt-1">
@@ -237,11 +237,11 @@ export function ActivateAccountPage({
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-blue-600" />
+                    <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
                     <span>Invited Profile</span>
                   </span>
                   <span
-                    className={`text-[11px] font-medium px-2 py-0.5 rounded border ${
+                    className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${
                       targetUser.status === 'Pending Activation'
                         ? 'bg-amber-50 text-amber-800 border-amber-200'
                         : 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -252,22 +252,24 @@ export function ActivateAccountPage({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-1">
-                  <div>
-                    <div className="text-[11px] text-slate-500">Full Name</div>
-                    <div className="font-semibold text-slate-900">{targetUser.name}</div>
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-500">Full Name</div>
+                    <div className="font-semibold text-slate-900 truncate">{targetUser.name}</div>
                   </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">Work Email</div>
-                    <div className="font-mono text-slate-800 truncate">{targetUser.email}</div>
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-500">Work Email</div>
+                    <div className="text-slate-800 truncate" title={targetUser.email}>
+                      {targetUser.email}
+                    </div>
                   </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">Role</div>
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-500">Role</div>
                     <div className="font-medium text-slate-900">
                       {ROLE_LABELS[targetUser.role]}
                     </div>
                   </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-500">
                       Assigned Sector / Categories
                     </div>
                     <div className="font-medium text-slate-800">{assignmentSummary}</div>
@@ -302,7 +304,7 @@ export function ActivateAccountPage({
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Minimum 8 characters"
-                    className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-10 py-2.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-10 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                   <button
                     type="button"
@@ -336,7 +338,7 @@ export function ActivateAccountPage({
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter your new password"
-                    className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-10 py-2.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-10 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                   <button
                     type="button"

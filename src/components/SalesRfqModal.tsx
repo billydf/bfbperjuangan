@@ -392,28 +392,28 @@ export function SalesRfqModal({
         <div className="bg-white w-full max-w-4xl h-full flex flex-col border-l border-slate-200 shadow-2xl overflow-hidden">
           {/* Header */}
           <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-4">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs font-semibold text-blue-700">
+                <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
                   {rfq.rfqNumber}
                 </span>
                 <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
-                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-medium border rounded-md bg-white text-slate-700 border-slate-200">
+                <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-white text-slate-700 border-slate-200 whitespace-nowrap">
                   TOP {effectiveTopDays} Days
                 </span>
                 {(rfq.negotiationRound ?? 0) > 0 && (
-                  <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-orange-50 text-orange-800 border-orange-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-orange-50 text-orange-800 border-orange-200 whitespace-nowrap">
                     Re-Negotiation Round #{rfq.negotiationRound}
                   </span>
                 )}
                 {rfq.parentRfqId && (
-                  <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-indigo-50 text-indigo-700 border-indigo-200">
-                    Repeat of {rfq.parentRfqId}
+                  <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-indigo-50 text-indigo-700 border-indigo-200 whitespace-nowrap">
+                    Repeat of <span className="font-mono ml-1">{rfq.parentRfqId}</span>
                   </span>
                 )}
                 {!isClosed && (
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium border rounded-md whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-medium border rounded-full whitespace-nowrap ${
                       editWindow.isEditable
                         ? 'bg-blue-50 text-blue-700 border-blue-200'
                         : 'bg-slate-100 text-slate-600 border-slate-300'
@@ -424,9 +424,10 @@ export function SalesRfqModal({
                   </span>
                 )}
               </div>
-              <h2 className="text-lg font-display font-bold text-slate-900 mt-1">{rfq.title}</h2>
+              <h2 className="text-xl font-bold text-slate-900 mt-1 break-words">{rfq.title}</h2>
               <div className="text-xs text-slate-500 mt-1">
-                {rfq.customerName} ({rfq.customerId}) · Created {formatDisplayDate(rfq.createdDate)}
+                {rfq.customerName} (<span className="font-mono">{rfq.customerId}</span>) · Created{' '}
+                {formatDisplayDate(rfq.createdDate)}
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -470,44 +471,60 @@ export function SalesRfqModal({
           {/* Scrollable Body */}
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
             {/* Customer & Totals Strip */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
-              <div>
-                <div className="text-[11px] font-medium text-slate-500">Customer PIC</div>
-                <div className="text-xs font-mono text-slate-900 mt-0.5 break-all">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-500">Customer PIC</div>
+                <div
+                  className="text-sm font-medium text-slate-900 mt-0.5 truncate"
+                  title={rfq.customerPicEmail}
+                >
                   {rfq.customerPicEmail}
                 </div>
-                <div className="text-xs text-slate-600 mt-1">{rfq.customerAddress}</div>
+                <div className="text-xs text-slate-600 mt-1 break-words">{rfq.customerAddress}</div>
               </div>
-              <div>
-                <div className="text-[11px] font-medium text-slate-500">Sales Owner</div>
-                <div className="text-xs font-medium text-slate-900 mt-0.5">{rfq.salesName}</div>
-                <div className="text-xs font-mono text-slate-500 mt-0.5">{rfq.salesEmail}</div>
-              </div>
-              <div>
-                <div className="text-[11px] font-medium text-slate-500">Priced COGS (IDR)</div>
-                <div className="text-base font-mono font-bold text-slate-900 mt-0.5 tabular-nums">
-                  {totalCogs > 0 ? formatIdr(totalCogs) : 'Pending PIC Pricing'}
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-500">Sales Owner</div>
+                <div className="text-sm font-medium text-slate-900 mt-0.5 truncate">
+                  {rfq.salesName}
                 </div>
+                <div
+                  className="text-xs text-slate-500 mt-0.5 truncate"
+                  title={rfq.salesEmail}
+                >
+                  {rfq.salesEmail}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-500">Priced COGS (IDR)</div>
+                {totalCogs > 0 ? (
+                  <div className="text-base font-bold text-slate-900 mt-0.5 tabular-nums">
+                    {formatIdr(totalCogs)}
+                  </div>
+                ) : (
+                  <div className="text-sm font-medium text-slate-500 mt-0.5">
+                    Pending PIC Pricing
+                  </div>
+                )}
                 {(rfq.otherCostIdr ?? 0) > 0 && (
-                  <div className="text-[11px] text-slate-600 mt-1">
+                  <div className="text-xs text-slate-600 mt-1 tabular-nums">
                     Biaya Lain-Lain: {formatIdr(rfq.otherCostIdr || 0)}
                     {rfq.otherCostDescription ? ` (${rfq.otherCostDescription})` : ''}
                   </div>
                 )}
                 {rfq.winLossReason && (
-                  <div className="text-xs text-slate-600 mt-1">
+                  <div className="text-xs text-slate-600 mt-1 break-words">
                     Outcome Note: {rfq.winLossReason}
                   </div>
                 )}
               </div>
-              <div>
-                <div className="text-[11px] font-medium text-slate-500 mb-1">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-500 mb-1">
                   SLA Accept (24h)
                 </div>
                 <RfqSlaCell rfq={rfq} nowMs={nowMs} />
               </div>
               {rfq.referenceImageName && rfq.referenceImageUrl && (
-                <div className="md:col-span-4 pt-2 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                <div className="sm:col-span-2 pt-2 border-t border-slate-200 flex flex-wrap items-center gap-2 min-w-0">
                   <ReferenceImageLink
                     prefix="RFQ Reference Image:"
                     imageName={rfq.referenceImageName}
@@ -521,8 +538,8 @@ export function SalesRfqModal({
             {/* Active Sales Admin Quotation Requests */}
             {activeRequests.length > 0 && (
               <div className="border border-violet-200 rounded-xl p-4 space-y-2.5 bg-violet-50/40">
-                <div className="flex items-center gap-2 text-xs font-display font-semibold text-violet-950">
-                  <Users className="w-4 h-4 text-violet-700" />
+                <div className="flex items-center gap-2 text-base font-semibold text-violet-950">
+                  <Users className="w-4 h-4 text-violet-700 shrink-0" />
                   <span>Sales Admin Quotation Queue ({activeRequests.length})</span>
                 </div>
                 <div className="space-y-2">
@@ -531,8 +548,8 @@ export function SalesRfqModal({
                       key={req.id}
                       className="bg-white border border-violet-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
-                      <div>
-                        <span className="font-mono font-semibold text-violet-800">
+                      <div className="min-w-0">
+                        <span className="font-mono font-semibold text-violet-800 tabular-nums">
                           {req.quotationNumber}
                         </span>
                         <span className="text-slate-600 ml-2">
@@ -554,14 +571,14 @@ export function SalesRfqModal({
             {/* Generated Quotation Batches */}
             {rfq.quotations.length > 0 && (
               <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-white">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-display font-semibold text-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-base font-semibold text-slate-800">
                     Generated Quotation Batches ({rfq.quotations.length})
                   </h3>
                   {(rfq.status === 'On-Going Negotiation (Partial)' ||
                     rfq.status === 'Quotation Ready / On-Going Negotiation') &&
                     hasUnquotedItems && (
-                      <span className="text-[11px] text-amber-700 font-medium">
+                      <span className="text-xs text-amber-700 font-medium">
                         Partial batch sent · Remaining item(s) still open
                       </span>
                     )}
@@ -572,18 +589,18 @@ export function SalesRfqModal({
                       key={batch.id}
                       className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50 text-xs"
                     >
-                      <div>
-                        <span className="font-mono font-semibold text-blue-700">
+                      <div className="min-w-0">
+                        <span className="font-mono font-semibold text-blue-700 tabular-nums">
                           {batch.quotationNumber}
                         </span>
-                        <span className="text-slate-500 ml-2">
+                        <span className="text-slate-500 ml-2 tabular-nums">
                           · {batch.itemIds.length} item{batch.itemIds.length === 1 ? '' : 's'} ·{' '}
                           {formatCompactTimestamp(batch.createdAt)}
                           {batch.salesAdminName ? ` · Sales Admin: ${batch.salesAdminName}` : ''}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-semibold text-slate-900 tabular-nums mr-1">
+                        <span className="font-semibold text-slate-900 tabular-nums mr-1">
                           {formatIdr(batch.totalIdr)}
                         </span>
                         <button
@@ -612,12 +629,12 @@ export function SalesRfqModal({
             {/* Line Items Detail */}
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-display font-semibold text-slate-900">
+                <h3 className="text-base font-semibold text-slate-800">
                   Requested Line Items &amp; Product Pricing
                 </h3>
                 {isNegotiationPhase && (
                   <span className="text-xs text-amber-700 font-medium inline-flex items-center gap-1">
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       Edit Margin % directly (no PIC re-approval) or modify Qty / Target COGS (sends to Product PIC)
                     </span>
@@ -660,7 +677,7 @@ export function SalesRfqModal({
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                            <span className="font-mono font-semibold text-slate-700">
+                            <span className="font-semibold text-slate-700 tabular-nums">
                               #{idx + 1}
                             </span>
                             <span aria-hidden="true">·</span>
@@ -683,13 +700,13 @@ export function SalesRfqModal({
                               />
                             )}
                             {item.qtyModifiedReverify && (
-                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-orange-50 text-orange-800 border-orange-200">
+                              <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-orange-50 text-orange-800 border-orange-200">
                                 Re-Negotiation Review
                               </span>
                             )}
                           </div>
                           {item.originalItemName && item.originalItemName !== item.title && (
-                            <div className="text-[11px] text-slate-500 mt-0.5">
+                            <div className="text-xs text-slate-500 mt-0.5">
                               Requested as: {item.originalItemName}
                             </div>
                           )}
@@ -705,18 +722,18 @@ export function SalesRfqModal({
                               onChange={(e) =>
                                 handleItemQtyChange(item.id, Number.parseInt(e.target.value, 10))
                               }
-                              className="mt-0.5 w-20 text-right rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono tabular-nums"
+                              className="mt-0.5 w-20 text-right rounded border border-slate-300 bg-white px-2 py-1 text-sm tabular-nums"
                             />
                           ) : (
-                            <div className="text-sm font-mono font-semibold text-slate-900 tabular-nums">
+                            <div className="text-sm font-medium text-slate-900 tabular-nums">
                               {item.quantity} unit{item.quantity === 1 ? '' : 's'}
                             </div>
                           )}
                         </div>
                       </div>
 
-                      <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-medium text-slate-600">
+                      <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <span className="text-xs font-medium text-slate-600">
                           Item Acceptance SLA (24h):
                         </span>
                         <RfqSlaBadge
@@ -728,7 +745,7 @@ export function SalesRfqModal({
                       </div>
 
                       {item.referenceImageName && item.referenceImageUrl && (
-                        <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <div className="pt-1 flex flex-wrap items-center gap-2 min-w-0">
                           <ReferenceImageLink
                             prefix="Reference Image:"
                             imageName={item.referenceImageName}
@@ -740,59 +757,59 @@ export function SalesRfqModal({
 
                       {/* Product PIC Returned Pricing Data */}
                       {item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted' ? (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100 text-xs">
-                          <div>
-                            <span className="text-[11px] text-slate-500 block">Unit COGS (Excl. PPN)</span>
-                            <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100 text-sm">
+                          <div className="min-w-0">
+                            <span className="text-xs text-slate-500 block">Unit COGS (Excl. PPN)</span>
+                            <span className="font-semibold text-slate-900 tabular-nums">
                               {formatIdr(item.cogsIdr)}
                             </span>
                           </div>
-                          <div>
-                            <span className="text-[11px] text-slate-500 block">
+                          <div className="min-w-0">
+                            <span className="text-xs text-slate-500 block">
                               Unit Sell / CoF ({cofPct}%)
                             </span>
-                            <span className="font-mono font-medium text-slate-900 tabular-nums">
+                            <span className="font-medium text-slate-900 tabular-nums">
                               {formatIdr(lineCalc.unitSellingPrice)}
                             </span>
                           </div>
-                          <div>
-                            <span className="text-[11px] text-slate-500 block">
+                          <div className="min-w-0">
+                            <span className="text-xs text-slate-500 block">
                               Dimensions / Weight
                             </span>
-                            <span className="font-mono text-slate-800 tabular-nums">
+                            <span className="text-slate-700 tabular-nums">
                               {item.isNonPhysical
                                 ? 'Software / Non-Physical'
                                 : `${item.lengthCm}×${item.widthCm}×${item.heightCm} cm · ${item.weightKg} kg`}
                             </span>
                           </div>
-                          <div>
-                            <span className="text-[11px] text-slate-500 block">
+                          <div className="min-w-0">
+                            <span className="text-xs text-slate-500 block">
                               Price Valid Until
                             </span>
-                            <span className="font-mono text-slate-800 tabular-nums">
+                            <span className="text-slate-700 tabular-nums">
                               {formatDisplayDate(item.priceValidUntil)}
                             </span>
                           </div>
 
                           {item.productNotes && (
-                            <div className="col-span-2 sm:col-span-4 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700">
+                            <div className="sm:col-span-2 lg:col-span-4 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 min-w-0">
                               <span className="font-medium text-slate-900">Product Notes: </span>
                               {item.productNotes}
                             </div>
                           )}
 
                           {item.attachments.length > 0 && (
-                            <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center gap-2">
+                            <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-2 min-w-0">
                               {item.attachments.map((att) => (
                                 <button
                                   key={att.id}
                                   type="button"
                                   onClick={() => handleOpenAttachment(att)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-700 cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-700 cursor-pointer max-w-full min-w-0"
                                 >
-                                  <Paperclip className="w-3 h-3 text-slate-500" />
-                                  <span className="font-mono">{att.name}</span>
-                                  <span className="text-slate-400">({formatFileSize(att.size)})</span>
+                                  <Paperclip className="w-3 h-3 text-slate-500 shrink-0" />
+                                  <span className="truncate">{att.name}</span>
+                                  <span className="text-slate-400 shrink-0">({formatFileSize(att.size)})</span>
                                 </button>
                               ))}
                             </div>
@@ -813,8 +830,8 @@ export function SalesRfqModal({
                       {isNegotiationPhase && (
                         <div className="pt-3 border-t border-slate-200 space-y-3">
                           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-slate-50 border border-slate-200 rounded-lg p-3">
-                            <div className="sm:col-span-4">
-                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            <div className="sm:col-span-4 min-w-0">
+                              <label className="block text-xs font-medium text-slate-700 mb-1">
                                 Margin (%) · Min {minMargin}%
                               </label>
                               <input
@@ -828,11 +845,11 @@ export function SalesRfqModal({
                                     Number.parseFloat(e.target.value),
                                   )
                                 }
-                                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
                             </div>
-                            <div className="sm:col-span-4">
-                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            <div className="sm:col-span-4 min-w-0">
+                              <label className="block text-xs font-medium text-slate-700 mb-1">
                                 Target COGS / Unit (IDR)
                               </label>
                               <input
@@ -846,18 +863,18 @@ export function SalesRfqModal({
                                     Number.parseFloat(e.target.value) || 0,
                                   )
                                 }
-                                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-500"
+                                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-500"
                               />
                             </div>
-                            <div className="sm:col-span-4 text-right">
-                              <div className="text-[10px] text-slate-500">
+                            <div className="sm:col-span-4 text-right min-w-0">
+                              <div className="text-xs text-slate-500">
                                 Recalculated Line (Excl. PPN)
                               </div>
-                              <div className="text-xs font-mono font-bold text-blue-700 tabular-nums">
+                              <div className="text-sm font-bold text-blue-700 tabular-nums">
                                 {formatIdr(lineCalc.lineTotalWithShipping)}
                               </div>
                               {currMargin < minMargin && (
-                                <label className="inline-flex items-center gap-1 mt-1 text-[11px] text-amber-800 cursor-pointer">
+                                <label className="inline-flex items-center gap-1 mt-1 text-xs text-amber-800 cursor-pointer">
                                   <input
                                     type="checkbox"
                                     checked={Boolean(item.marginBelowMinimum)}
@@ -904,11 +921,11 @@ export function SalesRfqModal({
             {isNegotiationPhase && (
               <div className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                    <SlidersHorizontal className="w-4 h-4 text-blue-600" />
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                    <SlidersHorizontal className="w-4 h-4 text-blue-600 shrink-0" />
                     <span>Edit / Negotiate Quotation</span>
                   </div>
-                  <span className="text-xs font-mono font-bold text-slate-900 tabular-nums">
+                  <span className="text-sm font-bold text-slate-900 tabular-nums">
                     Live Total (Incl. PPN {liveNegotiationPreview.ppnRate}%):{' '}
                     <span className="text-blue-700">
                       {formatIdr(liveNegotiationPreview.grandTotal)}

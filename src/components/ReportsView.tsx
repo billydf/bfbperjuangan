@@ -209,8 +209,8 @@ export function ReportsView({
         className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-display font-semibold text-slate-900">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-800">
               Win / Loss Performance Overview
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -236,7 +236,7 @@ export function ReportsView({
             )}
             <div className="text-right">
               <span className="text-xs text-slate-500 block">Win Rate</span>
-              <span className="text-2xl font-display font-bold text-slate-900 tabular-nums">
+              <span className="text-2xl font-bold text-slate-900 tabular-nums">
                 {winRate}%
               </span>
             </div>
@@ -244,32 +244,32 @@ export function ReportsView({
         </div>
 
         {/* KPI Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-          <div className="border border-slate-200 rounded-lg p-4 bg-slate-50">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="border border-slate-200 rounded-lg p-4 bg-slate-50 min-w-0">
             <div className="text-xs text-slate-500">Total Closed RFQs</div>
-            <div className="text-2xl font-display font-bold text-slate-900 mt-1 tabular-nums">
+            <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
               {totalClosed}
             </div>
           </div>
-          <div className="border border-emerald-200 rounded-lg p-4 bg-emerald-50/50">
+          <div className="border border-emerald-200 rounded-lg p-4 bg-emerald-50/50 min-w-0">
             <div className="text-xs text-emerald-700 font-medium">Win Count</div>
-            <div className="text-2xl font-display font-bold text-emerald-800 mt-1 tabular-nums">
+            <div className="text-2xl font-bold text-emerald-800 mt-1 tabular-nums">
               {winRfqs.length}
             </div>
-            <div className="text-[11px] font-mono text-emerald-700 mt-1 tabular-nums">
+            <div className="text-xs font-medium text-emerald-700 mt-1 tabular-nums">
               {formatIdr(totalWinValue)}
             </div>
           </div>
-          <div className="border border-rose-200 rounded-lg p-4 bg-rose-50/50">
+          <div className="border border-rose-200 rounded-lg p-4 bg-rose-50/50 min-w-0">
             <div className="text-xs text-rose-700 font-medium">Loss Count</div>
-            <div className="text-2xl font-display font-bold text-rose-800 mt-1 tabular-nums">
+            <div className="text-2xl font-bold text-rose-800 mt-1 tabular-nums">
               {lossRfqs.length}
             </div>
-            <div className="text-[11px] font-mono text-rose-700 mt-1 tabular-nums">
+            <div className="text-xs font-medium text-rose-700 mt-1 tabular-nums">
               {formatIdr(totalLossValue)}
             </div>
           </div>
-          <div className="border border-slate-200 rounded-lg p-4 bg-white flex flex-col justify-between">
+          <div className="border border-slate-200 rounded-lg p-4 bg-white flex flex-col justify-between min-w-0">
             <div className="text-xs text-slate-500">Win vs. Loss Ratio</div>
             <div className="mt-2">
               <div className="w-full h-3 rounded-md bg-slate-100 overflow-hidden flex">
@@ -288,7 +288,7 @@ export function ReportsView({
                   <div className="w-full bg-slate-200 h-full" />
                 )}
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1.5 font-mono tabular-nums">
+              <div className="flex items-center justify-between text-xs text-slate-500 mt-1.5 tabular-nums">
                 <span>Win {winRate}%</span>
                 <span>Loss {totalClosed > 0 ? 100 - winRate : 0}%</span>
               </div>
@@ -301,7 +301,7 @@ export function ReportsView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
                   <th className="py-2.5 px-4">Customer</th>
                   <th className="py-2.5 px-4">{isSales ? 'RFQ Title' : 'Sales Name'}</th>
@@ -312,7 +312,7 @@ export function ReportsView({
                   <th className="py-2.5 px-4 whitespace-nowrap">Final Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-xs">
+              <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                 {winLossPagination.paginatedRows.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-slate-500">
@@ -326,7 +326,7 @@ export function ReportsView({
                       onClick={() => onSelectRfq(rfq)}
                       className="hover:bg-slate-50 cursor-pointer transition-colors"
                     >
-                      <td className="py-3 px-4 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
                         {rfq.rfqNumber}
                       </td>
                       <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
@@ -335,7 +335,7 @@ export function ReportsView({
                       <td className="py-3 px-4 text-slate-700">
                         {isSales ? rfq.title : rfq.salesName}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 text-right font-medium text-slate-900 whitespace-nowrap tabular-nums">
                         {formatIdr(isSales ? calculateRfqTotalSelling(rfq) : getRelevantCogs(rfq))}
                       </td>
                       <td className="py-3 px-4 text-slate-600 max-w-xs truncate">
@@ -370,8 +370,8 @@ export function ReportsView({
         className="bg-white border border-slate-200 rounded-xl overflow-hidden"
       >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-display font-semibold text-slate-900">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-800">
               RFQ History Report ({period})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -423,9 +423,9 @@ export function ReportsView({
         {/* Status Breakdown Strip */}
         <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {ALL_STATUSES.map((st) => (
-            <div key={st} className="flex items-center justify-between gap-2 text-xs">
+            <div key={st} className="flex items-center justify-between gap-2 text-xs min-w-0">
               <span className="text-slate-600 truncate">{st}</span>
-              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+              <span className="font-semibold text-slate-900 tabular-nums shrink-0">
                 {statusBreakdown[st]}
               </span>
             </div>
@@ -435,7 +435,7 @@ export function ReportsView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-white text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Date</th>
                 <th className="py-2.5 px-4">Title</th>
@@ -445,7 +445,7 @@ export function ReportsView({
                 <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 text-xs">
+            <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
               {historyPagination.paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-slate-500">
@@ -463,10 +463,10 @@ export function ReportsView({
                       onClick={() => onSelectRfq(rfq)}
                       className="hover:bg-slate-50 cursor-pointer transition-colors"
                     >
-                      <td className="py-3 px-4 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
                         {rfq.rfqNumber}
                       </td>
-                      <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap tabular-nums">
                         {formatDisplayDate(rfq.createdDate)}
                       </td>
                       <td className="py-3 px-4 font-medium text-slate-900">{rfq.title}</td>
@@ -476,7 +476,7 @@ export function ReportsView({
                       <td className="py-3 px-4 text-slate-600">
                         {isSales ? pics : rfq.salesName}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-slate-900 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 text-right text-slate-900 whitespace-nowrap tabular-nums">
                         {formatIdr(getRelevantCogs(rfq))}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">

@@ -112,9 +112,9 @@ export function SalesRfqList({
       {/* Toolbar */}
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-display font-semibold text-slate-900">
-              RFQ & Quotation Pipeline ({totalItems})
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-800">
+              RFQ &amp; Quotation Pipeline ({totalItems})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Click any RFQ row to review Product PIC pricing, generate full or partial quotations, send revisions, or close Win/Loss.
@@ -217,7 +217,7 @@ export function SalesRfqList({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
                 <th className="py-2.5 px-4">Title</th>
                 <th className="py-2.5 px-4">Customer</th>
@@ -278,21 +278,23 @@ export function SalesRfqList({
                           {rfq.quotations.length > 0 ? ` · ${rfq.quotations.length} Batch` : ''}
                         </span>
                         {rfq.parentRfqId && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded border bg-indigo-50 text-indigo-700 border-indigo-200">
+                          <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-indigo-50 text-indigo-700 border-indigo-200">
                             Repeat
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="py-3 px-4">
-                      <div className="text-xs font-medium text-slate-900 whitespace-nowrap">
+                    <td className="py-3 px-4 min-w-0">
+                      <div className="text-sm font-medium text-slate-800 whitespace-nowrap">
                         {rfq.customerName}
                       </div>
-                      <div className="text-[11px] text-slate-500 font-mono">
-                        {rfq.customerId} · TOP {rfq.topDays ?? 30}d
+                      <div className="text-xs text-slate-500 font-sans flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span className="font-mono tabular-nums">{rfq.customerId}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>TOP {rfq.topDays ?? 30} Days</span>
                       </div>
                     </td>
-                    <td className="py-3 px-4 text-xs font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                    <td className="py-3 px-4 text-xs font-sans text-slate-500 whitespace-nowrap tabular-nums">
                       {formatDisplayDate(rfq.createdDate)}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-700">

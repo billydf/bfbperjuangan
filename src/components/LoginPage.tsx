@@ -108,11 +108,11 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
       <div className="w-full max-w-[420px] bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm">
         {/* Application Logo & Title */}
         <div className="flex items-center gap-3 mb-7">
-          <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center font-display font-bold text-base shrink-0">
+          <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-base shrink-0">
             BF
           </div>
           <div className="min-w-0">
-            <h1 className="font-display font-bold text-xl tracking-tight text-slate-900 leading-tight">
+            <h1 className="font-bold text-xl tracking-tight text-slate-900 leading-tight">
               BFBPerjuangan
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">B2B RFQ Portal</p>

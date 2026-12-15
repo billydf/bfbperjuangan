@@ -457,18 +457,18 @@ export function SlaAcceptanceWidget({
     <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       {/* Widget Header & Filter Bar */}
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-slate-50/60">
-        <div className="flex items-start gap-3">
+        <div className="flex items-start gap-3 min-w-0">
           <div className="w-9 h-9 rounded-lg bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center shrink-0">
             <Timer className="w-4 h-4" />
           </div>
-          <div>
-            <h2 className="text-base font-display font-semibold text-slate-900">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-800">
               {isProductPic
                 ? 'My SLA Acceptance Counter & Response Time'
                 : 'Product Team SLA Leaderboard & Subordinates Overview'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Measures Product PIC RFQ acceptance speed (<span className="font-mono">accepted_at - created_at</span>) against the 24-hour / 6-session SLA target.
+              Measures Product PIC RFQ acceptance speed (accepted time vs. created time) against the 24-hour / 6-session SLA target.
             </p>
           </div>
         </div>
@@ -527,14 +527,14 @@ export function SlaAcceptanceWidget({
       {/* Top 4-Card SLA KPI Grid */}
       <div className="p-6 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Card 1: Average SLA Response Time */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">
               {isProductPic ? 'My Average Response Time' : 'Team Average Response Time'}
             </span>
             <Clock className="w-4 h-4 text-blue-600 shrink-0" />
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="text-2xl font-mono font-bold text-slate-900 tabular-nums">
               {aggregateKpis.avgMs !== null
                 ? formatSlaDurationJmd(aggregateKpis.avgMs)
@@ -542,18 +542,18 @@ export function SlaAcceptanceWidget({
             </span>
             {aggregateKpis.avgSession ? (
               <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${aggregateKpis.avgSession.badgeClass}`}
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-xs font-medium ${aggregateKpis.avgSession.badgeClass}`}
               >
                 {aggregateKpis.avgSession.label}
               </span>
             ) : (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 No Accepted RFQs
               </span>
             )}
           </div>
           <div
-            className={`text-[11px] font-medium ${
+            className={`text-xs font-medium ${
               bufferInfo
                 ? bufferInfo.isOverdue
                   ? 'text-red-700'
@@ -568,13 +568,13 @@ export function SlaAcceptanceWidget({
         </div>
 
         {/* Card 2: 24h SLA Compliance Rate */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">24h SLA Compliance Rate</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-mono font-bold text-slate-900 tabular-nums">
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span className="text-2xl font-bold text-slate-900 tabular-nums">
               {aggregateKpis.complianceRate !== null
                 ? `${aggregateKpis.complianceRate.toFixed(1)}%`
                 : '—'}
@@ -596,14 +596,14 @@ export function SlaAcceptanceWidget({
                 style={{ width: `${aggregateKpis.complianceRate ?? 0}%` }}
               />
             </div>
-            <div className="text-[11px] text-slate-500 tabular-nums">
+            <div className="text-xs text-slate-500 tabular-nums">
               {aggregateKpis.onTimeCount} of {aggregateKpis.totalAccepted} accepted within 24h
             </div>
           </div>
         </div>
 
         {/* Card 3: Fastest / Best Response Time */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">Fastest / Best Response</span>
             <Award className="w-4 h-4 text-teal-600 shrink-0" />
@@ -613,7 +613,7 @@ export function SlaAcceptanceWidget({
               ? formatSlaDurationJmd(aggregateKpis.fastestEntry.durationMs)
               : '—'}
           </div>
-          <div className="text-[11px] text-slate-500 truncate">
+          <div className="text-xs text-slate-500 truncate">
             {aggregateKpis.fastestEntry
               ? isProductPic
                 ? `Best record on ${aggregateKpis.fastestEntry.rfqNumber}`
@@ -624,7 +624,7 @@ export function SlaAcceptanceWidget({
 
         {/* Card 4: Pending Acceptance Now */}
         <div
-          className={`rounded-xl border p-4 flex flex-col justify-between gap-2 ${
+          className={`rounded-xl border p-4 flex flex-col justify-between gap-2 min-w-0 ${
             aggregateKpis.totalPendingOverdue > 0
               ? 'border-red-300 bg-red-50/60'
               : aggregateKpis.totalPending > 0
@@ -650,9 +650,9 @@ export function SlaAcceptanceWidget({
               }`}
             />
           </div>
-          <div className="flex items-baseline gap-2">
+          <div className="flex items-baseline gap-2 min-w-0">
             <span
-              className={`text-2xl font-mono font-bold tabular-nums ${
+              className={`text-2xl font-bold tabular-nums ${
                 aggregateKpis.totalPendingOverdue > 0
                   ? 'text-red-700'
                   : aggregateKpis.totalPending > 0
@@ -667,7 +667,7 @@ export function SlaAcceptanceWidget({
             </span>
           </div>
           <div
-            className={`text-[11px] font-medium ${
+            className={`text-xs font-medium ${
               aggregateKpis.totalPendingOverdue > 0
                 ? 'text-red-700'
                 : aggregateKpis.totalPending > 0
@@ -843,7 +843,7 @@ function SlaLeaderboardSection({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-500">
+                  <tr className="border-b border-slate-200 bg-white text-xs font-semibold uppercase tracking-wider text-slate-500">
                     <th className="py-2.5 px-4">Product PIC Name &amp; Dept / Manager</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Accepted</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Pending</th>
@@ -853,7 +853,7 @@ function SlaLeaderboardSection({
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Overdue Count</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 text-xs">
+                <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                   {leaderboardPagination.paginatedItems.map((row) => {
                     const isExpanded = expandedPicId === row.pic.id;
                     return (
@@ -867,31 +867,31 @@ function SlaLeaderboardSection({
                           }`}
                         >
                           <td className="py-3 px-4">
-                            <div className="flex items-start gap-2">
+                            <div className="flex items-start gap-2 min-w-0">
                               {isExpanded ? (
                                 <ChevronDown className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                               ) : (
                                 <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                               )}
-                              <div>
+                              <div className="min-w-0">
                                 <div className="font-semibold text-slate-900">{row.pic.name}</div>
-                                <div className="text-[11px] text-slate-500">
+                                <div className="text-xs text-slate-500">
                                   {row.departmentLabel} · Reports to:{' '}
                                   <span className="font-medium text-slate-700">{row.managerName}</span>
                                 </div>
-                                <div className="text-[11px] font-mono text-slate-400">
+                                <div className="text-xs text-slate-400 mt-0.5">
                                   {(row.pic.assignedCategories ?? []).join(' · ') || 'No Categories'}
                                 </div>
                               </div>
                             </div>
                           </td>
-                          <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                          <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
                             {row.acceptedCount}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          <td className="py-3 px-4 text-right tabular-nums">
                             {row.pendingCount > 0 ? (
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-xs font-medium ${
                                   row.pendingOverdueCount > 0
                                     ? 'bg-red-100 text-red-800 border-red-300'
                                     : 'bg-amber-100 text-amber-800 border-amber-300'
@@ -911,15 +911,15 @@ function SlaLeaderboardSection({
                           <td className="py-3 px-4 whitespace-nowrap">
                             {row.avgSession ? (
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${row.avgSession.badgeClass}`}
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-xs font-medium ${row.avgSession.badgeClass}`}
                               >
                                 {row.avgSession.label}
                               </span>
                             ) : (
-                              <span className="text-[11px] text-slate-400">No Accepted RFQs</span>
+                              <span className="text-xs text-slate-400">No Accepted RFQs</span>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          <td className="py-3 px-4 text-right tabular-nums">
                             {row.complianceRate !== null ? (
                               <span
                                 className={`font-semibold ${
@@ -936,9 +936,9 @@ function SlaLeaderboardSection({
                               <span className="text-slate-400">—</span>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          <td className="py-3 px-4 text-right tabular-nums">
                             {row.overdueTotalCount > 0 ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-red-300 bg-red-100 text-red-800 text-[11px] font-semibold">
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-red-300 bg-red-100 text-red-800 text-xs font-medium">
                                 {row.overdueTotalCount}
                               </span>
                             ) : (
@@ -950,13 +950,16 @@ function SlaLeaderboardSection({
                           <tr className="bg-slate-50/70">
                             <td colSpan={7} className="p-0">
                               <div className="px-6 py-4 border-t border-slate-200 space-y-2">
-                                <div className="flex items-center justify-between">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-semibold text-slate-800">
                                     {row.pic.name} — Accepted &amp; Pending RFQs ({row.entries.length})
                                   </span>
                                   {row.fastestResponseMs !== null && (
-                                    <span className="text-[11px] font-mono text-teal-700">
-                                      Fastest: {formatSlaDurationJmd(row.fastestResponseMs)}
+                                    <span className="text-xs text-teal-700 font-medium tabular-nums">
+                                      Fastest:{' '}
+                                      <span className="font-mono font-semibold tabular-nums">
+                                        {formatSlaDurationJmd(row.fastestResponseMs)}
+                                      </span>
                                     </span>
                                   )}
                                 </div>
@@ -1014,7 +1017,7 @@ function PicEntriesTable({
       <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+            <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
               <th className="py-2 px-3 whitespace-nowrap">RFQ Number</th>
               <th className="py-2 px-3">Customer &amp; Assigned Items</th>
               <th className="py-2 px-3 whitespace-nowrap">Created At</th>
@@ -1025,7 +1028,7 @@ function PicEntriesTable({
               {onSelectRfq && <th className="py-2 px-3 text-right whitespace-nowrap">Inspect</th>}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200 text-xs">
+          <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
             {entriesPagination.paginatedItems.map((entry) => (
             <tr
               key={entry.rfq.id}
@@ -1036,33 +1039,33 @@ function PicEntriesTable({
                   : 'hover:bg-slate-50'
               }
             >
-              <td className="py-2.5 px-3 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+              <td className="py-2.5 px-3 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
                 {entry.rfq.rfqNumber}
               </td>
               <td className="py-2.5 px-3">
                 <div className="font-medium text-slate-900">{entry.rfq.customerName}</div>
-                <div className="text-[11px] text-slate-500 line-clamp-1">
+                <div className="text-xs text-slate-500 line-clamp-1">
                   {entry.itemTitles.join(' · ')}
                 </div>
               </td>
-              <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap tabular-nums">
+              <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap tabular-nums">
                 {formatSlaTimestamp(entry.createdAt, true)}
               </td>
-              <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap tabular-nums">
+              <td className="py-2.5 px-3 text-xs whitespace-nowrap tabular-nums">
                 {entry.state === 'ACCEPTED' && entry.acceptedAt ? (
                   <span className="text-slate-700">{formatSlaTimestamp(entry.acceptedAt, true)}</span>
                 ) : (
                   <span className="font-medium text-amber-700">Pending Acceptance</span>
                 )}
               </td>
-              <td className="py-2.5 px-3 font-mono font-semibold whitespace-nowrap tabular-nums">
+              <td className="py-2.5 px-3 font-mono text-xs font-semibold whitespace-nowrap tabular-nums">
                 <span className={entry.isOverdue ? 'text-red-700' : 'text-slate-900'}>
                   {formatSlaDurationJmd(entry.durationMs)}
                 </span>
               </td>
               <td className="py-2.5 px-3 whitespace-nowrap">
                 <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${entry.session.badgeClass}`}
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-xs font-medium ${entry.session.badgeClass}`}
                 >
                   {entry.session.label}
                 </span>

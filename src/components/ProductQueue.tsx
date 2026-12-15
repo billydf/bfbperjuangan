@@ -127,9 +127,9 @@ export function ProductQueue({
       >
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-display font-semibold text-slate-900">
-              Incoming & Active RFQ Queue ({totalItems})
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-800">
+              Incoming &amp; Active RFQ Queue ({totalItems})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Showing RFQs containing{' '}
@@ -228,9 +228,9 @@ export function ProductQueue({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
-                <th className="py-2.5 px-4">Title & My Assigned Items</th>
+                <th className="py-2.5 px-4">Title &amp; My Assigned Items</th>
                 <th className="py-2.5 px-4">Customer</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Sales Creator</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Created Date</th>
@@ -290,16 +290,16 @@ export function ProductQueue({
                         {hasQtyReverify ? ' · Qty Modified - Re-verify' : ''}
                       </div>
                     </td>
-                    <td className="py-3 px-4">
-                      <div className="text-xs font-medium text-slate-900 whitespace-nowrap">
+                    <td className="py-3 px-4 min-w-0">
+                      <div className="text-sm font-medium text-slate-800 whitespace-nowrap">
                         {rfq.customerName}
                       </div>
-                      <div className="text-[11px] text-slate-500 font-mono">{rfq.customerId}</div>
+                      <div className="text-xs text-slate-500 font-mono tabular-nums">{rfq.customerId}</div>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
                       {rfq.salesName}
                     </td>
-                    <td className="py-3 px-4 text-xs font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                    <td className="py-3 px-4 text-xs font-sans text-slate-500 whitespace-nowrap tabular-nums">
                       {formatDisplayDate(rfq.createdDate)}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">

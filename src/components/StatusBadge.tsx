@@ -25,14 +25,14 @@ const STATUS_STYLES: Record<AnyStatusBadge, string> = {
 
 export function StatusBadge({ status, hasRevisionRequest }: StatusBadgeProps) {
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+    <span className="inline-flex flex-wrap items-center gap-1.5">
       <span
-        className={`inline-flex items-center px-2 py-0.5 text-xs font-medium border rounded-md ${STATUS_STYLES[status]}`}
+        className={`inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full whitespace-nowrap ${STATUS_STYLES[status]}`}
       >
         {status}
       </span>
       {hasRevisionRequest && (
-        <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium border rounded-md bg-orange-50 text-orange-800 border-orange-200">
+        <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full whitespace-nowrap bg-orange-50 text-orange-800 border-orange-200">
           Revision Requested
         </span>
       )}
@@ -55,7 +55,7 @@ interface ItemStatusBadgeProps {
 export function ItemStatusBadge({ status, quotedBatchNumber }: ItemStatusBadgeProps) {
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md whitespace-nowrap ${ITEM_STATUS_STYLES[status]}`}
+      className={`inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full whitespace-nowrap ${ITEM_STATUS_STYLES[status]}`}
     >
       {status === 'Quoted' && quotedBatchNumber ? `Quoted (${quotedBatchNumber})` : status}
     </span>
@@ -75,20 +75,20 @@ export function ShippingTypeBadge({
 
   if (effective === 'NON_PHYSICAL') {
     return (
-      <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-slate-100 text-slate-700 border-slate-300 whitespace-nowrap">
+      <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-slate-100 text-slate-700 border-slate-300 whitespace-nowrap">
         Non-Physical (No Shipping)
       </span>
     );
   }
   if (effective === 'DIRECT_DROPSHIP') {
     return (
-      <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-emerald-50 text-emerald-800 border-emerald-200 whitespace-nowrap">
+      <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-emerald-50 text-emerald-800 border-emerald-200 whitespace-nowrap">
         Direct Dropship (Included)
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-sky-50 text-sky-800 border-sky-200 whitespace-nowrap">
+    <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-sky-50 text-sky-800 border-sky-200 whitespace-nowrap">
       Via Warehouse (Shipping Calc)
     </span>
   );

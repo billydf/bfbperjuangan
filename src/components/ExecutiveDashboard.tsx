@@ -464,14 +464,14 @@ export function ExecutiveDashboard({
         <button
           type="button"
           onClick={() => setStatusFilter('All')}
-          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
             statusFilter === 'All'
               ? 'border-blue-500 ring-2 ring-blue-100'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
           <div className="text-xs font-medium text-slate-500">Total RFQs Created</div>
-          <div className="text-2xl font-display font-bold text-slate-900 mt-1.5 tabular-nums">
+          <div className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
             {totalCount}
           </div>
         </button>
@@ -479,14 +479,14 @@ export function ExecutiveDashboard({
         <button
           type="button"
           onClick={() => setStatusFilter('ONGOING_ALL')}
-          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
             statusFilter === 'ONGOING_ALL'
               ? 'border-blue-500 ring-2 ring-blue-100'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
           <div className="text-xs font-medium text-slate-500">On-Going RFQs</div>
-          <div className="text-2xl font-display font-bold text-blue-700 mt-1.5 tabular-nums">
+          <div className="text-2xl font-bold text-blue-700 mt-1.5 tabular-nums">
             {ongoingCount}
           </div>
         </button>
@@ -494,18 +494,18 @@ export function ExecutiveDashboard({
         <button
           type="button"
           onClick={() => setStatusFilter('Win')}
-          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
             statusFilter === 'Win'
               ? 'border-emerald-500 ring-2 ring-emerald-100'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
-          <div className="text-xs font-medium text-slate-500">Win Count & Rate</div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="text-2xl font-display font-bold text-emerald-700 tabular-nums">
+          <div className="text-xs font-medium text-slate-500">Win Count &amp; Rate</div>
+          <div className="mt-1.5 flex items-baseline gap-2 min-w-0">
+            <span className="text-2xl font-bold text-emerald-700 tabular-nums">
               {winRfqs.length}
             </span>
-            <span className="text-xs font-mono font-medium text-emerald-700 tabular-nums">
+            <span className="text-xs font-medium text-emerald-700 tabular-nums">
               ({winRate}%)
             </span>
           </div>
@@ -514,28 +514,28 @@ export function ExecutiveDashboard({
         <button
           type="button"
           onClick={() => setStatusFilter('Loss')}
-          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+          className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
             statusFilter === 'Loss'
               ? 'border-rose-500 ring-2 ring-rose-100'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
           <div className="text-xs font-medium text-slate-500">Loss Count</div>
-          <div className="text-2xl font-display font-bold text-rose-700 mt-1.5 tabular-nums">
+          <div className="text-2xl font-bold text-rose-700 mt-1.5 tabular-nums">
             {lossCount}
           </div>
         </button>
 
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 min-w-0">
           <div className="text-xs font-medium text-slate-500">Total Project Value</div>
-          <div className="text-base font-mono font-bold text-slate-900 mt-2 tabular-nums truncate">
+          <div className="text-base font-bold text-slate-900 mt-2 tabular-nums truncate">
             {formatIdr(totalProjectValueIdr)}
           </div>
         </div>
 
-        <div className="bg-emerald-50/30 border border-emerald-200 rounded-xl px-4 py-3.5">
+        <div className="bg-emerald-50/30 border border-emerald-200 rounded-xl px-4 py-3.5 min-w-0">
           <div className="text-xs font-medium text-emerald-800">Total Win Value</div>
-          <div className="text-base font-mono font-bold text-emerald-800 mt-2 tabular-nums truncate">
+          <div className="text-base font-bold text-emerald-800 mt-2 tabular-nums truncate">
             {formatIdr(totalWinValueIdr)}
           </div>
         </div>
@@ -557,8 +557,8 @@ export function ExecutiveDashboard({
         className="bg-white border border-slate-200 rounded-xl overflow-hidden"
       >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-display font-semibold text-slate-900">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-800">
               {isSalesSide ? 'Sales Team Performance Breakdown' : 'Product PIC Performance Breakdown'} ({teamPagination.totalItems})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -579,7 +579,7 @@ export function ExecutiveDashboard({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4">{isSalesSide ? 'Sales Rep' : 'Product PIC'}</th>
                 <th className="py-2.5 px-4">{isSalesSide ? 'Sector' : 'Assigned Categories'}</th>
                 <th className="py-2.5 px-4 text-right">Total RFQs</th>
@@ -591,7 +591,7 @@ export function ExecutiveDashboard({
                 <th className="py-2.5 px-4 text-right">Total Win Value</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 text-xs">
+            <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
               {teamPagination.paginatedItems.map((row) => {
                 const isSelected = memberFilter === row.member.id;
                 return (
@@ -604,34 +604,39 @@ export function ExecutiveDashboard({
                       isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-4 max-w-[240px]">
                       <div className="font-semibold text-slate-900">{row.member.name}</div>
-                      <div className="text-[11px] font-mono text-slate-500">{row.member.email}</div>
+                      <div
+                        className="text-xs text-slate-500 truncate"
+                        title={row.member.email}
+                      >
+                        {row.member.email}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-slate-700">
                       {isSalesSide
                         ? row.member.sector
                         : `${(row.member.assignedCategories ?? []).join(', ')} (${row.member.productGroup})`}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                    <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
                       {row.total}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono text-blue-700 tabular-nums">
+                    <td className="py-3 px-4 text-right text-blue-700 tabular-nums">
                       {row.ongoing}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono font-medium text-emerald-700 tabular-nums">
+                    <td className="py-3 px-4 text-right font-medium text-emerald-700 tabular-nums">
                       {row.winCount}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono font-medium text-rose-700 tabular-nums">
+                    <td className="py-3 px-4 text-right font-medium text-rose-700 tabular-nums">
                       {row.lossCount}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono text-slate-700 tabular-nums">
+                    <td className="py-3 px-4 text-right text-slate-700 tabular-nums">
                       {row.winRate}%
                     </td>
-                    <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                    <td className="py-3 px-4 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
                       {formatIdr(row.projectValue)}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                    <td className="py-3 px-4 text-right font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
                       {formatIdr(row.winValue)}
                     </td>
                   </tr>
@@ -659,8 +664,8 @@ export function ExecutiveDashboard({
       >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-display font-semibold text-slate-900">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-slate-800">
                 Scoped RFQs ({rfqPagination.totalItems})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -701,7 +706,7 @@ export function ExecutiveDashboard({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
                 <th className="py-2.5 px-4">Title</th>
                 <th className="py-2.5 px-4">Customer</th>
@@ -712,7 +717,7 @@ export function ExecutiveDashboard({
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">View</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 text-xs">
+            <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
               {rfqPagination.paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-slate-500">
@@ -726,12 +731,12 @@ export function ExecutiveDashboard({
                     onClick={() => onSelectRfq(rfq)}
                     className="hover:bg-slate-50 cursor-pointer transition-colors"
                   >
-                    <td className="py-3 px-4 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+                    <td className="py-3 px-4 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
                       {rfq.rfqNumber}
                     </td>
                     <td className="py-3 px-4">
                       <div className="font-medium text-slate-900 line-clamp-1">{rfq.title}</div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-xs text-slate-500 mt-0.5">
                         {rfq.items.map((i) => i.category).join(' · ')}
                       </div>
                     </td>
@@ -741,10 +746,10 @@ export function ExecutiveDashboard({
                     <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
                       {rfq.salesName} ({rfq.salesSector})
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap tabular-nums">
                       {formatDisplayDate(rfq.createdDate)}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                    <td className="py-3 px-4 text-right font-semibold text-slate-900 whitespace-nowrap tabular-nums">
                       {formatIdr(getScopedValueForRfq(rfq))}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">

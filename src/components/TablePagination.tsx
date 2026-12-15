@@ -164,7 +164,7 @@ export function TablePagination({
             })}
           </div>
 
-          <span className="sm:hidden text-xs font-mono text-slate-600 px-2 tabular-nums">
+          <span className="sm:hidden text-xs font-sans text-slate-600 px-2 tabular-nums">
             {safeCurrentPage} / {totalPages}
           </span>
 

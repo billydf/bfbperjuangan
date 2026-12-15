@@ -279,29 +279,32 @@ export function ProductPricingModal({
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="font-mono text-xs font-semibold text-blue-700">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
                 {rfq.rfqNumber}
               </span>
               <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
-            </div>
-            <h2 className="text-lg font-display font-bold text-slate-900 mt-1">{rfq.title}</h2>
-            <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
-              <span>
-                Customer: {rfq.customerName} · Sales: {rfq.salesName} ({rfq.salesEmail})
-              </span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-[11px] font-mono font-semibold text-amber-800">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-xs font-sans font-medium text-amber-800">
                 TOP {rfq.topDays ?? 30} Days
               </span>
               {(rfq.negotiationRound ?? 0) > 0 && (
-                <span className="inline-flex items-center px-2 py-0.5 rounded border border-orange-200 bg-orange-50 text-[11px] font-semibold text-orange-800">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-orange-200 bg-orange-50 text-xs font-medium text-orange-800">
                   Re-Negotiation Round #{rfq.negotiationRound}
                 </span>
               )}
             </div>
+            <h2 className="text-xl font-bold text-slate-900 mt-1.5 break-words">{rfq.title}</h2>
+            <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+              <span className="font-medium text-slate-700">{rfq.customerName}</span>
+              <span aria-hidden="true">·</span>
+              <span>Sales: {rfq.salesName}</span>
+              <span className="truncate max-w-full" title={rfq.salesEmail}>
+                ({rfq.salesEmail})
+              </span>
+            </div>
             <div className="mt-2.5 bg-white border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-[11px] font-medium text-slate-500 mb-0.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-500 mb-0.5">
                   SLA Accept (24h)
                 </div>
                 <RfqSlaCell
@@ -397,27 +400,29 @@ export function ProductPricingModal({
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span className="font-mono font-semibold text-slate-700">#{idx + 1}</span>
+                        <span className="font-sans font-semibold text-slate-700 tabular-nums">#{idx + 1}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-medium text-slate-800">{item.category}</span>
                         <span aria-hidden="true">·</span>
-                        <span>Qty: {item.quantity}</span>
+                        <span className="tabular-nums">Qty: {item.quantity}</span>
                         {item.previousQuantity != null && item.previousQuantity !== item.quantity && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-orange-300 bg-orange-50 text-[10px] font-mono font-semibold text-orange-800">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-orange-300 bg-orange-50 text-xs font-sans font-medium text-orange-800 tabular-nums">
                             Old Qty: {item.previousQuantity} &rarr; New Qty: {item.quantity}
                           </span>
                         )}
                         <span aria-hidden="true">·</span>
-                        <span>Est. Quote: {formatDisplayDate(item.estimatedQuotationDate)}</span>
+                        <span className="tabular-nums">Est. Quote: {formatDisplayDate(item.estimatedQuotationDate)}</span>
                         {item.blibliSku && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono text-slate-600">SKU: {item.blibliSku}</span>
+                            <span className="text-slate-600">
+                              SKU: <span className="font-mono tabular-nums">{item.blibliSku}</span>
+                            </span>
                           </>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 mt-1">
-                        <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        <h3 className="text-sm font-semibold text-slate-900 break-words">{item.title}</h3>
                         <ItemStatusBadge
                           status={item.pricingStatus}
                           quotedBatchNumber={item.quotedBatchNumber}
@@ -429,28 +434,28 @@ export function ProductPricingModal({
                           />
                         )}
                         {item.supplierCbd && (
-                          <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold border rounded-md bg-purple-50 text-purple-800 border-purple-200">
+                          <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-purple-50 text-purple-800 border-purple-200">
                             Supplier CBD
                           </span>
                         )}
                         {item.qtyModifiedReverify && (
-                          <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-orange-50 text-orange-800 border-orange-200">
+                          <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-orange-50 text-orange-800 border-orange-200">
                             Qty Modified by Sales - Re-verify Price
                           </span>
                         )}
                       </div>
                       {item.originalItemName && item.originalItemName !== item.title && (
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-xs text-slate-500 mt-1">
                           Requested as: <span className="italic">{item.originalItemName}</span>
                         </div>
                       )}
                       {item.salesNotes && (
-                        <div className="text-[11px] text-blue-800 bg-blue-50 border border-blue-100 rounded px-2 py-1 mt-1.5">
+                        <div className="text-xs text-blue-800 bg-blue-50 border border-blue-100 rounded px-2.5 py-1.5 mt-1.5 break-words">
                           <span className="font-semibold">Sales Notes:</span> {item.salesNotes}
                         </div>
                       )}
                       {item.previousCogsIdr != null && item.previousCogsIdr !== item.cogsIdr && (
-                        <div className="text-[11px] font-mono text-orange-800 bg-orange-50 border border-orange-200 rounded px-2 py-1 mt-1.5">
+                        <div className="text-xs font-sans text-orange-800 bg-orange-50 border border-orange-200 rounded px-2.5 py-1.5 mt-1.5 tabular-nums">
                           Re-Negotiation Target COGS: {formatIdr(item.previousCogsIdr)} &rarr;{' '}
                           {formatIdr(item.cogsIdr)}
                         </div>
@@ -570,7 +575,7 @@ export function ProductPricingModal({
 
                           {/* COGS & Price Valid Until & Software + Supplier CBD Checkboxes */}
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <div>
+                            <div className="min-w-0">
                               <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                                 <label
                                   htmlFor={`cogs-input-${item.id}`}
@@ -578,7 +583,7 @@ export function ProductPricingModal({
                                 >
                                   Unit COGS (IDR - Exclude PPN) <span className="text-rose-600">*</span>
                                 </label>
-                                <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded border bg-amber-50 text-amber-800 border-amber-200">
+                                <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full border bg-amber-50 text-amber-800 border-amber-200">
                                   Excl. PPN
                                 </span>
                               </div>
@@ -595,18 +600,18 @@ export function ProductPricingModal({
                                     Math.max(0, Number.parseInt(e.target.value, 10) || 0),
                                   )
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
-                              <div className="text-[11px] font-mono text-slate-500 mt-1 tabular-nums">
+                              <div className="text-xs font-sans text-slate-500 mt-1 tabular-nums">
                                 {formatIdr(item.cogsIdr)} / unit (Excl. PPN) · Total{' '}
                                 {formatIdr(item.cogsIdr * item.quantity)}
                               </div>
-                              <div className="mt-1.5 rounded-md bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 text-[11px] text-blue-900 leading-snug">
+                              <div className="mt-1.5 rounded-md bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 text-xs text-blue-900 leading-snug">
                                 Input base unit cost excluding PPN (VAT). PPN will be calculated by Sales Admin during Quotation generation.
                               </div>
                             </div>
 
-                            <div>
+                            <div className="min-w-0">
                               <label className="block text-xs font-medium text-slate-700 mb-1">
                                 Price Valid Until <span className="text-rose-600">*</span>
                               </label>
@@ -616,19 +621,19 @@ export function ProductPricingModal({
                                 onChange={(e) =>
                                   handleFieldChange(item.id, 'priceValidUntil', e.target.value)
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
-                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono">
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 font-sans font-medium tabular-nums">
                                   Sales Margin: {(item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category))}%
                                 </span>
-                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono">
+                                <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-sans font-medium tabular-nums">
                                   CoF: {calculateCofPercent(rfq.topDays, item.category).toFixed(2)}%
                                 </span>
                               </div>
                             </div>
 
-                            <div className="space-y-2.5 pt-2">
+                            <div className="space-y-2.5 pt-2 min-w-0">
                               <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
                                 <input
                                   type="checkbox"
@@ -661,11 +666,11 @@ export function ProductPricingModal({
                           <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-xs font-semibold text-slate-800">
-                                Fulfillment & Shipping Mode{' '}
+                                Fulfillment &amp; Shipping Mode{' '}
                                 {!item.isNonPhysical && <span className="text-rose-600">*</span>}
                               </span>
                               {item.isNonPhysical && (
-                                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-white text-slate-700 border-slate-300">
+                                <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-white text-slate-700 border-slate-300">
                                   Non-Physical (No Shipping)
                                 </span>
                               )}
@@ -739,8 +744,8 @@ export function ProductPricingModal({
 
                           {/* Dimensions & Weight */}
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            <div className="min-w-0">
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Length (cm)
                               </label>
                               <input
@@ -756,11 +761,11 @@ export function ProductPricingModal({
                                     Math.max(0, Number.parseFloat(e.target.value) || 0),
                                   )
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-sans tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
                             </div>
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            <div className="min-w-0">
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Width (cm)
                               </label>
                               <input
@@ -776,11 +781,11 @@ export function ProductPricingModal({
                                     Math.max(0, Number.parseFloat(e.target.value) || 0),
                                   )
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-sans tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
                             </div>
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            <div className="min-w-0">
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Height (cm)
                               </label>
                               <input
@@ -796,11 +801,11 @@ export function ProductPricingModal({
                                     Math.max(0, Number.parseFloat(e.target.value) || 0),
                                   )
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-sans tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
                             </div>
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            <div className="min-w-0">
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Weight (kg)
                               </label>
                               <input
@@ -816,7 +821,7 @@ export function ProductPricingModal({
                                     Math.max(0, Number.parseFloat(e.target.value) || 0),
                                   )
                                 }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-sans tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
                             </div>
                           </div>
@@ -839,11 +844,11 @@ export function ProductPricingModal({
 
                           {/* Attachment Upload */}
                           <div className="space-y-2">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <label className="text-xs font-medium text-slate-700">
                                 Attachments (Datasheet / BOM / Principal Quote)
                               </label>
-                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer">
+                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer shrink-0">
                                 <Upload className="w-3.5 h-3.5" />
                                 <span>Upload File</span>
                                 <input
@@ -863,17 +868,17 @@ export function ProductPricingModal({
                                 {item.attachments.map((att) => (
                                   <div
                                     key={att.id}
-                                    className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-700"
+                                    className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-700 max-w-full"
                                   >
-                                    <Paperclip className="w-3 h-3 text-slate-500" />
-                                    <span className="font-mono">{att.name}</span>
-                                    <span className="text-slate-400">
+                                    <Paperclip className="w-3 h-3 text-slate-500 shrink-0" />
+                                    <span className="font-sans truncate max-w-[200px]" title={att.name}>{att.name}</span>
+                                    <span className="text-slate-400 shrink-0">
                                       ({formatFileSize(att.size)})
                                     </span>
                                     <button
                                       type="button"
                                       onClick={() => handleRemoveAttachment(item.id, att.id)}
-                                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                      className="text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
                                       aria-label={`Remove ${att.name}`}
                                     >
                                       <X className="w-3.5 h-3.5" />
@@ -887,17 +892,17 @@ export function ProductPricingModal({
                       )}
                     </div>
                   ) : (
-                    <div className="text-xs text-slate-600 grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <div>
-                        <span className="text-[11px] text-slate-400 block">Unit COGS (Excl. PPN)</span>
-                        <span className="font-mono font-medium text-slate-800">
+                    <div className="text-sm text-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">Unit COGS (Excl. PPN)</span>
+                        <span className="text-sm font-sans font-medium text-slate-800 tabular-nums">
                           {item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted'
                             ? formatIdr(item.cogsIdr)
                             : 'Pending'}
                         </span>
                       </div>
-                      <div>
-                        <span className="text-[11px] text-slate-400 block">Shipping Mode</span>
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">Shipping Mode</span>
                         <div className="mt-0.5">
                           <ShippingTypeBadge
                             shippingType={item.shippingType}
@@ -905,15 +910,15 @@ export function ProductPricingModal({
                           />
                         </div>
                       </div>
-                      <div>
-                        <span className="text-[11px] text-slate-400 block">Valid Until</span>
-                        <span className="font-mono text-slate-800">
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">Valid Until</span>
+                        <span className="text-sm font-sans text-slate-700 tabular-nums">
                           {item.priceValidUntil ? formatDisplayDate(item.priceValidUntil) : '-'}
                         </span>
                       </div>
-                      <div>
-                        <span className="text-[11px] text-slate-400 block">Item Status</span>
-                        <span>
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">Item Status</span>
+                        <span className="text-sm font-medium text-slate-700">
                           {item.pricingStatus === 'Quoted'
                             ? `Included in ${item.quotedBatchNumber}`
                             : item.pricingStatus}

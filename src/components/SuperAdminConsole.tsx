@@ -945,14 +945,14 @@ export function SuperAdminConsole({
           <button
             type="button"
             onClick={() => setStatusFilter('All')}
-            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
               statusFilter === 'All'
                 ? 'border-blue-500 ring-2 ring-blue-100'
                 : 'border-slate-200 hover:border-slate-300'
             }`}
           >
             <div className="text-xs font-medium text-slate-500">Global RFQs</div>
-            <div className="text-2xl font-display font-bold text-slate-900 mt-1.5 tabular-nums">
+            <div className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
               {totalCount}
             </div>
           </button>
@@ -960,14 +960,14 @@ export function SuperAdminConsole({
           <button
             type="button"
             onClick={() => setStatusFilter('ONGOING_ALL')}
-            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
               statusFilter === 'ONGOING_ALL'
                 ? 'border-blue-500 ring-2 ring-blue-100'
                 : 'border-slate-200 hover:border-slate-300'
             }`}
           >
             <div className="text-xs font-medium text-slate-500">Active / On-Going</div>
-            <div className="text-2xl font-display font-bold text-blue-700 mt-1.5 tabular-nums">
+            <div className="text-2xl font-bold text-blue-700 mt-1.5 tabular-nums">
               {ongoingCount}
             </div>
           </button>
@@ -975,18 +975,18 @@ export function SuperAdminConsole({
           <button
             type="button"
             onClick={() => setStatusFilter('Win')}
-            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
               statusFilter === 'Win'
                 ? 'border-emerald-500 ring-2 ring-emerald-100'
                 : 'border-slate-200 hover:border-slate-300'
             }`}
           >
-            <div className="text-xs font-medium text-slate-500">Win Count & Rate</div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="text-2xl font-display font-bold text-emerald-700 tabular-nums">
+            <div className="text-xs font-medium text-slate-500">Win Count &amp; Rate</div>
+            <div className="mt-1.5 flex items-baseline gap-2 min-w-0">
+              <span className="text-2xl font-bold text-emerald-700 tabular-nums">
                 {winRfqs.length}
               </span>
-              <span className="text-xs font-mono font-medium text-emerald-700 tabular-nums">
+              <span className="text-xs font-medium text-emerald-700 tabular-nums">
                 ({winRate}%)
               </span>
             </div>
@@ -995,28 +995,28 @@ export function SuperAdminConsole({
           <button
             type="button"
             onClick={() => setStatusFilter('Loss')}
-            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer ${
+            className={`text-left bg-white border rounded-xl px-4 py-3.5 transition-colors cursor-pointer min-w-0 ${
               statusFilter === 'Loss'
                 ? 'border-rose-500 ring-2 ring-rose-100'
                 : 'border-slate-200 hover:border-slate-300'
             }`}
           >
             <div className="text-xs font-medium text-slate-500">Loss Count</div>
-            <div className="text-2xl font-display font-bold text-rose-700 mt-1.5 tabular-nums">
+            <div className="text-2xl font-bold text-rose-700 mt-1.5 tabular-nums">
               {lossCount}
             </div>
           </button>
 
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 min-w-0">
             <div className="text-xs font-medium text-slate-500">Total Project Value</div>
-            <div className="text-base font-mono font-bold text-slate-900 mt-2 tabular-nums truncate">
+            <div className="text-base font-bold text-slate-900 mt-2 tabular-nums truncate">
               {formatIdr(totalProjectValue)}
             </div>
           </div>
 
-          <div className="bg-emerald-50/40 border border-emerald-200 rounded-xl px-4 py-3.5">
+          <div className="bg-emerald-50/40 border border-emerald-200 rounded-xl px-4 py-3.5 min-w-0">
             <div className="text-xs font-medium text-emerald-800">Total Win Value</div>
-            <div className="text-base font-mono font-bold text-emerald-800 mt-2 tabular-nums truncate">
+            <div className="text-base font-bold text-emerald-800 mt-2 tabular-nums truncate">
               {formatIdr(totalWinValue)}
             </div>
           </div>
@@ -1038,8 +1038,8 @@ export function SuperAdminConsole({
           className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
         >
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-base font-display font-semibold text-slate-900">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-slate-800">
                 Cross-Organization Individual Performance
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -1093,7 +1093,7 @@ export function SuperAdminConsole({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 px-4">
                     {perfView === 'sales' ? 'Sales Representative' : 'Product PIC'}
                   </th>
@@ -1109,7 +1109,7 @@ export function SuperAdminConsole({
                   <th className="py-2.5 px-4 text-right">Total Win Value</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-xs">
+              <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                 {perfPagination.paginatedItems.map((row) => {
                   const isSelected = selectedMemberId === row.member.id;
                   return (
@@ -1124,9 +1124,12 @@ export function SuperAdminConsole({
                         isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 max-w-[240px]">
                         <div className="font-semibold text-slate-900">{row.member.name}</div>
-                        <div className="text-[11px] font-mono text-slate-500">
+                        <div
+                          className="text-xs text-slate-500 truncate"
+                          title={row.member.email}
+                        >
                           {row.member.email}
                         </div>
                       </td>
@@ -1135,25 +1138,25 @@ export function SuperAdminConsole({
                           ? row.member.sector
                           : `${(row.member.assignedCategories ?? []).join(', ')} · ${row.member.productGroup}`}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                      <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
                         {row.total}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-blue-700 tabular-nums">
+                      <td className="py-3 px-4 text-right text-blue-700 tabular-nums">
                         {row.ongoing}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-medium text-emerald-700 tabular-nums">
+                      <td className="py-3 px-4 text-right font-medium text-emerald-700 tabular-nums">
                         {row.winCount}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-medium text-rose-700 tabular-nums">
+                      <td className="py-3 px-4 text-right font-medium text-rose-700 tabular-nums">
                         {row.lossCount}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="py-3 px-4 text-right text-slate-700 tabular-nums">
                         {row.rate}%
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                      <td className="py-3 px-4 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
                         {formatIdr(row.projectVal)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                      <td className="py-3 px-4 text-right font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
                         {formatIdr(row.winVal)}
                       </td>
                     </tr>
@@ -1180,8 +1183,8 @@ export function SuperAdminConsole({
           className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
         >
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-display font-semibold text-slate-900">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-slate-800">
                 Global Enterprise RFQs ({rfqPagination.totalItems})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -1206,9 +1209,9 @@ export function SuperAdminConsole({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 px-4 whitespace-nowrap">RFQ Number</th>
-                  <th className="py-2.5 px-4">Title & Categories</th>
+                  <th className="py-2.5 px-4">Title &amp; Categories</th>
                   <th className="py-2.5 px-4">Customer</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Sales Rep / Sector</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Created Date</th>
@@ -1217,7 +1220,7 @@ export function SuperAdminConsole({
                   <th className="py-2.5 px-4 text-right whitespace-nowrap">Inspect</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-xs">
+              <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                 {rfqPagination.paginatedRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-10 text-center text-slate-500">
@@ -1233,12 +1236,12 @@ export function SuperAdminConsole({
                       onClick={() => onSelectRfq(rfq)}
                       className="hover:bg-slate-50 cursor-pointer transition-colors"
                     >
-                      <td className="py-3 px-4 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
                         {rfq.rfqNumber}
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900 line-clamp-1">{rfq.title}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-xs text-slate-500 mt-0.5">
                           {rfq.items.map((i) => i.category).join(' · ')}
                         </div>
                       </td>
@@ -1248,10 +1251,10 @@ export function SuperAdminConsole({
                       <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
                         {rfq.salesName} ({rfq.salesSector})
                       </td>
-                      <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap tabular-nums">
                         {formatDisplayDate(rfq.createdDate)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 text-right font-semibold text-slate-900 whitespace-nowrap tabular-nums">
                         {formatIdr(getScopedValue(rfq))}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
@@ -1345,9 +1348,9 @@ export function SuperAdminConsole({
           className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
         >
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-base font-display font-semibold text-slate-900">
-                User & Role Directory ({filteredUsers.length})
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-slate-800">
+                User &amp; Role Directory ({filteredUsers.length})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Invite new colleagues via activation link or edit Sales Reps, multi-category Product PICs, Managers, and VPs.
@@ -1399,8 +1402,8 @@ export function SuperAdminConsole({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-500">
-                  <th className="py-2.5 px-4">Name & Title</th>
+                <tr className="border-b border-slate-200 bg-white text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="py-2.5 px-4">Name &amp; Title</th>
                   <th className="py-2.5 px-4">Email</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Role</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
@@ -1408,7 +1411,7 @@ export function SuperAdminConsole({
                   <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-xs">
+              <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                 {usersPagination.paginatedItems.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-10 text-center text-slate-500">
@@ -1439,9 +1442,12 @@ export function SuperAdminConsole({
                     <tr key={user.id} className="hover:bg-slate-50 transition-colors">
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900">{user.name}</div>
-                        <div className="text-[11px] text-slate-500">{user.title}</div>
+                        <div className="text-xs text-slate-500">{user.title}</div>
                       </td>
-                      <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                      <td
+                        className="py-3 px-4 text-slate-700 whitespace-nowrap max-w-[220px] truncate"
+                        title={user.email}
+                      >
                         {user.email}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap font-medium text-slate-800">
@@ -1449,7 +1455,7 @@ export function SuperAdminConsole({
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span
-                          className={`inline-flex px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                          className={`inline-flex px-2.5 py-0.5 rounded-full border text-xs font-medium ${
                             isPending
                               ? 'bg-amber-50 text-amber-800 border-amber-200'
                               : 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -1461,7 +1467,7 @@ export function SuperAdminConsole({
                       <td className="py-3 px-4 text-slate-700">
                         <div>{scopeText}</div>
                         {(user.department || managerObj) && (
-                          <div className="text-[11px] text-slate-500 mt-0.5">
+                          <div className="text-xs text-slate-500 mt-0.5">
                             {user.department ? `Dept: ${user.department}` : ''}
                             {user.department && managerObj ? ' · ' : ''}
                             {managerObj ? `Reports to: ${managerObj.name}` : ''}
@@ -1522,9 +1528,9 @@ export function SuperAdminConsole({
         {isUserModalOpen && (
           <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
             <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
-              <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-                <div>
-                  <h3 className="text-base font-display font-semibold text-slate-900">
+              <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <h3 className="text-base font-semibold text-slate-800">
                     {editingUser ? `Edit User — ${editingUser.name}` : 'Add New User'}
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
@@ -1535,7 +1541,7 @@ export function SuperAdminConsole({
                   type="button"
                   onClick={() => setIsUserModalOpen(false)}
                   aria-label="Close user modal"
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1549,7 +1555,7 @@ export function SuperAdminConsole({
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="u-name" className="block text-xs font-medium text-slate-700 mb-1">
                       Full Name <span className="text-rose-600">*</span>
                     </label>
@@ -1563,7 +1569,7 @@ export function SuperAdminConsole({
                     />
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="u-email" className="block text-xs font-medium text-slate-700 mb-1">
                       Corporate Email <span className="text-rose-600">*</span>
                     </label>
@@ -1573,13 +1579,13 @@ export function SuperAdminConsole({
                       value={uEmail}
                       onChange={(e) => setUEmail(e.target.value)}
                       placeholder="name@company.com"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="u-role" className="block text-xs font-medium text-slate-700 mb-1">
                       Role <span className="text-rose-600">*</span>
                     </label>
@@ -1604,7 +1610,7 @@ export function SuperAdminConsole({
                     </select>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="u-title" className="block text-xs font-medium text-slate-700 mb-1">
                       Job Title (Optional)
                     </label>
@@ -1624,7 +1630,7 @@ export function SuperAdminConsole({
                     <label htmlFor="u-password" className="block text-xs font-medium text-slate-700">
                       Login Password
                     </label>
-                    <span className="text-[11px] font-mono text-slate-500">
+                    <span className="text-xs text-slate-500">
                       Default: {DEFAULT_USER_PASSWORD}
                     </span>
                   </div>
@@ -1635,7 +1641,7 @@ export function SuperAdminConsole({
                       value={uPassword}
                       onChange={(e) => setUPassword(e.target.value)}
                       placeholder={DEFAULT_USER_PASSWORD}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-10 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-10 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                     <button
                       type="button"
@@ -1650,8 +1656,8 @@ export function SuperAdminConsole({
                       )}
                     </button>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Pre-filled with <span className="font-mono font-medium text-slate-700">{DEFAULT_USER_PASSWORD}</span> so newly created accounts can sign in immediately.
+                  <p className="text-xs text-slate-500 mt-1">
+                    Pre-filled with <span className="font-medium text-slate-700">{DEFAULT_USER_PASSWORD}</span> so newly created accounts can sign in immediately.
                   </p>
                 </div>
 
@@ -1768,7 +1774,7 @@ export function SuperAdminConsole({
                           Assigned Product Categories (Select 1 or Multiple){' '}
                           <span className="text-rose-600">*</span>
                         </span>
-                        <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+                        <span className="text-xs text-slate-600 tabular-nums">
                           {uAssignedCategories.length} selected
                         </span>
                       </div>
@@ -1890,8 +1896,8 @@ export function SuperAdminConsole({
               <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
                 <MessageSquareShare className="w-4 h-4" />
               </div>
-              <div>
-                <h2 className="text-base font-display font-semibold text-slate-900">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-800">
                   Microsoft Teams Workflows Webhook Integration
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -1930,7 +1936,7 @@ export function SuperAdminConsole({
                       >
                         {channel.label}
                       </label>
-                      <span className="text-[11px] font-mono text-slate-500">{channel.key}</span>
+                      <span className="text-xs text-slate-500">{channel.key}</span>
                     </div>
                     <p className="text-xs text-slate-500">{channel.description}</p>
                     <div className="flex flex-col sm:flex-row gap-2">
@@ -1944,7 +1950,7 @@ export function SuperAdminConsole({
                           setWebhookSaveStatus(null);
                         }}
                         placeholder={channel.placeholder}
-                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                       />
                       <button
                         type="button"
@@ -1976,7 +1982,7 @@ export function SuperAdminConsole({
 
             <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-4 flex-wrap">
               <span className="text-xs text-slate-500">
-                Stored securely in <span className="font-mono">system_settings</span>. Only HTTPS Teams/Workflow URLs are permitted.
+                Stored securely in system settings. Only HTTPS Teams/Workflow URLs are permitted.
               </span>
               <button
                 type="submit"
@@ -2001,9 +2007,9 @@ export function SuperAdminConsole({
         className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-4"
       >
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-display font-semibold text-slate-900">
-              Product Categories & Routing Matrix ({categoryConfigs.length})
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-800">
+              Product Categories &amp; Routing Matrix ({categoryConfigs.length})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Create new product categories, set Sales sector access policies, and assign one or more Product PICs.
@@ -2023,7 +2029,7 @@ export function SuperAdminConsole({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4">Category Name</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Product Group</th>
                 <th className="py-2.5 px-4">Sales Sector Restriction</th>
@@ -2031,7 +2037,7 @@ export function SuperAdminConsole({
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 text-xs">
+            <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
               {categoriesPagination.paginatedItems.map((cat) => {
                 const assignedPics = productPics.filter((u) =>
                   (u.assignedCategories ?? []).includes(cat.name),
@@ -2055,7 +2061,7 @@ export function SuperAdminConsole({
                           {assignedPics.map((pic) => (
                             <div key={pic.id} className="text-slate-800">
                               <span className="font-medium">{pic.name}</span>{' '}
-                              <span className="text-[11px] font-mono text-slate-500">
+                              <span className="text-xs text-slate-500">
                                 ({pic.email})
                               </span>
                             </div>
@@ -2095,9 +2101,9 @@ export function SuperAdminConsole({
       {isCatModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-display font-semibold text-slate-900">
+            <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-slate-800">
                   {editingCategory
                     ? `Edit Category — ${editingCategory.name}`
                     : 'Create New Product Category'}
@@ -2215,7 +2221,7 @@ export function SuperAdminConsole({
                   <span className="text-xs font-semibold text-slate-900">
                     Assign Product PIC(s)
                   </span>
-                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  <span className="text-xs text-slate-500 tabular-nums">
                     {cAssignedPicIds.length} assigned
                   </span>
                 </div>
@@ -2234,12 +2240,12 @@ export function SuperAdminConsole({
                         />
                         <div className="min-w-0">
                           <div className="font-medium text-slate-900 truncate">{pic.name}</div>
-                          <div className="text-[11px] font-mono text-slate-500 truncate">
+                          <div className="text-xs text-slate-500 truncate" title={pic.email}>
                             {pic.email}
                           </div>
                         </div>
                       </div>
-                      <span className="text-[11px] text-slate-500 shrink-0">
+                      <span className="text-xs text-slate-500 shrink-0">
                         {(pic.assignedCategories ?? []).join(', ') || 'None'}
                       </span>
                     </label>

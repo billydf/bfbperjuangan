@@ -176,18 +176,18 @@ export function SalesRequestQuotationModal({
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs font-semibold text-blue-700">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
                 {quotationNumber}
               </span>
               <span className="text-xs text-slate-400">·</span>
-              <span className="text-xs text-slate-500 font-mono">{rfq.rfqNumber}</span>
-              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-medium rounded border bg-white text-slate-700 border-slate-200">
+              <span className="text-xs text-slate-500 font-mono tabular-nums">{rfq.rfqNumber}</span>
+              <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-sans font-medium rounded-full border bg-white text-slate-700 border-slate-200">
                 TOP {effectiveTopDays} Days
               </span>
             </div>
-            <h3 className="text-base font-display font-bold text-slate-900 mt-1">
+            <h3 className="text-base font-semibold text-slate-800 mt-1">
               Request Quotation from Sales Admin
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -260,7 +260,10 @@ export function SalesRequestQuotationModal({
                   />
                   <div className="min-w-0">
                     <div className="font-semibold text-slate-900 truncate">{sa.name}</div>
-                    <div className="text-[11px] font-mono text-slate-500 truncate">
+                    <div
+                      className="text-xs font-sans text-slate-500 truncate"
+                      title={sa.email}
+                    >
                       {sa.email} · Direct Assignment
                     </div>
                   </div>
@@ -272,7 +275,7 @@ export function SalesRequestQuotationModal({
           {/* Item Selection & Target Margin */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-xs font-display font-semibold text-slate-900">
+              <h4 className="text-sm font-semibold text-slate-800">
                 Select Priced Items & Requested Margin ({selectedIds.length} selected)
               </h4>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
@@ -314,7 +317,7 @@ export function SalesRequestQuotationModal({
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <label
-                        className={`flex items-start gap-3 flex-1 min-w-[240px] ${
+                        className={`flex items-start gap-3 flex-1 min-w-0 ${
                           isEligible ? 'cursor-pointer' : 'cursor-not-allowed'
                         }`}
                       >
@@ -325,9 +328,9 @@ export function SalesRequestQuotationModal({
                           onChange={() => handleToggleItem(item.id)}
                           className="mt-1 rounded border-slate-300 text-blue-600 focus:ring-blue-600 disabled:opacity-50"
                         />
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-900">
+                            <span className="text-sm font-semibold text-slate-900 break-words">
                               {item.title}
                             </span>
                             <ItemStatusBadge
@@ -341,12 +344,12 @@ export function SalesRequestQuotationModal({
                               />
                             )}
                             {isInActiveRequest && (
-                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-violet-50 text-violet-800 border-violet-200">
+                              <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-violet-50 text-violet-800 border-violet-200">
                                 Already in Sales Admin Queue
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 mt-1">
+                          <div className="text-xs text-slate-500 mt-1">
                             {item.category} · Qty: {item.quantity} · PIC: {item.assignedPicName}
                             {(item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted') &&
                               ` · Unit COGS: ${formatIdr(item.cogsIdr)}`}
@@ -367,8 +370,8 @@ export function SalesRequestQuotationModal({
 
                     {isEligible && isChecked && (
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-3 border-t border-slate-100 items-end">
-                        <div className="sm:col-span-3">
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        <div className="sm:col-span-3 min-w-0">
+                          <label className="block text-xs font-medium text-slate-600 mb-1">
                             Requested Margin (%)
                           </label>
                           <input
@@ -383,12 +386,12 @@ export function SalesRequestQuotationModal({
                                 Number.parseFloat(e.target.value),
                               )
                             }
-                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
                         </div>
 
-                        <div className="sm:col-span-4">
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        <div className="sm:col-span-4 min-w-0">
+                          <label className="block text-xs font-medium text-slate-600 mb-1">
                             Target Margin Amount / Unit (IDR)
                           </label>
                           <input
@@ -403,12 +406,12 @@ export function SalesRequestQuotationModal({
                                 Number.parseFloat(e.target.value),
                               )
                             }
-                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
                         </div>
 
-                        <div className="sm:col-span-5">
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        <div className="sm:col-span-5 min-w-0">
+                          <label className="block text-xs font-medium text-slate-600 mb-1">
                             Note for Sales Admin (Optional)
                           </label>
                           <input
@@ -420,14 +423,14 @@ export function SalesRequestQuotationModal({
                           />
                         </div>
 
-                        <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 bg-slate-50 rounded-lg px-3 py-1.5">
+                        <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-1.5 min-w-0">
                           <span>
                             CoF ({effectiveTopDays}d TOP):{' '}
-                            <span className="font-mono font-semibold text-amber-700">
+                            <span className="font-sans font-semibold text-amber-700 tabular-nums">
                               {cofPct}% ({formatIdr(estBreakdown.cofAmount)})
                             </span>{' '}
                             · Pre-Shipping Unit Sell:{' '}
-                            <span className="font-mono font-semibold text-slate-900">
+                            <span className="font-sans font-semibold text-slate-900 tabular-nums">
                               {formatIdr(estUnitSell)}
                             </span>
                           </span>
@@ -447,10 +450,10 @@ export function SalesRequestQuotationModal({
 
           {/* Summary & Submit */}
           <div className="border-t border-slate-200 pt-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="text-xs text-slate-600">
+            <div className="text-xs text-slate-600 min-w-0">
               Est. Pre-Shipping Selling Total ({selectedIds.length} item
               {selectedIds.length === 1 ? '' : 's'}):{' '}
-              <span className="font-mono font-bold text-slate-900 tabular-nums">
+              <span className="font-sans font-bold text-slate-900 tabular-nums">
                 {formatIdr(estimatedPreShippingTotal)}
               </span>
               {includeTaxPpn ? ' + PPN 11%' : ''}

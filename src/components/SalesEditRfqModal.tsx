@@ -291,13 +291,13 @@ export function SalesEditRfqModal({
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h3 className="text-base font-display font-semibold text-slate-900">
-                Edit RFQ — {rfq.rfqNumber}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <h3 className="text-base font-semibold text-slate-800">
+                Edit RFQ — <span className="font-mono tabular-nums">{rfq.rfqNumber}</span>
               </h3>
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium border rounded-md ${
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-medium border rounded-full whitespace-nowrap ${
                   editWindow.isEditable
                     ? 'bg-blue-50 text-blue-700 border-blue-200'
                     : 'bg-rose-50 text-rose-700 border-rose-200'
@@ -387,12 +387,12 @@ export function SalesEditRfqModal({
 
           <div className="border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-display font-semibold text-slate-900">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-semibold text-slate-800">
                   Line Items ({rows.length})
                 </span>
                 {allowedCategories.isPupukLocked && (
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-xs text-slate-500">
                     · Pupuk sector restricted to Pupuk category
                   </span>
                 )}
@@ -400,7 +400,7 @@ export function SalesEditRfqModal({
               <button
                 type="button"
                 onClick={handleAddRow}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Item Row</span>
@@ -410,7 +410,7 @@ export function SalesEditRfqModal({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-500">
+                  <tr className="border-b border-slate-200 bg-white text-xs font-semibold uppercase tracking-wider text-slate-500">
                     <th className="py-2.5 px-3 w-44">Category</th>
                     <th className="py-2.5 px-3 w-44">Assigned PIC</th>
                     <th className="py-2.5 px-3 min-w-[200px]">Item Request Title / Spec</th>
@@ -466,15 +466,18 @@ export function SalesEditRfqModal({
                           </select>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="py-3 px-3 max-w-[180px]">
                           {assignedPics.length === 0 ? (
                             <div className="text-amber-700 font-medium">No PIC assigned</div>
                           ) : (
-                            <div className="space-y-1">
+                            <div className="space-y-1 min-w-0">
                               {assignedPics.map((pic) => (
-                                <div key={pic.id}>
-                                  <div className="font-medium text-slate-900">{pic.name}</div>
-                                  <div className="text-[11px] text-slate-500 font-mono truncate">
+                                <div key={pic.id} className="min-w-0">
+                                  <div className="font-medium text-slate-900 truncate">{pic.name}</div>
+                                  <div
+                                    className="text-xs text-slate-500 font-sans truncate"
+                                    title={pic.email}
+                                  >
                                     {pic.email}
                                   </div>
                                 </div>
@@ -505,7 +508,7 @@ export function SalesEditRfqModal({
                                 Math.max(1, Number.parseInt(e.target.value, 10) || 1),
                               )
                             }
-                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-sans tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
                         </td>
 
@@ -516,7 +519,7 @@ export function SalesEditRfqModal({
                             onChange={(e) =>
                               handleRowChange(row.id, 'estimatedQuotationDate', e.target.value)
                             }
-                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-sans tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
                         </td>
 
@@ -563,7 +566,7 @@ export function SalesEditRfqModal({
                         <td className="py-3 px-3">
                           {row.isNew ? (
                             <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex px-2 py-0.5 text-[11px] font-medium rounded-md border bg-blue-50 text-blue-700 border-blue-200">
+                              <span className="inline-flex px-2.5 py-0.5 text-xs font-medium rounded-full border bg-blue-50 text-blue-700 border-blue-200">
                                 New Item (Notify PIC)
                               </span>
                               <button
@@ -576,15 +579,15 @@ export function SalesEditRfqModal({
                               </button>
                             </div>
                           ) : categoryChanged ? (
-                            <span className="inline-flex px-2 py-0.5 text-[11px] font-medium rounded-md border bg-amber-50 text-amber-800 border-amber-200">
+                            <span className="inline-flex px-2.5 py-0.5 text-xs font-medium rounded-full border bg-amber-50 text-amber-800 border-amber-200">
                               Re-routes to{' '}
                               {assignedPics.length > 0
                                 ? assignedPics.map((p) => p.name).join(', ')
                                 : 'Unassigned'}{' '}
-                              & Resets COGS
+                              &amp; Resets COGS
                             </span>
                           ) : qtyChanged && row.wasPricedOrQuoted ? (
-                            <span className="inline-flex px-2 py-0.5 text-[11px] font-medium rounded-md border bg-orange-50 text-orange-800 border-orange-200">
+                            <span className="inline-flex px-2.5 py-0.5 text-xs font-medium rounded-full border bg-orange-50 text-orange-800 border-orange-200">
                               Qty Changed — Re-verify Price
                             </span>
                           ) : (

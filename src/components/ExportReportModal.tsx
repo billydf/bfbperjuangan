@@ -261,8 +261,8 @@ export function ExportReportModal({
             <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-base font-display font-bold text-slate-900">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-slate-800">
                 Export RFQ Summary Report (CSV / Excel)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -306,7 +306,7 @@ export function ExportReportModal({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="export-from-date"
                 className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1"
@@ -323,11 +323,11 @@ export function ExportReportModal({
                   setFromDate(e.target.value);
                   setPreset('Custom Range');
                 }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="export-to-date"
                 className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1"
@@ -344,11 +344,11 @@ export function ExportReportModal({
                   setToDate(e.target.value);
                   setPreset('Custom Range');
                 }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="export-status-filter"
                 className="block text-xs font-medium text-slate-700 mb-1"
@@ -359,7 +359,7 @@ export function ExportReportModal({
                 id="export-status-filter"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as UnifiedStatusFilter)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
               >
                 {EXPORT_STATUS_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -374,7 +374,7 @@ export function ExportReportModal({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5">
             <div className="text-xs text-slate-700">
               Ready to export{' '}
-              <span className="font-mono font-bold text-blue-700 tabular-nums">
+              <span className="font-bold text-blue-700 tabular-nums">
                 {exportRows.length}
               </span>{' '}
               {exportRows.length === 1 ? 'RFQ' : 'RFQs'} matching selected dates
@@ -382,7 +382,7 @@ export function ExportReportModal({
             </div>
             <div className="text-xs text-slate-600">
               Total Export Value:{' '}
-              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+              <span className="font-semibold text-slate-900 tabular-nums">
                 {formatIdr(totalPreviewValue)}
               </span>
             </div>
@@ -403,7 +403,7 @@ export function ExportReportModal({
           ) : (
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 bg-slate-50 z-10 border-b border-slate-200">
-                <tr className="text-[11px] font-medium text-slate-500">
+                <tr className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 px-3 whitespace-nowrap">RFQ Number</th>
                   <th className="py-2.5 px-3">Judul RFQ</th>
                   <th className="py-2.5 px-3">Nama Customer</th>
@@ -415,10 +415,10 @@ export function ExportReportModal({
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">Nilai RFQ (IDR)</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-xs">
+              <tbody className="divide-y divide-slate-200 text-sm text-slate-700">
                 {exportRows.map((row) => (
                   <tr key={row.rfq.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-3 font-mono font-medium text-blue-700 whitespace-nowrap tabular-nums">
+                    <td className="py-2.5 px-3 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
                       {row.rfqNumber}
                     </td>
                     <td className="py-2.5 px-3 text-slate-900 font-medium max-w-[200px] truncate">
@@ -436,13 +436,13 @@ export function ExportReportModal({
                     <td className="py-2.5 px-3 text-slate-600 max-w-[160px] truncate">
                       {row.kategori}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                    <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap tabular-nums">
                       {row.tanggalCreation}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <StatusBadge status={row.statusRfq} />
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900 whitespace-nowrap tabular-nums">
+                    <td className="py-2.5 px-3 text-right font-medium text-slate-900 whitespace-nowrap tabular-nums">
                       {formatIdr(row.nilaiRfqIdr)}
                     </td>
                   </tr>

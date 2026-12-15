@@ -54,23 +54,23 @@ export function SummaryWidgets({
               key={m.label}
               type="button"
               onClick={() => onSelectMetric?.(targetFilter)}
-              className={`text-left bg-white border rounded-xl px-4 py-3.5 flex flex-col justify-between transition-colors cursor-pointer ${
+              className={`min-w-0 text-left bg-white border rounded-xl px-4 py-3.5 flex flex-col justify-between transition-colors cursor-pointer ${
                 isActive
                   ? 'border-blue-500 ring-2 ring-blue-100'
                   : 'border-slate-200 hover:border-slate-300'
               }`}
             >
-              <span className="text-xs font-medium text-slate-500 leading-snug">{m.label}</span>
-              <div className="mt-2 flex items-baseline justify-between gap-2 w-full">
+              <span className="text-xs font-medium text-slate-500 leading-snug truncate">{m.label}</span>
+              <div className="mt-2 flex items-baseline justify-between gap-2 w-full min-w-0">
                 <span
-                  className={`${valSizeClass} font-display font-bold tabular-nums truncate ${
+                  className={`${valSizeClass} font-sans font-bold tabular-nums truncate min-w-0 ${
                     VALUE_COLOR[m.accent ?? 'neutral']
                   }`}
                 >
                   {m.value}
                 </span>
                 {m.sublabel && (
-                  <span className="text-[11px] text-slate-400 truncate">{m.sublabel}</span>
+                  <span className="text-xs text-slate-500 truncate shrink-0">{m.sublabel}</span>
                 )}
               </div>
             </button>
@@ -80,19 +80,19 @@ export function SummaryWidgets({
         return (
           <div
             key={m.label}
-            className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex flex-col justify-between"
+            className="min-w-0 bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex flex-col justify-between"
           >
-            <span className="text-xs font-medium text-slate-500 leading-snug">{m.label}</span>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500 leading-snug truncate">{m.label}</span>
+            <div className="mt-2 flex items-baseline justify-between gap-2 min-w-0">
               <span
-                className={`${valSizeClass} font-display font-bold tabular-nums truncate ${
+                className={`${valSizeClass} font-sans font-bold tabular-nums truncate min-w-0 ${
                   VALUE_COLOR[m.accent ?? 'neutral']
                 }`}
               >
                 {m.value}
               </span>
               {m.sublabel && (
-                <span className="text-[11px] text-slate-400 truncate">{m.sublabel}</span>
+                <span className="text-xs text-slate-500 truncate shrink-0">{m.sublabel}</span>
               )}
             </div>
           </div>

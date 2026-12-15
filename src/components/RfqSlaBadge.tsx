@@ -37,10 +37,10 @@ export function RfqSlaBadge({
   const info = getSlaSessionInfo(createdAt, acceptedAt, effectiveNow);
 
   return (
-    <div className={compact ? 'inline-flex flex-wrap items-center gap-2' : 'space-y-1'}>
-      <div className="flex flex-wrap items-center gap-1.5">
+    <div className={compact ? 'inline-flex flex-wrap items-center gap-2 min-w-0' : 'space-y-1 min-w-0'}>
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         <span
-          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold border rounded-md whitespace-nowrap ${info.badgeClass}`}
+          className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-medium border rounded-full whitespace-nowrap ${info.badgeClass}`}
         >
           {info.isAccepted ? (
             <CheckCircle2 className="w-3 h-3 shrink-0" />
@@ -52,7 +52,7 @@ export function RfqSlaBadge({
       </div>
 
       <div
-        className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${
+        className={`text-xs font-mono tabular-nums whitespace-nowrap ${
           info.isOverdue ? 'text-red-700 font-bold' : `font-medium ${info.textClass}`
         }`}
       >
@@ -60,12 +60,19 @@ export function RfqSlaBadge({
       </div>
 
       {info.isAccepted && acceptedAt ? (
-        <div className="text-[11px] text-slate-600 whitespace-nowrap tabular-nums">
-          Accepted: {formatSlaTimestamp(acceptedAt, true)}
-          {acceptedBy ? ` · ${acceptedBy}` : ''}
+        <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1 tabular-nums min-w-0">
+          <span>Accepted: {formatSlaTimestamp(acceptedAt, true)}</span>
+          {acceptedBy && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate max-w-[160px]" title={acceptedBy}>
+                {acceptedBy}
+              </span>
+            </>
+          )}
         </div>
       ) : (
-        <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 whitespace-nowrap tabular-nums">
+        <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 tabular-nums min-w-0">
           <span>Created: {formatSlaTimestamp(createdAt, false)}</span>
           <span aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
@@ -206,7 +213,7 @@ export function RfqSlaCell({ rfq, nowMs, scopedCategories }: RfqSlaCellProps) {
             return (
               <div
                 key={group.picName}
-                className="text-[10px] leading-snug flex items-center gap-1.5 whitespace-nowrap"
+                className="text-xs leading-snug flex flex-wrap items-center gap-1.5 min-w-0"
               >
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -217,11 +224,11 @@ export function RfqSlaCell({ rfq, nowMs, scopedCategories }: RfqSlaCellProps) {
                       : 'bg-amber-500 animate-pulse'
                   }`}
                 />
-                <span className="font-medium text-slate-700 truncate max-w-[110px]">
+                <span className="font-medium text-slate-700 truncate max-w-[120px]" title={group.picName}>
                   {group.picName}
                 </span>
                 {group.allAccepted && group.latestAcceptedAt ? (
-                  <span className={`font-mono tabular-nums ${groupInfo.textClass}`}>
+                  <span className={`font-sans tabular-nums ${groupInfo.textClass}`}>
                     {groupInfo.label.split(' ')[0]} {groupInfo.label.split(' ')[1]} ·{' '}
                     {formatSlaTimestamp(group.latestAcceptedAt, true).split(', ')[1]}
                   </span>

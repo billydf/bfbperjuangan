@@ -70,7 +70,7 @@ export function TopBar({
         </button>
 
         <div className="flex items-center gap-2 text-sm min-w-0">
-          <span className="font-display font-semibold text-slate-900 whitespace-nowrap">
+          <span className="font-semibold text-slate-900 whitespace-nowrap">
             {portalLabel}
           </span>
           <span className="text-slate-300" aria-hidden="true">
@@ -92,7 +92,7 @@ export function TopBar({
             <Bell className="w-4 h-4 text-slate-600" />
             <span className="hidden sm:inline">Notifications</span>
             {unreadCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[11px] font-mono font-semibold bg-blue-600 text-white rounded-md tabular-nums">
+              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-xs font-sans font-semibold bg-blue-600 text-white rounded-full tabular-nums">
                 {unreadCount}
               </span>
             )}
@@ -101,8 +101,8 @@ export function TopBar({
           {openNotif && (
             <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden z-50">
               <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
-                <div>
-                  <h3 className="text-sm font-display font-semibold text-slate-900">
+                <div className="min-w-0">
+                  <h3 className="text-base font-semibold text-slate-800">
                     Notifications
                   </h3>
                   <p className="text-xs text-slate-500">
@@ -113,7 +113,7 @@ export function TopBar({
                   <button
                     type="button"
                     onClick={onMarkAllRead}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <CheckCheck className="w-3.5 h-3.5" />
                     <span>Mark all read</span>
@@ -139,13 +139,13 @@ export function TopBar({
                         !n.read ? 'bg-blue-50/40' : 'bg-white'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-900">{n.title}</span>
-                        <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-slate-900 truncate min-w-0">{n.title}</span>
+                        <span className="text-xs text-slate-500 font-sans tabular-nums shrink-0">
                           {formatCompactTimestamp(n.createdAt)}
                         </span>
                       </div>
-                      <div className="text-[11px] font-mono text-blue-600 mt-0.5">
+                      <div className="text-xs font-mono tabular-nums text-blue-600 mt-0.5 truncate">
                         {n.rfqNumber}
                       </div>
                       <p className="text-xs text-slate-600 mt-1 line-clamp-2">{n.message}</p>
