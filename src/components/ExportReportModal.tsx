@@ -41,6 +41,7 @@ const EXPORT_STATUS_OPTIONS: Array<{ value: UnifiedStatusFilter; label: string }
     label: 'Quotation Ready / On-Going Negotiation',
   },
   { value: 'On-Going Negotiation', label: 'On-Going Negotiation' },
+  { value: 'Re-Negotiation (Product Review)', label: 'Re-Negotiation (Product Review)' },
   { value: 'Win', label: 'Win' },
   { value: 'Loss', label: 'Loss' },
 ];

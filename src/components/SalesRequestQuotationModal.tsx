@@ -1,7 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Send, Users, X } from 'lucide-react';
 import { AppUser, QuotationRequestItemConfig, RFQ } from '../types/rfq';
-import { formatIdr, generateBatchQuotationNumber } from '../utils/formatters';
+import {
+  calculateCofPercent,
+  computeLinePricing,
+  formatIdr,
+  generateBatchQuotationNumber,
+  getMinMarginPercent,
+} from '../utils/formatters';
 import { ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge, ShippingTypeBadge } from './StatusBadge';
 
@@ -58,7 +64,8 @@ export function SalesRequestQuotationModal({
   const [itemInputs, setItemInputs] = useState<Record<string, QuotationRequestItemConfig>>(() => {
     const map: Record<string, QuotationRequestItemConfig> = {};
     for (const item of rfq.items) {
-      const pct = item.requestedMarginPercent ?? item.markupPercent ?? 15;
+      const pct =
+        item.requestedMarginPercent ?? item.markupPercent ?? getMinMarginPercent(item.category);
       const amt =
         item.targetMarginAmountIdr ?? Math.round((item.cogsIdr || 0) * (pct / 100));
       map[item.id] = {
@@ -123,10 +130,17 @@ export function SalesRequestQuotationModal({
     [rfq.items, selectedIds],
   );
 
+  const effectiveTopDays = rfq.topDays ?? 30;
   const estimatedPreShippingTotal = selectedItems.reduce((sum, item) => {
     const cfg = itemInputs[item.id];
-    const unitSell = (item.cogsIdr || 0) + (cfg?.targetMarginAmountIdr || 0);
-    return sum + unitSell * item.quantity;
+    const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+    const breakdown = computeLinePricing({
+      cogsIdr: item.cogsIdr || 0,
+      quantity: item.quantity || 1,
+      marginPercent: cfg?.requestedMarginPercent ?? getMinMarginPercent(item.category),
+      cofPercent: cofPct,
+    });
+    return sum + breakdown.itemSellingSubtotal;
   }, 0);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -163,12 +177,15 @@ export function SalesRequestQuotationModal({
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs font-semibold text-blue-700">
                 {quotationNumber}
               </span>
               <span className="text-xs text-slate-400">·</span>
               <span className="text-xs text-slate-500 font-mono">{rfq.rfqNumber}</span>
+              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-medium rounded border bg-white text-slate-700 border-slate-200">
+                TOP {effectiveTopDays} Days
+              </span>
             </div>
             <h3 className="text-base font-display font-bold text-slate-900 mt-1">
               Request Quotation from Sales Admin
@@ -275,7 +292,14 @@ export function SalesRequestQuotationModal({
                 const isEligible = item.pricingStatus === 'Priced' && !isInActiveRequest;
                 const isChecked = selectedIds.includes(item.id);
                 const cfg = itemInputs[item.id];
-                const estUnitSell = (item.cogsIdr || 0) + (cfg?.targetMarginAmountIdr || 0);
+                const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+                const estBreakdown = computeLinePricing({
+                  cogsIdr: item.cogsIdr || 0,
+                  quantity: item.quantity || 1,
+                  marginPercent: cfg?.requestedMarginPercent ?? getMinMarginPercent(item.category),
+                  cofPercent: cofPct,
+                });
+                const estUnitSell = estBreakdown.unitSellingPrice;
 
                 return (
                   <div
@@ -396,9 +420,13 @@ export function SalesRequestQuotationModal({
                           />
                         </div>
 
-                        <div className="sm:col-span-12 flex flex-wrap items-center justify-between text-[11px] text-slate-500 bg-slate-50 rounded-lg px-3 py-1.5">
+                        <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 bg-slate-50 rounded-lg px-3 py-1.5">
                           <span>
-                            Pre-Shipping Unit Sell:{' '}
+                            CoF ({effectiveTopDays}d TOP):{' '}
+                            <span className="font-mono font-semibold text-amber-700">
+                              {cofPct}% ({formatIdr(estBreakdown.cofAmount)})
+                            </span>{' '}
+                            · Pre-Shipping Unit Sell:{' '}
                             <span className="font-mono font-semibold text-slate-900">
                               {formatIdr(estUnitSell)}
                             </span>
@@ -406,7 +434,7 @@ export function SalesRequestQuotationModal({
                           <span>
                             {item.shippingType === 'VIA_WAREHOUSE' && !item.isNonPhysical
                               ? 'Sales Admin will calculate warehouse shipping cost before PDF publish.'
-                              : 'Shipping locked at Rp 0 (Dropship / Non-Physical).'}
+                              : 'Shipping locked at Rp 0 - Dropship / Non-Physical.'}
                           </span>
                         </div>
                       </div>

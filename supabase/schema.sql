@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS public.customers (
   company_name TEXT NOT NULL,
   address TEXT NOT NULL,
   pic_email TEXT NOT NULL,
+  top_days INTEGER NOT NULL DEFAULT 30,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -49,6 +50,12 @@ CREATE TABLE IF NOT EXISTS public.rfqs (
   customer_name TEXT NOT NULL DEFAULT '',
   customer_address TEXT NOT NULL DEFAULT '',
   customer_pic_email TEXT NOT NULL DEFAULT '',
+  top_days INTEGER DEFAULT 30,
+  parent_rfq_id TEXT,
+  negotiation_round INTEGER NOT NULL DEFAULT 0,
+  other_cost_idr NUMERIC NOT NULL DEFAULT 0,
+  other_cost_description TEXT DEFAULT '',
+  needs_shipping_calc BOOLEAN NOT NULL DEFAULT FALSE,
   sales_id TEXT,
   sales_email TEXT NOT NULL,
   sales_name TEXT NOT NULL,
@@ -81,24 +88,34 @@ CREATE TABLE IF NOT EXISTS public.rfq_items (
   rfq_id TEXT NOT NULL REFERENCES public.rfqs(id) ON DELETE CASCADE,
   category TEXT NOT NULL,
   item_title TEXT NOT NULL,
+  original_item_name TEXT,
+  blibli_sku TEXT,
+  sales_notes TEXT DEFAULT '',
   quantity INTEGER NOT NULL DEFAULT 1,
+  previous_quantity INTEGER,
   est_quotation_date TEXT,
   reference_image_name TEXT,
   reference_image_url TEXT,
   cogs NUMERIC NOT NULL DEFAULT 0,
+  previous_cogs_idr NUMERIC,
   length_cm NUMERIC NOT NULL DEFAULT 0,
   width_cm NUMERIC NOT NULL DEFAULT 0,
   height_cm NUMERIC NOT NULL DEFAULT 0,
   weight_kg NUMERIC NOT NULL DEFAULT 0,
   is_software BOOLEAN NOT NULL DEFAULT FALSE,
   is_dropship BOOLEAN NOT NULL DEFAULT FALSE,
+  supplier_cbd BOOLEAN NOT NULL DEFAULT FALSE,
   shipping_type TEXT,
   valid_until TEXT,
   product_notes TEXT DEFAULT '',
   attachment_name TEXT,
   requested_margin NUMERIC DEFAULT 0,
+  margin_below_minimum BOOLEAN DEFAULT FALSE,
   final_margin NUMERIC DEFAULT 0,
   target_margin_amount_idr NUMERIC DEFAULT 0,
+  margin_amount_idr NUMERIC DEFAULT 0,
+  cof_percent NUMERIC DEFAULT 0,
+  cof_amount_idr NUMERIC DEFAULT 0,
   sales_admin_request_note TEXT,
   shipping_rate_per_kg_idr NUMERIC DEFAULT 0,
   shipping_manual_override BOOLEAN DEFAULT FALSE,
@@ -198,3 +215,27 @@ ALTER TABLE public.rfq_items
 ALTER TABLE public.app_users
   ADD COLUMN IF NOT EXISTS department TEXT,
   ADD COLUMN IF NOT EXISTS manager_id TEXT;
+
+-- 11. IDEMPOTENT COLUMN MIGRATIONS (Blibli TOP, CoF, Item Rename, CBD, Other Costs, Negotiation & Repeat Order)
+ALTER TABLE public.customers
+  ADD COLUMN IF NOT EXISTS top_days INTEGER NOT NULL DEFAULT 30;
+
+ALTER TABLE public.rfqs
+  ADD COLUMN IF NOT EXISTS top_days INTEGER DEFAULT 30,
+  ADD COLUMN IF NOT EXISTS parent_rfq_id TEXT,
+  ADD COLUMN IF NOT EXISTS negotiation_round INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS other_cost_idr NUMERIC NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS other_cost_description TEXT DEFAULT '',
+  ADD COLUMN IF NOT EXISTS needs_shipping_calc BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE public.rfq_items
+  ADD COLUMN IF NOT EXISTS original_item_name TEXT,
+  ADD COLUMN IF NOT EXISTS blibli_sku TEXT,
+  ADD COLUMN IF NOT EXISTS sales_notes TEXT DEFAULT '',
+  ADD COLUMN IF NOT EXISTS previous_quantity INTEGER,
+  ADD COLUMN IF NOT EXISTS previous_cogs_idr NUMERIC,
+  ADD COLUMN IF NOT EXISTS supplier_cbd BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS margin_below_minimum BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS margin_amount_idr NUMERIC DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cof_percent NUMERIC DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cof_amount_idr NUMERIC DEFAULT 0;

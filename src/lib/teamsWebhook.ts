@@ -588,6 +588,8 @@ export async function sendTeamsNotification(
         const card = buildAdaptiveCardPayload({
           badge: isEdit
             ? 'BFBPerjuangan · RFQ Updated (24h Window)'
+            : rfq.parentRfqId
+            ? 'BFBPerjuangan · Repeat Order RFQ Created (24h SLA Active)'
             : 'BFBPerjuangan · New Incoming RFQ (24h SLA Active)',
           accentColor: 'Accent',
           title: `${rfq.rfqNumber} — ${rfq.title}`,
@@ -597,6 +599,7 @@ export async function sendTeamsNotification(
           mentionText: recipientText,
           facts: [
             { title: 'Customer', value: rfq.customerName },
+            { title: 'Terms of Payment', value: `TOP ${rfq.topDays ?? 30} Days` },
             { title: 'Sales Sector', value: rfq.salesSector },
             { title: 'Categories', value: categoriesList },
             { title: 'Total Line Items', value: `${channelItems.length} item(s)` },
@@ -862,6 +865,84 @@ export async function notifyTeamsOutcomeClosed(params: {
 
     for (const url of targets) {
       await postTeamsCard(url, card, `OUTCOME_CLOSED:${params.rfq.rfqNumber}`);
+    }
+  } catch {
+    // Non-blocking
+  }
+}
+
+// 6. Sales modifies Quantity or Target COGS during negotiation -> Product PIC channel(s)
+export async function notifyTeamsReNegotiation(params: {
+  webhooks: TeamsWebhookSettings;
+  rfq: RFQ;
+  changedItems: RfqItem[];
+  users: AppUser[];
+  categoryConfigs: ProductCategoryConfig[];
+  round: number;
+  note?: string;
+}): Promise<void> {
+  try {
+    const effectiveWebhooks = await ensureEffectiveWebhooks(params.webhooks);
+    const channelBuckets = new Map<string, RfqItem[]>();
+
+    for (const item of params.changedItems) {
+      const group = getProductGroupForCategory(item.category, params.categoryConfigs);
+      const targetUrl = resolveWebhookForProductGroup(group, effectiveWebhooks);
+      if (!targetUrl) continue;
+      const list = channelBuckets.get(targetUrl) ?? [];
+      list.push(item);
+      channelBuckets.set(targetUrl, list);
+    }
+
+    for (const [targetUrl, items] of channelBuckets.entries()) {
+      const uniquePicsMap = new Map<string, AppUser>();
+      for (const item of items) {
+        const { matchedUsers } = resolveItemAssignedPics(item, params.users);
+        for (const u of matchedUsers) uniquePicsMap.set(u.id, u);
+      }
+      const uniquePics = Array.from(uniquePicsMap.values());
+      const mentionRecipients: TeamsMentionRecipient[] = uniquePics
+        .filter((u) => Boolean(u.name?.trim()) && Boolean(u.email?.trim()) && u.email.includes('@'))
+        .map((u) => ({ name: u.name.trim(), email: u.email.trim() }));
+      const mentionText =
+        mentionRecipients.length > 0
+          ? `Attention: ${mentionRecipients.map((m) => `<at>${m.name}</at>`).join(', ')}`
+          : 'Attention: Assigned Product PIC';
+
+      const detailLines = items.slice(0, MAX_ADAPTIVE_CARD_ITEMS).map((item, idx) => {
+        const qtyDiff =
+          item.previousQuantity != null && item.previousQuantity !== item.quantity
+            ? `Qty: ${item.previousQuantity} -> ${item.quantity}`
+            : `Qty: ${item.quantity}`;
+        const cogsDiff =
+          item.previousCogsIdr != null && item.previousCogsIdr !== item.cogsIdr
+            ? `Target COGS: ${formatIdr(item.previousCogsIdr)} -> ${formatIdr(item.cogsIdr)}`
+            : `Current COGS: ${formatIdr(item.cogsIdr)}`;
+        return `${idx + 1}. **${item.title}** (${item.category}) — ${qtyDiff} | ${cogsDiff}`;
+      });
+
+      const card = buildAdaptiveCardPayload({
+        badge: `BFBPerjuangan · Re-Negotiation Round #${params.round}`,
+        accentColor: 'Warning',
+        title: `${params.rfq.rfqNumber} — Product Re-Review Required`,
+        subtitle: `${params.rfq.customerName} · Sales: ${params.rfq.salesName}`,
+        mentionText,
+        highlightText:
+          'Sales updated Quantity or Target COGS during negotiation. Please verify & confirm supplier pricing.',
+        highlightColor: 'Warning',
+        facts: [
+          { title: 'Customer', value: params.rfq.customerName },
+          { title: 'Terms of Payment', value: `TOP ${params.rfq.topDays ?? 30} Days` },
+          { title: 'Round', value: `Round #${params.round}` },
+          { title: 'Items Affected', value: `${items.length} item(s)` },
+          { title: 'Sales Note', value: params.note || '-' },
+        ],
+        detailSectionTitle: 'Re-Negotiated Items',
+        detailSectionBody: detailLines.join('\n\n'),
+        mentions: mentionRecipients,
+      });
+
+      await postTeamsCard(targetUrl, card, `RENEGOTIATION:${params.rfq.rfqNumber}`);
     }
   } catch {
     // Non-blocking

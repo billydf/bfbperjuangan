@@ -5,7 +5,12 @@ import {
   getPrimaryPicForCategory,
 } from '../data/seedData';
 import { AppUser, ProductCategory, ProductCategoryConfig, RFQ, RfqItem } from '../types/rfq';
-import { getEditWindowInfo, getOffsetIsoDate } from '../utils/formatters';
+import {
+  calculateCofPercent,
+  getEditWindowInfo,
+  getMinMarginPercent,
+  getOffsetIsoDate,
+} from '../utils/formatters';
 import { uploadReferenceImage } from '../lib/supabaseData';
 import { ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge } from './StatusBadge';
@@ -169,6 +174,8 @@ export function SalesEditRfqModal({
       const { primary, all } = getPrimaryPicForCategory(row.category, users);
       const isCloud = row.category === 'Cloud';
       const picNamesStr = all.length > 0 ? all.map((p) => p.name).join(', ') : 'Unassigned';
+      const minMargin = getMinMarginPercent(row.category);
+      const cofPercent = calculateCofPercent(rfq.topDays, row.category);
 
       if (row.isNew || !row.originalItem) {
         return {
@@ -179,6 +186,7 @@ export function SalesEditRfqModal({
           assignedPicIds: all.map((p) => p.id),
           assignedPicNames: all.map((p) => p.name),
           title: row.title.trim(),
+          originalItemName: row.title.trim(),
           quantity: Number(row.quantity),
           estimatedQuotationDate: row.estimatedQuotationDate,
           pricingStatus: 'Pending Pricing',
@@ -188,6 +196,9 @@ export function SalesEditRfqModal({
           heightCm: isCloud ? 0 : 1,
           weightKg: isCloud ? 0 : 1,
           isNonPhysical: isCloud,
+          requestedMarginPercent: minMargin,
+          markupPercent: minMargin,
+          cofPercent,
           priceValidUntil: '',
           productNotes: '',
           attachments: [],
@@ -213,6 +224,7 @@ export function SalesEditRfqModal({
           assignedPicIds: all.map((p) => p.id),
           assignedPicNames: all.map((p) => p.name),
           title: row.title.trim(),
+          originalItemName: row.originalItem.originalItemName || row.title.trim(),
           quantity: Number(row.quantity),
           estimatedQuotationDate: row.estimatedQuotationDate,
           referenceImageName: row.referenceImageName,
@@ -222,7 +234,9 @@ export function SalesEditRfqModal({
           acceptedBy: undefined,
           cogsIdr: 0,
           sellingPriceIdr: undefined,
-          markupPercent: undefined,
+          requestedMarginPercent: minMargin,
+          markupPercent: minMargin,
+          cofPercent,
           isPriced: false,
           pricedByPicName: undefined,
           priceValidUntil: '',

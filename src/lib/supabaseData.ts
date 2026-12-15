@@ -21,7 +21,7 @@ import { UnifiedStatusFilter } from '../utils/formatters';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 // Selective column lists to minimize Supabase free-tier egress (avoid select('*') on list views)
-export const RFQ_SUMMARY_COLUMNS = [
+export const LEGACY_RFQ_SUMMARY_COLUMNS = [
   'id',
   'rfq_number',
   'title',
@@ -47,7 +47,17 @@ export const RFQ_SUMMARY_COLUMNS = [
   'updated_at',
 ].join(',');
 
-export const RFQ_ITEM_SUMMARY_COLUMNS = [
+export const RFQ_SUMMARY_COLUMNS = [
+  LEGACY_RFQ_SUMMARY_COLUMNS,
+  'top_days',
+  'parent_rfq_id',
+  'negotiation_round',
+  'other_cost_idr',
+  'other_cost_description',
+  'needs_shipping_calc',
+].join(',');
+
+export const LEGACY_RFQ_ITEM_SUMMARY_COLUMNS = [
   'id',
   'rfq_id',
   'category',
@@ -79,6 +89,32 @@ export const RFQ_ITEM_SUMMARY_COLUMNS = [
   'chargeable_weight_kg',
 ].join(',');
 
+export const RFQ_ITEM_SUMMARY_COLUMNS = [
+  LEGACY_RFQ_ITEM_SUMMARY_COLUMNS,
+  'original_item_name',
+  'blibli_sku',
+  'sales_notes',
+  'previous_quantity',
+  'previous_cogs_idr',
+  'supplier_cbd',
+  'margin_below_minimum',
+  'margin_amount_idr',
+  'cof_percent',
+  'cof_amount_idr',
+].join(',');
+
+export const LEGACY_RFQ_DETAIL_COLUMNS = [
+  LEGACY_RFQ_SUMMARY_COLUMNS,
+  'assigned_sales_admin',
+  'ppn_rate',
+  'ppn_amount',
+  'grand_total_incl_ppn',
+  'revision_summary',
+  'reference_image_name',
+  'reference_image_url',
+  'quotation_generated_at',
+].join(',');
+
 export const RFQ_DETAIL_COLUMNS = [
   RFQ_SUMMARY_COLUMNS,
   'assigned_sales_admin',
@@ -89,6 +125,23 @@ export const RFQ_DETAIL_COLUMNS = [
   'reference_image_name',
   'reference_image_url',
   'quotation_generated_at',
+].join(',');
+
+export const LEGACY_RFQ_ITEM_DETAIL_COLUMNS = [
+  LEGACY_RFQ_ITEM_SUMMARY_COLUMNS,
+  'reference_image_name',
+  'reference_image_url',
+  'length_cm',
+  'width_cm',
+  'height_cm',
+  'weight_kg',
+  'valid_until',
+  'product_notes',
+  'attachment_name',
+  'sales_admin_request_note',
+  'shipping_manual_override',
+  'delayed_reason',
+  'revision_note',
 ].join(',');
 
 export const RFQ_ITEM_DETAIL_COLUMNS = [
@@ -312,14 +365,22 @@ interface DbCustomer {
   company_name: string;
   address: string;
   pic_email: string;
+  top_days?: number | null;
 }
 
 export function mapDbCustomerToCustomer(row: DbCustomer): Customer {
+  const code = row.company_code || row.id;
+  const seedMatch = INITIAL_CUSTOMERS.find(
+    (c) =>
+      c.id.toLowerCase() === code.toLowerCase() ||
+      c.companyName.toLowerCase() === row.company_name.toLowerCase(),
+  );
   return {
-    id: row.company_code || row.id,
+    id: code,
     companyName: row.company_name,
     address: row.address,
     picEmail: row.pic_email,
+    topDays: row.top_days != null ? Number(row.top_days) : seedMatch?.topDays ?? 30,
   };
 }
 
@@ -330,6 +391,7 @@ export function mapCustomerToDbCustomer(customer: Customer): DbCustomer {
     company_name: customer.companyName,
     address: customer.address,
     pic_email: customer.picEmail,
+    top_days: customer.topDays ?? 30,
   };
 }
 
@@ -341,6 +403,12 @@ interface DbRfq {
   customer_name?: string | null;
   customer_address?: string | null;
   customer_pic_email?: string | null;
+  top_days?: number | null;
+  parent_rfq_id?: string | null;
+  negotiation_round?: number | null;
+  other_cost_idr?: number | null;
+  other_cost_description?: string | null;
+  needs_shipping_calc?: boolean | null;
   sales_id?: string | null;
   sales_email: string;
   sales_name: string;
@@ -372,24 +440,34 @@ interface DbRfqItem {
   rfq_id: string;
   category: string;
   item_title: string;
+  original_item_name?: string | null;
+  blibli_sku?: string | null;
+  sales_notes?: string | null;
   quantity: number;
+  previous_quantity?: number | null;
   est_quotation_date?: string | null;
   reference_image_name?: string | null;
   reference_image_url?: string | null;
   cogs?: number | null;
+  previous_cogs_idr?: number | null;
   length_cm?: number | null;
   width_cm?: number | null;
   height_cm?: number | null;
   weight_kg?: number | null;
   is_software?: boolean | null;
   is_dropship?: boolean | null;
+  supplier_cbd?: boolean | null;
   shipping_type?: string | null;
   valid_until?: string | null;
   product_notes?: string | null;
   attachment_name?: string | null;
   requested_margin?: number | null;
+  margin_below_minimum?: boolean | null;
   final_margin?: number | null;
   target_margin_amount_idr?: number | null;
+  margin_amount_idr?: number | null;
+  cof_percent?: number | null;
+  cof_amount_idr?: number | null;
   sales_admin_request_note?: string | null;
   shipping_rate_per_kg_idr?: number | null;
   shipping_manual_override?: boolean | null;
@@ -447,7 +525,12 @@ function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
     assignedPicIds: row.assigned_pic_ids ?? undefined,
     assignedPicNames: row.assigned_pic_names ?? undefined,
     title: row.item_title,
+    originalItemName: row.original_item_name ?? undefined,
+    blibliSku: row.blibli_sku ?? undefined,
+    salesNotes: row.sales_notes ?? undefined,
     quantity: Number(row.quantity || 1),
+    previousQuantity:
+      row.previous_quantity != null ? Number(row.previous_quantity) : undefined,
     estimatedQuotationDate: row.est_quotation_date || '',
     pricingStatus,
     acceptedAt: row.accepted_at ?? undefined,
@@ -456,11 +539,15 @@ function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
     quotedBatchNumber: row.quotation_batch ?? undefined,
     qtyModifiedReverify: Boolean(row.qty_modified_reverify),
     cogsIdr: Number(row.cogs || 0),
+    previousCogsIdr:
+      row.previous_cogs_idr != null ? Number(row.previous_cogs_idr) : undefined,
     lengthCm: Number(row.length_cm || 0),
     widthCm: Number(row.width_cm || 0),
     heightCm: Number(row.height_cm || 0),
     weightKg: Number(row.weight_kg || 0),
     isNonPhysical,
+    isDropship: Boolean(row.is_dropship) || shippingType === 'DIRECT_DROPSHIP',
+    supplierCbd: Boolean(row.supplier_cbd),
     shippingType,
     priceValidUntil: row.valid_until || '',
     productNotes: row.product_notes || '',
@@ -471,10 +558,15 @@ function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
     referenceImageUrl: row.reference_image_url ?? undefined,
     requestedMarginPercent:
       row.requested_margin != null ? Number(row.requested_margin) : undefined,
+    marginBelowMinimum: Boolean(row.margin_below_minimum),
     targetMarginAmountIdr:
       row.target_margin_amount_idr != null
         ? Number(row.target_margin_amount_idr)
         : undefined,
+    marginAmountIdr:
+      row.margin_amount_idr != null ? Number(row.margin_amount_idr) : undefined,
+    cofPercent: row.cof_percent != null ? Number(row.cof_percent) : undefined,
+    cofAmountIdr: row.cof_amount_idr != null ? Number(row.cof_amount_idr) : undefined,
     salesAdminRequestNote: row.sales_admin_request_note ?? undefined,
     shippingRatePerKgIdr:
       row.shipping_rate_per_kg_idr != null
@@ -504,30 +596,40 @@ function mapDbItemToRfqItem(row: DbRfqItem): RfqItem {
 }
 
 function mapRfqItemToDbItem(rfqId: string, item: RfqItem): DbRfqItem {
-  const isDropship = item.shippingType === 'DIRECT_DROPSHIP';
+  const isDropship = Boolean(item.isDropship || item.shippingType === 'DIRECT_DROPSHIP');
   return {
     id: item.id,
     rfq_id: rfqId,
     category: item.category,
     item_title: item.title,
+    original_item_name: item.originalItemName ?? null,
+    blibli_sku: item.blibliSku ?? null,
+    sales_notes: item.salesNotes ?? '',
     quantity: Number(item.quantity || 1),
+    previous_quantity: item.previousQuantity ?? null,
     est_quotation_date: item.estimatedQuotationDate || null,
     reference_image_name: item.referenceImageName ?? null,
     reference_image_url: item.referenceImageUrl ?? null,
     cogs: Number(item.cogsIdr || 0),
+    previous_cogs_idr: item.previousCogsIdr ?? null,
     length_cm: Number(item.lengthCm || 0),
     width_cm: Number(item.widthCm || 0),
     height_cm: Number(item.heightCm || 0),
     weight_kg: Number(item.weightKg || 0),
     is_software: Boolean(item.isNonPhysical),
     is_dropship: isDropship,
+    supplier_cbd: Boolean(item.supplierCbd),
     shipping_type: item.shippingType ?? null,
     valid_until: item.priceValidUntil || null,
     product_notes: item.productNotes || '',
     attachment_name: item.attachments?.[0]?.name ?? null,
     requested_margin: Number(item.requestedMarginPercent ?? 0),
+    margin_below_minimum: Boolean(item.marginBelowMinimum),
     final_margin: Number(item.markupPercent ?? item.requestedMarginPercent ?? 0),
     target_margin_amount_idr: Number(item.targetMarginAmountIdr ?? 0),
+    margin_amount_idr: Number(item.marginAmountIdr ?? item.targetMarginAmountIdr ?? 0),
+    cof_percent: Number(item.cofPercent ?? 0),
+    cof_amount_idr: Number(item.cofAmountIdr ?? 0),
     sales_admin_request_note: item.salesAdminRequestNote ?? null,
     shipping_rate_per_kg_idr: Number(item.shippingRatePerKgIdr ?? 0),
     shipping_manual_override: Boolean(item.shippingManualOverride),
@@ -568,6 +670,13 @@ function mapRfqToDbRfq(rfq: RFQ): DbRfq {
     customer_name: rfq.customerName,
     customer_address: rfq.customerAddress,
     customer_pic_email: rfq.customerPicEmail,
+    top_days: rfq.topDays ?? 30,
+    parent_rfq_id: rfq.parentRfqId ?? null,
+    negotiation_round: rfq.negotiationRound ?? 0,
+    other_cost_idr: Number(rfq.otherCostIdr ?? latestBatch?.otherCostIdr ?? 0),
+    other_cost_description:
+      rfq.otherCostDescription ?? latestBatch?.otherCostDescription ?? '',
+    needs_shipping_calc: Boolean(rfq.needsShippingCalc),
     sales_id: rfq.salesId,
     sales_email: rfq.salesEmail,
     sales_name: rfq.salesName,
@@ -602,7 +711,14 @@ function mapDbRfqToRfq(
   userLookupByEmail: Map<string, AppUser>,
 ): RFQ {
   const matchedCustomer = row.customer_id ? customerLookup.get(row.customer_id) : undefined;
+  const seedCustomerMatch = row.customer_id
+    ? INITIAL_CUSTOMERS.find((c) => c.id.toLowerCase() === row.customer_id?.toLowerCase())
+    : undefined;
   const matchedSales = userLookupByEmail.get(row.sales_email.toLowerCase());
+  const quotations = Array.isArray(row.quotations) ? row.quotations : [];
+  const latestBatch = quotations[quotations.length - 1];
+  const quotationRequests = Array.isArray(row.quotation_requests) ? row.quotation_requests : [];
+  const latestReq = quotationRequests[quotationRequests.length - 1];
 
   return {
     id: row.id,
@@ -619,6 +735,26 @@ function mapDbRfqToRfq(
     customerName: row.customer_name || matchedCustomer?.companyName || 'Corporate Customer',
     customerAddress: row.customer_address || matchedCustomer?.address || '',
     customerPicEmail: row.customer_pic_email || matchedCustomer?.picEmail || '',
+    topDays:
+      row.top_days != null
+        ? Number(row.top_days)
+        : matchedCustomer?.topDays ?? seedCustomerMatch?.topDays ?? 30,
+    parentRfqId: row.parent_rfq_id ?? undefined,
+    negotiationRound:
+      row.negotiation_round != null ? Number(row.negotiation_round) : undefined,
+    otherCostIdr:
+      row.other_cost_idr != null
+        ? Number(row.other_cost_idr)
+        : latestBatch?.otherCostIdr ?? latestReq?.otherCostIdr ?? undefined,
+    otherCostDescription:
+      row.other_cost_description ||
+      latestBatch?.otherCostDescription ||
+      latestReq?.otherCostDescription ||
+      undefined,
+    needsShippingCalc:
+      row.needs_shipping_calc != null
+        ? Boolean(row.needs_shipping_calc)
+        : latestReq?.needsShippingCalc,
     status: row.status as RfqStatus,
     hasRevisionRequest: Boolean(row.has_revision_request),
     revisionSummary: row.revision_summary ?? undefined,
@@ -628,8 +764,8 @@ function mapDbRfqToRfq(
     winLossReason: row.win_loss_reason ?? undefined,
     quotationGeneratedAt: row.quotation_generated_at ?? undefined,
     includeTaxPpn: row.include_tax_ppn ?? true,
-    quotationRequests: Array.isArray(row.quotation_requests) ? row.quotation_requests : [],
-    quotations: Array.isArray(row.quotations) ? row.quotations : [],
+    quotationRequests,
+    quotations,
     referenceImageName: row.reference_image_name ?? undefined,
     referenceImageUrl: row.reference_image_url ?? undefined,
     items,
@@ -655,7 +791,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
   }
 
   try {
-    const [usersRes, catsRes, rfqsRes, settingsRes] = await Promise.all([
+    const [usersRes, catsRes, initialRfqsRes, settingsRes] = await Promise.all([
       supabase
         .from('app_users')
         .select(
@@ -673,6 +809,20 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
         .range(0, 199),
       supabase.from('system_settings').select('key,value'),
     ]);
+
+    let rfqsRes = initialRfqsRes;
+    if (
+      rfqsRes.error &&
+      /column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(
+        rfqsRes.error.message,
+      )
+    ) {
+      rfqsRes = await supabase
+        .from('rfqs')
+        .select(LEGACY_RFQ_SUMMARY_COLUMNS)
+        .order('created_at', { ascending: false })
+        .range(0, 199);
+    }
 
     const firstError =
       usersRes.error ||
@@ -693,10 +843,21 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
 
     let itemRows: DbRfqItem[] = [];
     if (rfqIds.length > 0) {
-      const itemsRes = await supabase
+      let itemsRes = await supabase
         .from('rfq_items')
         .select(RFQ_ITEM_SUMMARY_COLUMNS)
         .in('rfq_id', rfqIds);
+      if (
+        itemsRes.error &&
+        /column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(
+          itemsRes.error.message,
+        )
+      ) {
+        itemsRes = await supabase
+          .from('rfq_items')
+          .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
+          .in('rfq_id', rfqIds);
+      }
       if (itemsRes.error) {
         return {
           configured: true,
@@ -803,66 +964,79 @@ export async function fetchPaginatedRfqsFromDb(
       }
     }
 
-    let query = supabase
-      .from('rfqs')
-      .select(RFQ_SUMMARY_COLUMNS, { count: 'exact' });
+    const sb = supabase;
+    const buildRfqQuery = (columns: string) => {
+      let query = sb.from('rfqs').select(columns, { count: 'exact' });
 
-    if (params.salesId) {
-      query = query.eq('sales_id', params.salesId);
-    }
-    if (params.salesSector && params.salesSector !== 'All') {
-      query = query.eq('sales_sector', params.salesSector);
-    } else if (params.salesSectors && params.salesSectors.length > 0) {
-      query = query.in('sales_sector', params.salesSectors);
-    }
-    if (categoryRfqIds) {
-      query = query.in('id', categoryRfqIds);
-    }
-    if (params.dateFrom) {
-      query = query.gte('created_date', params.dateFrom);
-    }
-    if (params.dateTo) {
-      query = query.lte('created_date', params.dateTo);
-    }
-    if (params.statusesIn && params.statusesIn.length > 0) {
-      query = query.in('status', params.statusesIn);
-    } else if (params.statusFilter && params.statusFilter !== 'All') {
-      if (params.statusFilter === 'REVISION') {
-        query = query.eq('has_revision_request', true);
-      } else if (params.statusFilter === 'READY_GROUP') {
-        query = query.in('status', ['Priced / On Process', 'Partially Priced']);
-      } else if (params.statusFilter === 'IN_PROGRESS_PIC') {
-        query = query.in('status', [
-          'Accepted',
-          'Partially Priced',
-          'On-Going Negotiation (Partial)',
-        ]);
-      } else if (params.statusFilter === 'ONGOING_ALL') {
-        query = query.not('status', 'in', '("Win","Loss")');
-      } else if (params.statusFilter === 'On-Going Negotiation') {
-        query = query.in('status', [
-          'On-Going Negotiation',
-          'On-Going Negotiation (Partial)',
-          'Quotation Ready / On-Going Negotiation',
-        ]);
-      } else {
-        query = query.eq('status', params.statusFilter);
+      if (params.salesId) {
+        query = query.eq('sales_id', params.salesId);
       }
-    }
-
-    const q = params.searchQuery?.trim();
-    if (q) {
-      const escaped = q.replace(/[%_,()]/g, '');
-      if (escaped) {
-        query = query.or(
-          `rfq_number.ilike.%${escaped}%,title.ilike.%${escaped}%,customer_name.ilike.%${escaped}%,sales_name.ilike.%${escaped}%`,
-        );
+      if (params.salesSector && params.salesSector !== 'All') {
+        query = query.eq('sales_sector', params.salesSector);
+      } else if (params.salesSectors && params.salesSectors.length > 0) {
+        query = query.in('sales_sector', params.salesSectors);
       }
-    }
+      if (categoryRfqIds) {
+        query = query.in('id', categoryRfqIds);
+      }
+      if (params.dateFrom) {
+        query = query.gte('created_date', params.dateFrom);
+      }
+      if (params.dateTo) {
+        query = query.lte('created_date', params.dateTo);
+      }
+      if (params.statusesIn && params.statusesIn.length > 0) {
+        query = query.in('status', params.statusesIn);
+      } else if (params.statusFilter && params.statusFilter !== 'All') {
+        if (params.statusFilter === 'REVISION') {
+          query = query.eq('has_revision_request', true);
+        } else if (params.statusFilter === 'READY_GROUP') {
+          query = query.in('status', ['Priced / On Process', 'Partially Priced']);
+        } else if (params.statusFilter === 'IN_PROGRESS_PIC') {
+          query = query.in('status', [
+            'Accepted',
+            'Partially Priced',
+            'On-Going Negotiation (Partial)',
+            'Re-Negotiation (Product Review)',
+          ]);
+        } else if (params.statusFilter === 'ONGOING_ALL') {
+          query = query.not('status', 'in', '("Win","Loss")');
+        } else if (params.statusFilter === 'On-Going Negotiation') {
+          query = query.in('status', [
+            'On-Going Negotiation',
+            'On-Going Negotiation (Partial)',
+            'Quotation Ready / On-Going Negotiation',
+          ]);
+        } else {
+          query = query.eq('status', params.statusFilter);
+        }
+      }
 
-    const { data, count, error } = await query
-      .order('updated_at', { ascending: false })
-      .range(from, to);
+      const q = params.searchQuery?.trim();
+      if (q) {
+        const escaped = q.replace(/[%_,()]/g, '');
+        if (escaped) {
+          query = query.or(
+            `rfq_number.ilike.%${escaped}%,title.ilike.%${escaped}%,customer_name.ilike.%${escaped}%,sales_name.ilike.%${escaped}%`,
+          );
+        }
+      }
+
+      return query.order('updated_at', { ascending: false }).range(from, to);
+    };
+
+    let { data, count, error } = await buildRfqQuery(RFQ_SUMMARY_COLUMNS);
+    if (
+      error &&
+      /column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(
+        error.message,
+      )
+    ) {
+      const retry = await buildRfqQuery(LEGACY_RFQ_SUMMARY_COLUMNS);
+      data = retry.data;
+      count = retry.count;
+      error = retry.error;
+    }
 
     if (error) {
       return { ok: false, rows: [], totalCount: 0, error: error.message };
@@ -873,14 +1047,25 @@ export async function fetchPaginatedRfqsFromDb(
 
     const itemsByRfqId = new Map<string, RfqItem[]>();
     if (rfqIds.length > 0) {
-      const { data: itemData, error: itemErr } = await supabase
+      let itemRes = await supabase
         .from('rfq_items')
         .select(RFQ_ITEM_SUMMARY_COLUMNS)
         .in('rfq_id', rfqIds);
-      if (itemErr) {
-        return { ok: false, rows: [], totalCount: 0, error: itemErr.message };
+      if (
+        itemRes.error &&
+        /column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(
+          itemRes.error.message,
+        )
+      ) {
+        itemRes = await supabase
+          .from('rfq_items')
+          .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
+          .in('rfq_id', rfqIds);
       }
-      for (const rawItem of (itemData ?? []) as unknown as DbRfqItem[]) {
+      if (itemRes.error) {
+        return { ok: false, rows: [], totalCount: 0, error: itemRes.error.message };
+      }
+      for (const rawItem of (itemRes.data ?? []) as unknown as DbRfqItem[]) {
         const mapped = mapDbItemToRfqItem(rawItem);
         const list = itemsByRfqId.get(rawItem.rfq_id) ?? [];
         list.push(mapped);
@@ -914,10 +1099,17 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
   if (!isSupabaseConfigured || !supabase) return null;
 
   try {
-    const [rfqRes, itemsRes] = await Promise.all([
+    let [rfqRes, itemsRes] = await Promise.all([
       supabase.from('rfqs').select(RFQ_DETAIL_COLUMNS).eq('id', rfqId).single(),
       supabase.from('rfq_items').select(RFQ_ITEM_DETAIL_COLUMNS).eq('rfq_id', rfqId),
     ]);
+
+    if (rfqRes.error && /column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(rfqRes.error.message)) {
+      rfqRes = await supabase.from('rfqs').select(LEGACY_RFQ_DETAIL_COLUMNS).eq('id', rfqId).single();
+    }
+    if (itemsRes.error && /column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(itemsRes.error.message)) {
+      itemsRes = await supabase.from('rfq_items').select(LEGACY_RFQ_ITEM_DETAIL_COLUMNS).eq('rfq_id', rfqId);
+    }
 
     if (rfqRes.error || !rfqRes.data) return null;
 
@@ -995,12 +1187,23 @@ export async function searchCustomersFromDb(query: string): Promise<Customer[]> 
     const escaped = trimmed.replace(/[%_,()]/g, '');
     if (!escaped) return [];
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('customers')
-      .select('id,company_code,company_name,address,pic_email')
+      .select('id,company_code,company_name,address,pic_email,top_days')
       .or(`company_name.ilike.%${escaped}%,id.ilike.%${escaped}%,company_code.ilike.%${escaped}%`)
       .order('company_name', { ascending: true })
       .limit(10);
+
+    if (error && /top_days/i.test(error.message)) {
+      const retry = await supabase
+        .from('customers')
+        .select('id,company_code,company_name,address,pic_email')
+        .or(`company_name.ilike.%${escaped}%,id.ilike.%${escaped}%,company_code.ilike.%${escaped}%`)
+        .order('company_name', { ascending: true })
+        .limit(10);
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
 
     if (error || !data) return [];
     return (data as DbCustomer[]).map(mapDbCustomerToCustomer);
@@ -1012,12 +1215,55 @@ export async function searchCustomersFromDb(query: string): Promise<Customer[]> 
 export async function upsertCustomerInDb(customer: Customer): Promise<void> {
   if (!supabase) return;
   try {
-    await supabase
+    const dbCust = mapCustomerToDbCustomer(customer);
+    const { error } = await supabase
       .from('customers')
-      .upsert(mapCustomerToDbCustomer(customer), { onConflict: 'id' });
+      .upsert(dbCust, { onConflict: 'id' });
+    if (error && /top_days/i.test(error.message)) {
+      const { top_days: _td, ...legacyCust } = dbCust;
+      await supabase.from('customers').upsert(legacyCust, { onConflict: 'id' });
+    }
   } catch {
     // Non-blocking fallback
   }
+}
+
+function stripLegacyRfqColumns(dbRfq: DbRfq, includeAccepted: boolean): Record<string, unknown> {
+  const {
+    top_days: _td,
+    parent_rfq_id: _pr,
+    negotiation_round: _nr,
+    other_cost_idr: _oci,
+    other_cost_description: _ocd,
+    needs_shipping_calc: _nsc,
+    ...rest
+  } = dbRfq;
+  if (!includeAccepted) {
+    const { accepted_at: _a, accepted_by: _b, ...older } = rest;
+    return older;
+  }
+  return rest;
+}
+
+function stripLegacyItemColumns(dbItem: DbRfqItem, includeAccepted: boolean): Record<string, unknown> {
+  const {
+    original_item_name: _oin,
+    blibli_sku: _bs,
+    sales_notes: _sn,
+    previous_quantity: _pq,
+    previous_cogs_idr: _pc,
+    supplier_cbd: _sc,
+    margin_below_minimum: _mbm,
+    margin_amount_idr: _ma,
+    cof_percent: _cp,
+    cof_amount_idr: _ca,
+    ...rest
+  } = dbItem;
+  if (!includeAccepted) {
+    const { accepted_at: _a, accepted_by: _b, ...older } = rest;
+    return older;
+  }
+  return rest;
 }
 
 export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
@@ -1025,9 +1271,20 @@ export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
   try {
     const dbRfq = mapRfqToDbRfq(rfq);
     const { error: rfqErr } = await supabase.from('rfqs').upsert(dbRfq, { onConflict: 'id' });
-    if (rfqErr && /accepted_at|accepted_by/i.test(rfqErr.message)) {
-      const { accepted_at: _a, accepted_by: _b, ...legacyRfq } = dbRfq;
-      await supabase.from('rfqs').upsert(legacyRfq, { onConflict: 'id' });
+    if (rfqErr) {
+      if (/top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc|column/i.test(rfqErr.message)) {
+        const retry = await supabase
+          .from('rfqs')
+          .upsert(stripLegacyRfqColumns(dbRfq, true), { onConflict: 'id' });
+        if (retry.error && /accepted_at|accepted_by/i.test(retry.error.message)) {
+          await supabase
+            .from('rfqs')
+            .upsert(stripLegacyRfqColumns(dbRfq, false), { onConflict: 'id' });
+        }
+      } else if (/accepted_at|accepted_by/i.test(rfqErr.message)) {
+        const { accepted_at: _a, accepted_by: _b, ...legacyRfq } = dbRfq;
+        await supabase.from('rfqs').upsert(legacyRfq, { onConflict: 'id' });
+      }
     }
 
     const dbItems = rfq.items.map((item) => mapRfqItemToDbItem(rfq.id, item));
@@ -1035,9 +1292,20 @@ export async function upsertRfqAndItemsInDb(rfq: RFQ): Promise<void> {
       const { error: itemErr } = await supabase
         .from('rfq_items')
         .upsert(dbItems, { onConflict: 'id' });
-      if (itemErr && /accepted_at|accepted_by/i.test(itemErr.message)) {
-        const legacyItems = dbItems.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
-        await supabase.from('rfq_items').upsert(legacyItems, { onConflict: 'id' });
+      if (itemErr) {
+        if (/original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_|column/i.test(itemErr.message)) {
+          const retry = await supabase
+            .from('rfq_items')
+            .upsert(dbItems.map((i) => stripLegacyItemColumns(i, true)), { onConflict: 'id' });
+          if (retry.error && /accepted_at|accepted_by/i.test(retry.error.message)) {
+            await supabase
+              .from('rfq_items')
+              .upsert(dbItems.map((i) => stripLegacyItemColumns(i, false)), { onConflict: 'id' });
+          }
+        } else if (/accepted_at|accepted_by/i.test(itemErr.message)) {
+          const legacyItems = dbItems.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
+          await supabase.from('rfq_items').upsert(legacyItems, { onConflict: 'id' });
+        }
       }
     }
     // Remove orphaned items if items were dropped
@@ -1134,17 +1402,23 @@ export async function seedDatabaseWithInitialData(params: {
       .upsert(dbCats, { onConflict: 'id' });
     if (cErr) return { ok: false, error: cErr.message };
 
-    const { error: custErr } = await supabase
+    let { error: custErr } = await supabase
       .from('customers')
       .upsert(dbCustomers, { onConflict: 'id' });
+    if (custErr && /top_days/i.test(custErr.message)) {
+      const legacyCustomers = dbCustomers.map(({ top_days: _td, ...rest }) => rest);
+      const retry = await supabase.from('customers').upsert(legacyCustomers, { onConflict: 'id' });
+      custErr = retry.error;
+    }
     if (custErr) return { ok: false, error: custErr.message };
 
     let { error: rfqErr } = await supabase
       .from('rfqs')
       .upsert(dbRfqs, { onConflict: 'id' });
-    if (rfqErr && /accepted_at|accepted_by/i.test(rfqErr.message)) {
-      const legacyRfqs = dbRfqs.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
-      const retry = await supabase.from('rfqs').upsert(legacyRfqs, { onConflict: 'id' });
+    if (rfqErr && /top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc|column|accepted_at|accepted_by/i.test(rfqErr.message)) {
+      const retry = await supabase
+        .from('rfqs')
+        .upsert(dbRfqs.map((r) => stripLegacyRfqColumns(r, false)), { onConflict: 'id' });
       rfqErr = retry.error;
     }
     if (rfqErr) return { ok: false, error: rfqErr.message };
@@ -1153,9 +1427,10 @@ export async function seedDatabaseWithInitialData(params: {
       let { error: itemErr } = await supabase
         .from('rfq_items')
         .upsert(dbItems, { onConflict: 'id' });
-      if (itemErr && /accepted_at|accepted_by/i.test(itemErr.message)) {
-        const legacyItems = dbItems.map(({ accepted_at: _a, accepted_by: _b, ...rest }) => rest);
-        const retry = await supabase.from('rfq_items').upsert(legacyItems, { onConflict: 'id' });
+      if (itemErr && /original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_|column|accepted_at|accepted_by/i.test(itemErr.message)) {
+        const retry = await supabase
+          .from('rfq_items')
+          .upsert(dbItems.map((i) => stripLegacyItemColumns(i, false)), { onConflict: 'id' });
         itemErr = retry.error;
       }
       if (itemErr) return { ok: false, error: itemErr.message };

@@ -11,9 +11,12 @@ import {
 } from 'lucide-react';
 import { AppUser, ItemPricingStatus, RFQ, RfqAttachment, RfqItem, ShippingType } from '../types/rfq';
 import {
+  calculateCofPercent,
+  computeLinePricing,
   formatDisplayDate,
   formatFileSize,
   formatIdr,
+  getMinMarginPercent,
   getOffsetIsoDate,
 } from '../utils/formatters';
 import { ReferenceImageLink } from './ReferenceImageModal';
@@ -50,7 +53,10 @@ export function ProductPricingModal({
       const nonPhysical = item.isNonPhysical || isCloud;
       return {
         ...item,
+        originalItemName: item.originalItemName || item.title,
         isNonPhysical: nonPhysical,
+        isDropship: Boolean(item.isDropship || item.shippingType === 'DIRECT_DROPSHIP'),
+        supplierCbd: Boolean(item.supplierCbd),
         shippingType: nonPhysical
           ? ('NON_PHYSICAL' as ShippingType)
           : item.shippingType && item.shippingType !== 'NON_PHYSICAL'
@@ -205,30 +211,50 @@ export function ProductPricingModal({
         };
       }
 
-      const defaultMarkup = item.markupPercent ?? 15;
-      const updatedSell =
-        item.sellingPriceIdr && !item.revisionRequested
-          ? item.sellingPriceIdr
-          : Math.round((item.cogsIdr || 0) * (1 + defaultMarkup / 100));
-
-      // Preserve 'Quoted' if already quoted in a batch; otherwise set 'Priced'
-      const nextPricingStatus: ItemPricingStatus =
-        item.pricingStatus === 'Quoted' ? 'Quoted' : 'Priced';
-
       const effectiveShippingType: ShippingType = item.isNonPhysical
         ? 'NON_PHYSICAL'
         : item.shippingType === 'DIRECT_DROPSHIP'
         ? 'DIRECT_DROPSHIP'
         : 'VIA_WAREHOUSE';
 
+      const isDropship = effectiveShippingType === 'DIRECT_DROPSHIP';
+      const marginPct =
+        item.markupPercent ??
+        item.requestedMarginPercent ??
+        getMinMarginPercent(item.category);
+      const cofPct = calculateCofPercent(rfq.topDays, item.category);
+      const pricing = computeLinePricing({
+        cogsIdr: item.cogsIdr || 0,
+        quantity: item.quantity || 1,
+        marginPercent: marginPct,
+        cofPercent: cofPct,
+        shippingCostIdr: isDropship || item.isNonPhysical ? 0 : item.shippingCostTotalIdr ?? 0,
+      });
+
+      // Preserve 'Quoted' if already quoted in a batch; otherwise set 'Priced'
+      const nextPricingStatus: ItemPricingStatus =
+        item.pricingStatus === 'Quoted' && rfq.status !== 'Re-Negotiation (Product Review)'
+          ? 'Quoted'
+          : 'Priced';
+
       return {
         ...item,
+        title: item.title.trim() || item.originalItemName || item.title,
+        originalItemName: item.originalItemName || item.title,
         shippingType: effectiveShippingType,
+        isDropship,
         pricingStatus: nextPricingStatus,
         isPriced: true,
         pricedByPicName: currentUser.name,
-        markupPercent: defaultMarkup,
-        sellingPriceIdr: updatedSell,
+        markupPercent: marginPct,
+        requestedMarginPercent: item.requestedMarginPercent ?? marginPct,
+        targetMarginAmountIdr: pricing.marginAmount,
+        marginAmountIdr: pricing.marginAmount,
+        cofPercent: cofPct,
+        cofAmountIdr: pricing.cofAmount,
+        sellingPriceIdr: pricing.unitSellingPrice,
+        shippingCostTotalIdr: isDropship || item.isNonPhysical ? 0 : item.shippingCostTotalIdr,
+        finalLineTotalIdr: pricing.lineTotalWithShipping,
         revisionRequested: false,
         revisionNote: '',
         qtyModifiedReverify: false,
@@ -260,8 +286,18 @@ export function ProductPricingModal({
               <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
             </div>
             <h2 className="text-lg font-display font-bold text-slate-900 mt-1">{rfq.title}</h2>
-            <div className="text-xs text-slate-500 mt-1">
-              Customer: {rfq.customerName} · Sales: {rfq.salesName} ({rfq.salesEmail})
+            <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
+              <span>
+                Customer: {rfq.customerName} · Sales: {rfq.salesName} ({rfq.salesEmail})
+              </span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-[11px] font-mono font-semibold text-amber-800">
+                TOP {rfq.topDays ?? 30} Days
+              </span>
+              {(rfq.negotiationRound ?? 0) > 0 && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded border border-orange-200 bg-orange-50 text-[11px] font-semibold text-orange-800">
+                  Re-Negotiation Round #{rfq.negotiationRound}
+                </span>
+              )}
             </div>
             <div className="mt-2.5 bg-white border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -366,8 +402,19 @@ export function ProductPricingModal({
                         <span className="font-medium text-slate-800">{item.category}</span>
                         <span aria-hidden="true">·</span>
                         <span>Qty: {item.quantity}</span>
+                        {item.previousQuantity != null && item.previousQuantity !== item.quantity && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-orange-300 bg-orange-50 text-[10px] font-mono font-semibold text-orange-800">
+                            Old Qty: {item.previousQuantity} &rarr; New Qty: {item.quantity}
+                          </span>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span>Est. Quote: {formatDisplayDate(item.estimatedQuotationDate)}</span>
+                        {item.blibliSku && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-slate-600">SKU: {item.blibliSku}</span>
+                          </>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 mt-1">
                         <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
@@ -381,12 +428,33 @@ export function ProductPricingModal({
                             isNonPhysical={item.isNonPhysical}
                           />
                         )}
+                        {item.supplierCbd && (
+                          <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold border rounded-md bg-purple-50 text-purple-800 border-purple-200">
+                            Supplier CBD
+                          </span>
+                        )}
                         {item.qtyModifiedReverify && (
                           <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-orange-50 text-orange-800 border-orange-200">
                             Qty Modified by Sales - Re-verify Price
                           </span>
                         )}
                       </div>
+                      {item.originalItemName && item.originalItemName !== item.title && (
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Requested as: <span className="italic">{item.originalItemName}</span>
+                        </div>
+                      )}
+                      {item.salesNotes && (
+                        <div className="text-[11px] text-blue-800 bg-blue-50 border border-blue-100 rounded px-2 py-1 mt-1.5">
+                          <span className="font-semibold">Sales Notes:</span> {item.salesNotes}
+                        </div>
+                      )}
+                      {item.previousCogsIdr != null && item.previousCogsIdr !== item.cogsIdr && (
+                        <div className="text-[11px] font-mono text-orange-800 bg-orange-50 border border-orange-200 rounded px-2 py-1 mt-1.5">
+                          Re-Negotiation Target COGS: {formatIdr(item.previousCogsIdr)} &rarr;{' '}
+                          {formatIdr(item.cogsIdr)}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
@@ -470,7 +538,37 @@ export function ProductPricingModal({
 
                       {!isDelayed && (
                         <>
-                          {/* COGS & Price Valid Until & Software Checkbox */}
+                          {/* Official Product / Item Name (Editable by Product PIC) */}
+                          <div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                              <label
+                                htmlFor={`pic-item-name-${item.id}`}
+                                className="block text-xs font-medium text-slate-700"
+                              >
+                                Official Product / Item Name (Editable for Quotation)
+                              </label>
+                              {item.originalItemName && item.originalItemName !== item.title && (
+                                <span className="text-[11px] text-slate-500">
+                                  Requested as:{' '}
+                                  <span className="font-medium text-slate-700">
+                                    {item.originalItemName}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              id={`pic-item-name-${item.id}`}
+                              type="text"
+                              value={item.title}
+                              onChange={(e) =>
+                                handleFieldChange(item.id, 'title', e.target.value)
+                              }
+                              placeholder="Confirm or standardize official SKU/product name..."
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+
+                          {/* COGS & Price Valid Until & Software + Supplier CBD Checkboxes */}
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <div>
                               <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
@@ -520,10 +618,18 @@ export function ProductPricingModal({
                                 }
                                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono">
+                                  Sales Margin: {(item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category))}%
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono">
+                                  CoF: {calculateCofPercent(rfq.topDays, item.category).toFixed(2)}%
+                                </span>
+                              </div>
                             </div>
 
-                            <div className="flex items-center pt-5">
-                              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                            <div className="space-y-2.5 pt-2">
+                              <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
                                 <input
                                   type="checkbox"
                                   checked={item.isNonPhysical}
@@ -536,6 +642,17 @@ export function ProductPricingModal({
                                   Software / Digital License (Non-Physical)
                                   {isCloud ? ' — Cloud' : ''}
                                 </span>
+                              </label>
+                              <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(item.supplierCbd)}
+                                  onChange={(e) =>
+                                    handleFieldChange(item.id, 'supplierCbd', e.target.checked)
+                                  }
+                                  className="rounded border-slate-300 text-purple-600 focus:ring-purple-600"
+                                />
+                                <span>Supplier CBD (Cash Before Delivery)</span>
                               </label>
                             </div>
                           </div>

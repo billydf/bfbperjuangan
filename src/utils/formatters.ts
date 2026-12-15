@@ -363,6 +363,15 @@ export function deriveRfqStatusFromItems(
     return 'Waiting Sales Admin';
   }
 
+  if (currentStatus === 'Re-Negotiation (Product Review)') {
+    const anyPendingOrDelayed = items.some(
+      (i) => i.pricingStatus === 'Pending Pricing' || i.pricingStatus === 'Unable to Quote / Delayed',
+    );
+    if (anyPendingOrDelayed) {
+      return 'Re-Negotiation (Product Review)';
+    }
+  }
+
   const quotedCount = items.filter((i) => i.pricingStatus === 'Quoted').length;
   const pricedCount = items.filter((i) => i.pricingStatus === 'Priced').length;
   const pendingOrDelayedCount = items.filter(
@@ -429,6 +438,132 @@ export function calculateChargeableWeightKg(item: RfqItem): number {
   return unitChargeable * (item.quantity || 0);
 }
 
+export type CofGroup = 'ALL_PRODUCTS' | 'GADGET' | 'OTOMOTIF_LM_VOUCHER';
+
+export function getCofProductGroup(categoryName: string): CofGroup {
+  const norm = (categoryName || '').trim().toLowerCase();
+  if (norm.includes('gadget')) {
+    return 'GADGET';
+  }
+  if (
+    norm.includes('otomotif') ||
+    norm.includes('voucher') ||
+    norm.includes('e-money') ||
+    norm.includes('emoney') ||
+    norm === 'lm' ||
+    /\blm\b/.test(norm)
+  ) {
+    return 'OTOMOTIF_LM_VOUCHER';
+  }
+  return 'ALL_PRODUCTS';
+}
+
+export function calculateCofPercent(topDays: number | undefined, categoryName: string): number {
+  const days = Math.max(0, Number(topDays ?? 30));
+  const group = getCofProductGroup(categoryName);
+
+  if (group === 'GADGET') {
+    if (days <= 14) return 0.0;
+    if (days <= 30) return 0.5;
+    if (days <= 45) return 1.0;
+    if (days <= 60) return 1.5;
+    if (days <= 75) return 2.0;
+    if (days <= 90) return 2.5;
+    return 4.15;
+  }
+
+  if (group === 'OTOMOTIF_LM_VOUCHER') {
+    if (days <= 0) return 0.0;
+    if (days <= 14) return 0.5;
+    if (days <= 30) return 1.0;
+    if (days <= 45) return 1.5;
+    if (days <= 60) return 2.0;
+    if (days <= 75) return 2.5;
+    if (days <= 90) return 3.0;
+    return 4.65;
+  }
+
+  // Group A: All Products (PC, Laptop, Server, Cloud, Electrical, General Industrial, Pupuk, etc.)
+  if (days <= 30) return 0.0;
+  if (days <= 45) return 0.5;
+  if (days <= 60) return 1.0;
+  if (days <= 75) return 1.5;
+  if (days <= 90) return 2.0;
+  return 3.65;
+}
+
+export function getMinMarginPercent(categoryName: string): number {
+  const norm = (categoryName || '').trim().toLowerCase();
+  if (norm.includes('gadget')) return 2;
+  if (norm.includes('voucher') || norm.includes('e-money') || norm.includes('emoney')) {
+    return 2.91;
+  }
+  if (norm.includes('otomotif') || norm === 'lm' || /\blm\b/.test(norm)) {
+    return 3;
+  }
+  return 6;
+}
+
+export interface LinePricingBreakdown {
+  baseUnitCogs: number;
+  itemBaseTotal: number;
+  marginPercent: number;
+  marginAmount: number;
+  cofPercent: number;
+  cofAmount: number;
+  unitSellingPrice: number;
+  itemSellingSubtotal: number;
+  shippingCostIdr: number;
+  lineTotalWithShipping: number;
+}
+
+export function computeLinePricing(params: {
+  cogsIdr: number;
+  quantity: number;
+  marginPercent: number;
+  cofPercent: number;
+  shippingCostIdr?: number;
+}): LinePricingBreakdown {
+  const baseUnitCogs = Math.max(0, Number(params.cogsIdr) || 0);
+  const qty = Math.max(1, Number(params.quantity) || 1);
+  const marginPercent = Number.isFinite(params.marginPercent) ? Math.max(0, params.marginPercent) : 0;
+  const cofPercent = Number.isFinite(params.cofPercent) ? Math.max(0, params.cofPercent) : 0;
+  const shippingCostIdr = Math.max(0, Math.round(Number(params.shippingCostIdr) || 0));
+
+  const itemBaseTotal = Math.round(baseUnitCogs * qty);
+  const marginAmount = Math.round(itemBaseTotal * (marginPercent / 100));
+  const cofAmount = Math.round(itemBaseTotal * (cofPercent / 100));
+  const itemSellingSubtotal = itemBaseTotal + marginAmount + cofAmount;
+  const unitSellingPrice = Math.round(itemSellingSubtotal / qty);
+  const lineTotalWithShipping = itemSellingSubtotal + shippingCostIdr;
+
+  return {
+    baseUnitCogs,
+    itemBaseTotal,
+    marginPercent,
+    marginAmount,
+    cofPercent,
+    cofAmount,
+    unitSellingPrice,
+    itemSellingSubtotal,
+    shippingCostIdr,
+    lineTotalWithShipping,
+  };
+}
+
+export function isItemDropshipOrNonPhysical(item: RfqItem): boolean {
+  return Boolean(
+    item.isNonPhysical ||
+      item.isDropship ||
+      item.shippingType === 'DIRECT_DROPSHIP' ||
+      item.shippingType === 'NON_PHYSICAL',
+  );
+}
+
+export function rfqNeedsShippingCalculation(items: RfqItem[]): boolean {
+  return items.some((item) => !isItemDropshipOrNonPhysical(item) && item.shippingType === 'VIA_WAREHOUSE');
+}
+
 export function getItemProjectValue(item: RfqItem): number {
   if (item.finalLineTotalIdr && item.finalLineTotalIdr > 0) {
     return item.finalLineTotalIdr;
@@ -452,11 +587,21 @@ export function calculateRfqTotalSelling(rfq: RFQ, scopedCategories?: ProductCat
     ? rfq.items.filter((i) => scopedCategories.includes(i.category))
     : rfq.items;
   return items.reduce((sum, item) => {
-    const unitPrice =
-      item.sellingPriceIdr && item.sellingPriceIdr > 0
-        ? item.sellingPriceIdr
-        : Math.round((item.cogsIdr || 0) * (1 + (item.markupPercent ?? 15) / 100));
-    return sum + unitPrice * (item.quantity || 0);
+    if (item.finalLineTotalIdr && item.finalLineTotalIdr > 0) {
+      return sum + Math.max(0, item.finalLineTotalIdr - (item.shippingCostTotalIdr || 0));
+    }
+    if (item.sellingPriceIdr && item.sellingPriceIdr > 0) {
+      return sum + item.sellingPriceIdr * (item.quantity || 0);
+    }
+    const marginPct = item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
+    const cofPct = item.cofPercent ?? calculateCofPercent(rfq.topDays, item.category);
+    const breakdown = computeLinePricing({
+      cogsIdr: item.cogsIdr || 0,
+      quantity: item.quantity || 1,
+      marginPercent: marginPct,
+      cofPercent: cofPct,
+    });
+    return sum + breakdown.itemSellingSubtotal;
   }, 0);
 }
 
@@ -464,7 +609,10 @@ export function calculateRfqProjectValue(rfq: RFQ, scopedCategories?: ProductCat
   const items = scopedCategories
     ? rfq.items.filter((i) => scopedCategories.includes(i.category))
     : rfq.items;
-  return items.reduce((sum, item) => sum + getItemProjectValue(item), 0);
+  return (
+    items.reduce((sum, item) => sum + getItemProjectValue(item), 0) +
+    (scopedCategories ? 0 : rfq.otherCostIdr || 0)
+  );
 }
 
 export type ReportPeriod = 'Daily' | 'Weekly' | 'Monthly';
@@ -509,6 +657,7 @@ export const ONGOING_RFQ_STATUSES: RfqStatus[] = [
   'Quotation Ready / On-Going Negotiation',
   'On-Going Negotiation (Partial)',
   'On-Going Negotiation',
+  'Re-Negotiation (Product Review)',
 ];
 
 export type UnifiedStatusFilter =
@@ -536,6 +685,7 @@ export const UNIFIED_STATUS_SELECT_OPTIONS: Array<{
   },
   { value: 'On-Going Negotiation', label: 'On-Going Negotiation' },
   { value: 'On-Going Negotiation (Partial)', label: 'On-Going Negotiation (Partial)' },
+  { value: 'Re-Negotiation (Product Review)', label: 'Re-Negotiation (Product Review)' },
   { value: 'Win', label: 'Win' },
   { value: 'Loss', label: 'Loss' },
 ];
@@ -554,7 +704,8 @@ export function matchesUnifiedStatusFilter(
     return (
       rfqStatus === 'Accepted' ||
       rfqStatus === 'Partially Priced' ||
-      rfqStatus === 'On-Going Negotiation (Partial)'
+      rfqStatus === 'On-Going Negotiation (Partial)' ||
+      rfqStatus === 'Re-Negotiation (Product Review)'
     );
   }
   if (filter === 'REVISION') return Boolean(hasRevisionRequest);

@@ -14,7 +14,9 @@ import {
   RfqItem,
 } from '../types/rfq';
 import {
+  calculateCofPercent,
   generateNextRfqNumber,
+  getMinMarginPercent,
   getOffsetIsoDate,
   getTodayIsoDate,
 } from '../utils/formatters';
@@ -24,7 +26,12 @@ interface DraftItemRow {
   tempId: string;
   category: ProductCategory;
   title: string;
+  blibliSku: string;
   quantity: number;
+  requestedMarginPercent: number;
+  marginBelowMinimum: boolean;
+  marginManuallyEdited: boolean;
+  salesNotes: string;
   estimatedQuotationDate: string;
   referenceImageName?: string;
   referenceImageUrl?: string;
@@ -79,7 +86,12 @@ export function SalesCreateRfq({
       tempId: `row-${Date.now()}`,
       category: defaultCategory,
       title: '',
+      blibliSku: '',
       quantity: 1,
+      requestedMarginPercent: getMinMarginPercent(defaultCategory),
+      marginBelowMinimum: false,
+      marginManuallyEdited: false,
+      salesNotes: '',
       estimatedQuotationDate: defaultEstDate,
     },
   ]);
@@ -169,7 +181,12 @@ export function SalesCreateRfq({
         tempId: `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         category: defaultCategory,
         title: '',
+        blibliSku: '',
         quantity: 1,
+        requestedMarginPercent: getMinMarginPercent(defaultCategory),
+        marginBelowMinimum: false,
+        marginManuallyEdited: false,
+        salesNotes: '',
         estimatedQuotationDate: defaultEstDate,
       },
     ]);
@@ -185,7 +202,24 @@ export function SalesCreateRfq({
     field: K,
     value: DraftItemRow[K],
   ) => {
-    setRows((prev) => prev.map((r) => (r.tempId === tempId ? { ...r, [field]: value } : r)));
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.tempId !== tempId) return r;
+        if (field === 'category') {
+          const nextCat = value as ProductCategory;
+          const nextMin = getMinMarginPercent(nextCat);
+          return {
+            ...r,
+            category: nextCat,
+            requestedMarginPercent: r.marginManuallyEdited ? r.requestedMarginPercent : nextMin,
+            marginBelowMinimum: r.marginManuallyEdited
+              ? r.requestedMarginPercent < nextMin && r.marginBelowMinimum
+              : false,
+          };
+        }
+        return { ...r, [field]: value };
+      }),
+    );
   };
 
   const handleHeaderRefImageUpload = async (file: File | undefined) => {
@@ -230,14 +264,27 @@ export function SalesCreateRfq({
       return;
     }
 
+    const activeTopDays = selectedCustomer.topDays ?? 30;
+
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
+      const minMargin = getMinMarginPercent(row.category);
       if (!row.title.trim()) {
         setFormError(`Item row #${i + 1} requires an Item Request Title / Spec.`);
         return;
       }
       if (!row.quantity || row.quantity < 1) {
         setFormError(`Item row #${i + 1} quantity must be at least 1.`);
+        return;
+      }
+      if (!Number.isFinite(row.requestedMarginPercent) || row.requestedMarginPercent < 0) {
+        setFormError(`Item row #${i + 1} requires a valid Target Net Margin (%).`);
+        return;
+      }
+      if (row.requestedMarginPercent < minMargin && !row.marginBelowMinimum) {
+        setFormError(
+          `Item row #${i + 1} (${row.category}) Target Net Margin ${row.requestedMarginPercent}% is below minimum ${minMargin}%. Increase margin or tick "Flag for Exception Approval".`,
+        );
         return;
       }
       if (!row.estimatedQuotationDate) {
@@ -249,6 +296,7 @@ export function SalesCreateRfq({
     const rfqItems: RfqItem[] = rows.map((row, idx) => {
       const { primary, all } = getPrimaryPicForCategory(row.category, users);
       const isCloud = row.category === 'Cloud';
+      const cofPercent = calculateCofPercent(activeTopDays, row.category);
       return {
         id: `item-${Date.now()}-${idx}`,
         category: row.category,
@@ -257,6 +305,9 @@ export function SalesCreateRfq({
         assignedPicIds: all.map((p) => p.id),
         assignedPicNames: all.map((p) => p.name),
         title: row.title.trim(),
+        originalItemName: row.title.trim(),
+        blibliSku: row.blibliSku.trim() || undefined,
+        salesNotes: row.salesNotes.trim() || undefined,
         quantity: Number(row.quantity),
         estimatedQuotationDate: row.estimatedQuotationDate,
         pricingStatus: 'Pending Pricing',
@@ -266,6 +317,12 @@ export function SalesCreateRfq({
         heightCm: isCloud ? 0 : 1,
         weightKg: isCloud ? 0 : 1,
         isNonPhysical: isCloud,
+        requestedMarginPercent: Number(row.requestedMarginPercent),
+        markupPercent: Number(row.requestedMarginPercent),
+        marginBelowMinimum: Boolean(
+          row.requestedMarginPercent < getMinMarginPercent(row.category) && row.marginBelowMinimum,
+        ),
+        cofPercent,
         priceValidUntil: '',
         productNotes: '',
         attachments: [],
@@ -293,6 +350,8 @@ export function SalesCreateRfq({
       customerName: selectedCustomer.companyName,
       customerAddress: selectedCustomer.address,
       customerPicEmail: selectedCustomer.picEmail,
+      topDays: activeTopDays,
+      negotiationRound: 0,
       status: 'Submitted',
       hasRevisionRequest: false,
       acceptedByPicIds: [],
@@ -306,7 +365,7 @@ export function SalesCreateRfq({
     try {
       await onCreateRfq(newRfq);
       setSuccessBanner(
-        `${newRfq.rfqNumber} created and submitted. Assigned Product PICs have been notified.`,
+        `${newRfq.rfqNumber} created and submitted (TOP ${activeTopDays} Days). Assigned Product PICs have been notified.`,
       );
       setRfqTitle('');
       setSelectedCustomer(null);
@@ -320,7 +379,12 @@ export function SalesCreateRfq({
           tempId: `row-${Date.now()}`,
           category: defaultCategory,
           title: '',
+          blibliSku: '',
           quantity: 1,
+          requestedMarginPercent: getMinMarginPercent(defaultCategory),
+          marginBelowMinimum: false,
+          marginManuallyEdited: false,
+          salesNotes: '',
           estimatedQuotationDate: defaultEstDate,
         },
       ]);
@@ -466,6 +530,9 @@ export function SalesCreateRfq({
                                 <span className="text-sm font-medium text-slate-900 truncate">
                                   {c.companyName}
                                 </span>
+                                <span className="inline-flex items-center px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-[11px] font-mono font-semibold text-amber-800 shrink-0">
+                                  TOP {c.topDays ?? 30} Days
+                                </span>
                               </div>
                               <div className="text-xs text-slate-500 truncate">
                                 <span className="font-mono">{c.picEmail}</span>
@@ -484,12 +551,24 @@ export function SalesCreateRfq({
 
             {/* Read-only Customer Metadata Pills/Fields when Selected */}
             {selectedCustomer && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5">
                 <div>
                   <span className="block text-[11px] font-medium text-slate-500">Company ID</span>
                   <div className="mt-1">
                     <span className="inline-flex items-center px-2 py-0.5 rounded border border-blue-200 bg-blue-50 text-xs font-mono font-semibold text-blue-800">
                       {selectedCustomer.id}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500">
+                    Terms of Payment (TOP)
+                  </span>
+                  <div className="mt-1">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-xs font-mono font-semibold text-amber-800">
+                      {(selectedCustomer.topDays ?? 30) === 0
+                        ? 'TOP 0 Days (CBD)'
+                        : `TOP ${selectedCustomer.topDays ?? 30} Days`}
                     </span>
                   </div>
                 </div>
@@ -614,17 +693,22 @@ export function SalesCreateRfq({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
                   <th className="py-2.5 px-4 w-44">Category</th>
-                  <th className="py-2.5 px-4 w-48">Assigned Product PIC</th>
-                  <th className="py-2.5 px-4 min-w-[240px]">Item Request Title / Spec</th>
-                  <th className="py-2.5 px-4 w-24">Qty</th>
-                  <th className="py-2.5 px-4 w-40">Est. Quotation Date</th>
-                  <th className="py-2.5 px-4 min-w-[190px]">Reference Image (Optional)</th>
+                  <th className="py-2.5 px-4 w-44">Assigned Product PIC</th>
+                  <th className="py-2.5 px-4 min-w-[240px]">Item Title, SKU &amp; Sales Notes</th>
+                  <th className="py-2.5 px-4 w-20">Qty</th>
+                  <th className="py-2.5 px-4 min-w-[170px]">Target Margin &amp; CoF Preview</th>
+                  <th className="py-2.5 px-4 w-36">Est. Quotation Date</th>
+                  <th className="py-2.5 px-4 min-w-[160px]">Reference Image</th>
                   <th className="py-2.5 px-4 w-14 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
                 {rows.map((row) => {
                   const { all: assignedPics } = getPrimaryPicForCategory(row.category, users);
+                  const minMargin = getMinMarginPercent(row.category);
+                  const isBelowMin = row.requestedMarginPercent < minMargin;
+                  const activeTopDays = selectedCustomer?.topDays ?? 30;
+                  const cofPreview = calculateCofPercent(activeTopDays, row.category);
                   return (
                     <tr key={row.tempId} className="align-top">
                       <td className="py-3 px-4">
@@ -681,7 +765,7 @@ export function SalesCreateRfq({
                         )}
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 space-y-2">
                         <input
                           type="text"
                           value={row.title}
@@ -689,6 +773,26 @@ export function SalesCreateRfq({
                           placeholder="Enter product name, model, or technical specs..."
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                         />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            value={row.blibliSku}
+                            onChange={(e) =>
+                              handleRowChange(row.tempId, 'blibliSku', e.target.value)
+                            }
+                            placeholder="Blibli SKU / Ref (Optional)"
+                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                          <input
+                            type="text"
+                            value={row.salesNotes}
+                            onChange={(e) =>
+                              handleRowChange(row.tempId, 'salesNotes', e.target.value)
+                            }
+                            placeholder="Sales notes for Product PIC..."
+                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
                       </td>
 
                       <td className="py-3 px-4">
@@ -705,6 +809,70 @@ export function SalesCreateRfq({
                           }
                           className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                         />
+                      </td>
+
+                      <td className="py-3 px-4 space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={row.requestedMarginPercent}
+                            onChange={(e) => {
+                              const parsed = Number.parseFloat(e.target.value);
+                              setRows((prev) =>
+                                prev.map((r) =>
+                                  r.tempId === row.tempId
+                                    ? {
+                                        ...r,
+                                        requestedMarginPercent: Number.isNaN(parsed)
+                                          ? 0
+                                          : Math.max(0, parsed),
+                                        marginManuallyEdited: true,
+                                      }
+                                    : r,
+                                ),
+                              );
+                            }}
+                            className={`w-20 rounded-lg border px-2 py-1.5 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 ${
+                              isBelowMin
+                                ? 'border-amber-400 bg-amber-50 text-amber-900 focus:ring-amber-500'
+                                : 'border-slate-300 bg-white text-slate-900 focus:ring-blue-600'
+                            }`}
+                          />
+                          <span className="text-xs text-slate-500">%</span>
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded border border-indigo-200 bg-indigo-50 text-[10px] font-mono font-semibold text-indigo-800 whitespace-nowrap"
+                            title={`CoF for TOP ${activeTopDays} Days (${row.category})`}
+                          >
+                            CoF {cofPreview.toFixed(2)}%
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Min: <span className="font-mono font-semibold">{minMargin}%</span>
+                        </div>
+                        {isBelowMin && (
+                          <div className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 space-y-1">
+                            <div className="text-[10px] font-semibold text-amber-800">
+                              Below min {minMargin}% for {row.category}
+                            </div>
+                            <label className="inline-flex items-center gap-1.5 text-[10px] text-amber-900 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={row.marginBelowMinimum}
+                                onChange={(e) =>
+                                  handleRowChange(
+                                    row.tempId,
+                                    'marginBelowMinimum',
+                                    e.target.checked,
+                                  )
+                                }
+                                className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                              />
+                              <span>Flag for Exception Approval</span>
+                            </label>
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3 px-4">

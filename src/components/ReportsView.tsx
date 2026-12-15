@@ -42,6 +42,7 @@ const ALL_STATUSES: RfqStatus[] = [
   'Quotation Ready / On-Going Negotiation',
   'On-Going Negotiation (Partial)',
   'On-Going Negotiation',
+  'Re-Negotiation (Product Review)',
   'Win',
   'Loss',
 ];
@@ -129,6 +130,7 @@ export function ReportsView({
       'Quotation Ready / On-Going Negotiation': 0,
       'On-Going Negotiation (Partial)': 0,
       'On-Going Negotiation': 0,
+      'Re-Negotiation (Product Review)': 0,
       Win: 0,
       Loss: 0,
     };

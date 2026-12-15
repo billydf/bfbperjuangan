@@ -81,11 +81,14 @@ export function ExecutiveRfqDetailModal({
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
             <div>
-              <div className="text-[11px] font-medium text-slate-500">Customer PIC</div>
+              <div className="text-[11px] font-medium text-slate-500">Customer PIC &amp; TOP</div>
               <div className="text-xs font-mono text-slate-900 mt-0.5 break-all">
                 {rfq.customerPicEmail}
               </div>
               <div className="text-xs text-slate-600 mt-1">{rfq.customerAddress}</div>
+              <div className="mt-1.5 inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-medium rounded border bg-white text-slate-700 border-slate-200">
+                TOP {rfq.topDays ?? 30} Days
+              </div>
             </div>
             <div>
               <div className="text-[11px] font-medium text-slate-500">Sales Representative</div>
@@ -93,6 +96,11 @@ export function ExecutiveRfqDetailModal({
                 {rfq.salesName} ({rfq.salesSector})
               </div>
               <div className="text-xs font-mono text-slate-500 mt-0.5">{rfq.salesEmail}</div>
+              {rfq.parentRfqId && (
+                <div className="text-[11px] text-blue-700 mt-1 font-medium">
+                  Repeat Order (Parent: {rfq.parentRfqId})
+                </div>
+              )}
             </div>
             <div>
               <div className="text-[11px] font-medium text-slate-500">
@@ -104,6 +112,12 @@ export function ExecutiveRfqDetailModal({
               <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums">
                 COGS: {formatIdr(totalCogs)}
               </div>
+              {(rfq.otherCostIdr ?? 0) > 0 && (
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  Biaya Lain-Lain: {formatIdr(rfq.otherCostIdr || 0)}
+                  {rfq.otherCostDescription ? ` (${rfq.otherCostDescription})` : ''}
+                </div>
+              )}
               {rfq.winLossReason && (
                 <div className="text-xs text-slate-600 mt-1">
                   Outcome Note: {rfq.winLossReason}

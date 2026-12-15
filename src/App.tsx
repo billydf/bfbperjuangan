@@ -36,11 +36,13 @@ import {
   upsertRfqAndItemsInDb,
   upsertUserInDb,
 } from './lib/supabaseData';
+import { QuotationBatchExtraMeta } from './components/QuotationPreviewModal';
 import {
   notifyTeamsOutcomeClosed,
   notifyTeamsProductPriced,
   notifyTeamsQuotationPublished,
   notifyTeamsQuotationRequested,
+  notifyTeamsReNegotiation,
   notifyTeamsRfqSubmittedOrEdited,
   sendTeamsNotification,
 } from './lib/teamsWebhook';
@@ -55,7 +57,20 @@ import {
   RfqItem,
   TeamsWebhookSettings,
 } from './types/rfq';
-import { deriveRfqStatusFromItems, formatIdr, UnifiedStatusFilter } from './utils/formatters';
+import {
+  calculateCofPercent,
+  computeLinePricing,
+  deriveRfqStatusFromItems,
+  formatIdr,
+  generateBatchQuotationNumber,
+  generateNextRfqNumber,
+  getMinMarginPercent,
+  getOffsetIsoDate,
+  getTodayIsoDate,
+  isItemDropshipOrNonPhysical,
+  rfqNeedsShippingCalculation,
+  UnifiedStatusFilter,
+} from './utils/formatters';
 
 const STORAGE_KEYS = {
   rfqs: 'bfbperjuangan_rfqs_v9',
@@ -657,22 +672,94 @@ export default function App() {
       ? target.acceptedByPicIds
       : [...target.acceptedByPicIds, currentUser.id];
 
-    const nextStatus = deriveRfqStatusFromItems(
+    const allItemsReady =
+      stampedItems.length > 0 &&
+      stampedItems.every((i) => i.pricingStatus === 'Priced' || i.pricingStatus === 'Quoted');
+    const pricedItems = stampedItems.filter((i) => i.pricingStatus === 'Priced');
+    const needsShippingCalc = rfqNeedsShippingCalculation(stampedItems);
+
+    const activeRequestedItemIds = new Set(
+      (target.quotationRequests ?? [])
+        .filter((q) => q.status !== 'Completed')
+        .flatMap((q) => q.itemIds),
+    );
+    const unrequestedPricedItems = pricedItems.filter(
+      (i) => !activeRequestedItemIds.has(i.id),
+    );
+
+    let nextRequests = target.quotationRequests ?? [];
+    let autoCreatedReq: QuotationRequest | null = null;
+
+    if (allItemsReady && needsShippingCalc && unrequestedPricedItems.length > 0) {
+      const nextBatchNum =
+        (target.quotations?.length ?? 0) +
+        nextRequests.filter((q) => q.status !== 'Completed').length +
+        1;
+      const quotationNumber = generateBatchQuotationNumber(target.rfqNumber, nextBatchNum);
+      autoCreatedReq = {
+        id: `qreq-${Date.now()}`,
+        rfqId: target.id,
+        quotationNumber,
+        batchNumber: nextBatchNum,
+        assignmentMode: 'BROADCAST',
+        status: 'Waiting Sales Admin',
+        createdAt: now,
+        requestedBySalesId: target.salesId,
+        requestedBySalesName: target.salesName,
+        itemIds: unrequestedPricedItems.map((i) => i.id),
+        itemConfigs: unrequestedPricedItems.map((item) => {
+          const marginPct =
+            item.requestedMarginPercent ??
+            item.markupPercent ??
+            getMinMarginPercent(item.category);
+          return {
+            itemId: item.id,
+            requestedMarginPercent: marginPct,
+            targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
+            salesNote: item.salesNotes || item.salesAdminRequestNote || '',
+          };
+        }),
+        includeTaxPpn: target.includeTaxPpn ?? true,
+        needsShippingCalc: true,
+      };
+      nextRequests = [...nextRequests, autoCreatedReq];
+    }
+
+    const finalItems = stampedItems.map((item) => {
+      if (isItemDropshipOrNonPhysical(item)) {
+        return {
+          ...item,
+          shippingCostTotalIdr: 0,
+          shipping_cost: 0,
+        };
+      }
+      return item;
+    });
+
+    const derivedStatus = deriveRfqStatusFromItems(
       target.status,
-      stampedItems,
+      finalItems,
       target.quotations.length > 0,
       true,
-      target.quotationRequests,
+      nextRequests,
     );
+    const nextStatus =
+      autoCreatedReq !== null
+        ? 'Waiting Sales Admin'
+        : allItemsReady && !needsShippingCalc && target.quotations.length === 0
+        ? 'Priced / On Process'
+        : derivedStatus;
 
     const updatedRfq: RFQ = {
       ...target,
       status: nextStatus,
+      needsShippingCalc,
       acceptedAt: target.acceptedAt ?? now,
       acceptedBy: target.acceptedBy ?? currentUser.name,
       acceptedByPicIds: nextAccepted,
       hasRevisionRequest: false,
-      items: stampedItems,
+      quotationRequests: nextRequests,
+      items: finalItems,
       updatedAt: now,
     };
 
@@ -684,24 +771,39 @@ export default function App() {
       picName: currentUser.name,
     });
 
+    if (autoCreatedReq) {
+      void notifyTeamsQuotationRequested({
+        webhooks: webhookSettings,
+        rfq: updatedRfq,
+        quotationNumber: autoCreatedReq.quotationNumber,
+        itemCount: autoCreatedReq.itemIds.length,
+        assignmentMode: 'BROADCAST',
+      });
+    }
+
     const isFollowUpAfterPartial =
       target.quotations.length > 0 && target.status === 'On-Going Negotiation (Partial)';
 
-    const notifTitle = isFollowUpAfterPartial
+    const notifTitle = autoCreatedReq
+      ? 'Warehouse Shipping Calculation Needed'
+      : isFollowUpAfterPartial
       ? 'Remaining Item(s) Priced — Ready for Batch 2'
       : nextStatus === 'Partially Priced'
       ? 'Partially Priced — Ready for Quotation'
-      : target.status === 'On-Going Negotiation'
+      : target.status === 'On-Going Negotiation' ||
+        target.status === 'Re-Negotiation (Product Review)'
       ? 'Revised Pricing Returned'
-      : 'Pricing Ready for Quotation';
+      : 'Pricing Ready for Quotation (Dropship)';
 
-    const notifMessage = isFollowUpAfterPartial
+    const notifMessage = autoCreatedReq
+      ? `${currentUser.name} completed COGS on ${target.rfqNumber}. Routed automatically to Sales Admin (${autoCreatedReq.quotationNumber}) for warehouse shipping & other cost calculation.`
+      : isFollowUpAfterPartial
       ? `${currentUser.name} priced remaining item(s) on ${target.rfqNumber}. You can now create an additional quotation batch.`
       : nextStatus === 'Partially Priced'
       ? `${currentUser.name} submitted COGS on ${target.rfqNumber}. Other categories are still pending—you can create a partial quotation now.`
-      : `${currentUser.name} updated COGS pricing for ${target.rfqNumber} (${target.customerName}).`;
+      : `${currentUser.name} updated COGS pricing for ${target.rfqNumber} (${target.customerName}). You can generate the Quotation directly.`;
 
-    pushNotifications([
+    const alerts: AppNotification[] = [
       {
         id: `notif-${Date.now()}`,
         recipientUserId: target.salesId,
@@ -713,7 +815,27 @@ export default function App() {
         read: false,
         type: 'priced',
       },
-    ]);
+    ];
+
+    if (autoCreatedReq) {
+      users
+        .filter((u) => u.role === 'SALES_ADMIN')
+        .forEach((sa, idx) => {
+          alerts.push({
+            id: `notif-${Date.now()}-sa-${idx}`,
+            recipientUserId: sa.id,
+            rfqId: target.id,
+            rfqNumber: target.rfqNumber,
+            title: 'Needs Shipping & Other Cost Calculation',
+            message: `${autoCreatedReq.quotationNumber} for ${target.rfqNumber} (${target.customerName}) has Via Warehouse item(s) ready for freight & other cost calculation.`,
+            createdAt: now,
+            read: false,
+            type: 'quotation_request',
+          });
+        });
+    }
+
+    pushNotifications(alerts);
   };
 
   const handleSubmitQuotationRequest = (payload: {
@@ -866,6 +988,10 @@ export default function App() {
     ppnRate: number;
     subtotalIdr: number;
     shippingTotalIdr: number;
+    otherCostIdr: number;
+    otherCostDescription: string;
+    cofTotalIdr: number;
+    marginTotalIdr: number;
     ppnIdr: number;
     totalIdr: number;
   }): { rfq: RFQ; batch: QuotationBatch } | null => {
@@ -892,6 +1018,10 @@ export default function App() {
       itemIds: targetReq.itemIds,
       subtotalIdr: payload.subtotalIdr,
       shippingTotalIdr: payload.shippingTotalIdr,
+      otherCostIdr: payload.otherCostIdr,
+      otherCostDescription: payload.otherCostDescription,
+      cofTotalIdr: payload.cofTotalIdr,
+      marginTotalIdr: payload.marginTotalIdr,
       ppnIdr: payload.ppnIdr,
       totalIdr: payload.totalIdr,
       subtotal_excl_ppn: payload.subtotalIdr,
@@ -920,6 +1050,9 @@ export default function App() {
       ...target,
       status: 'Quotation Ready / On-Going Negotiation',
       includeTaxPpn: payload.includeTaxPpn,
+      otherCostIdr: payload.otherCostIdr,
+      otherCostDescription: payload.otherCostDescription,
+      needsShippingCalc: false,
       quotationGeneratedAt: target.quotationGeneratedAt ?? now,
       quotationRequests: nextReqs,
       quotations: [...target.quotations, newBatch],
@@ -961,6 +1094,7 @@ export default function App() {
     includeTaxPpn: boolean,
     quotationNumber: string,
     batchNumber: number,
+    extraMeta?: QuotationBatchExtraMeta,
   ) => {
     const now = new Date().toISOString();
 
@@ -968,26 +1102,60 @@ export default function App() {
       prev.map((r) => {
         if (r.id !== rfqId) return r;
 
-        const nextItems = updatedItems.map((item) =>
-          selectedItemIds.includes(item.id)
-            ? {
-                ...item,
-                pricingStatus: 'Quoted' as const,
-                quotedBatchNumber: quotationNumber,
-              }
-            : item,
-        );
+        const topDays = r.topDays ?? 30;
+        const nextItems = updatedItems.map((item) => {
+          const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+          const marginPct =
+            item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
+          const ship = isItemDropshipOrNonPhysical(item)
+            ? 0
+            : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+          const breakdown = computeLinePricing({
+            cogsIdr: item.cogsIdr || 0,
+            quantity: item.quantity || 1,
+            marginPercent: marginPct,
+            cofPercent: cofPct,
+            shippingCostIdr: ship,
+          });
+          if (!selectedItemIds.includes(item.id)) return item;
+          return {
+            ...item,
+            markupPercent: marginPct,
+            cofPercent: cofPct,
+            cofAmountIdr: breakdown.cofAmount,
+            marginAmountIdr: breakdown.marginAmount,
+            sellingPriceIdr: breakdown.unitSellingPrice,
+            shippingCostTotalIdr: ship,
+            shipping_cost: ship,
+            finalLineTotalIdr: breakdown.lineTotalWithShipping,
+            pricingStatus: 'Quoted' as const,
+            quotedBatchNumber: quotationNumber,
+          };
+        });
 
         const batchItems = nextItems.filter((i) => selectedItemIds.includes(i.id));
         const shippingTotalIdr = batchItems.reduce(
-          (sum, i) => sum + (i.shippingCostTotalIdr || 0),
+          (sum, i) => sum + (isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0),
           0,
         );
-        const subtotalIdr = batchItems.reduce(
-          (sum, i) =>
-            sum + ((i.sellingPriceIdr || 0) * i.quantity + (i.shippingCostTotalIdr || 0)),
+        const itemsSubtotal = batchItems.reduce((sum, i) => {
+          const ship = isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0;
+          const line = i.finalLineTotalIdr ?? (i.sellingPriceIdr || 0) * i.quantity + ship;
+          return sum + Math.max(0, line - ship);
+        }, 0);
+        const otherCostIdr = Math.max(
           0,
+          Math.round(extraMeta?.otherCostIdr ?? r.otherCostIdr ?? 0),
         );
+        const otherCostDescription =
+          extraMeta?.otherCostDescription ?? r.otherCostDescription ?? '';
+        const cofTotalIdr =
+          extraMeta?.cofTotalIdr ??
+          batchItems.reduce((sum, i) => sum + (i.cofAmountIdr || 0), 0);
+        const marginTotalIdr =
+          extraMeta?.marginTotalIdr ??
+          batchItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
+        const subtotalIdr = itemsSubtotal + shippingTotalIdr + otherCostIdr;
         const ppnRate = includeTaxPpn ? 11 : 0;
         const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
         const totalIdr = subtotalIdr + ppnIdr;
@@ -1002,6 +1170,10 @@ export default function App() {
           itemIds: selectedItemIds,
           subtotalIdr,
           shippingTotalIdr,
+          otherCostIdr,
+          otherCostDescription,
+          cofTotalIdr,
+          marginTotalIdr,
           ppnIdr,
           totalIdr,
           subtotal_excl_ppn: subtotalIdr,
@@ -1023,6 +1195,8 @@ export default function App() {
           ...r,
           status: nextStatus,
           includeTaxPpn,
+          otherCostIdr,
+          otherCostDescription,
           quotationGeneratedAt: r.quotationGeneratedAt ?? now,
           quotations: nextQuotations,
           items: nextItems,
@@ -1039,6 +1213,7 @@ export default function App() {
     batchId: string,
     updatedItems: RfqItem[],
     includeTaxPpn: boolean,
+    extraMeta?: QuotationBatchExtraMeta,
   ) => {
     const now = new Date().toISOString();
     setRfqs((prev) =>
@@ -1049,14 +1224,27 @@ export default function App() {
           if (b.id !== batchId) return b;
           const batchItems = updatedItems.filter((i) => b.itemIds.includes(i.id));
           const shippingTotalIdr = batchItems.reduce(
-            (sum, i) => sum + (i.shippingCostTotalIdr || 0),
+            (sum, i) => sum + (isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0),
             0,
           );
-          const subtotalIdr = batchItems.reduce(
-            (sum, i) =>
-              sum + ((i.sellingPriceIdr || 0) * i.quantity + (i.shippingCostTotalIdr || 0)),
+          const itemsSubtotal = batchItems.reduce((sum, i) => {
+            const ship = isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0;
+            const line = i.finalLineTotalIdr ?? (i.sellingPriceIdr || 0) * i.quantity + ship;
+            return sum + Math.max(0, line - ship);
+          }, 0);
+          const otherCostIdr = Math.max(
             0,
+            Math.round(extraMeta?.otherCostIdr ?? b.otherCostIdr ?? r.otherCostIdr ?? 0),
           );
+          const otherCostDescription =
+            extraMeta?.otherCostDescription ?? b.otherCostDescription ?? r.otherCostDescription ?? '';
+          const cofTotalIdr =
+            extraMeta?.cofTotalIdr ??
+            batchItems.reduce((sum, i) => sum + (i.cofAmountIdr || 0), 0);
+          const marginTotalIdr =
+            extraMeta?.marginTotalIdr ??
+            batchItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
+          const subtotalIdr = itemsSubtotal + shippingTotalIdr + otherCostIdr;
           const ppnRate = includeTaxPpn ? (b.ppnRate && b.ppnRate > 0 ? b.ppnRate : 11) : 0;
           const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
           const totalIdr = subtotalIdr + ppnIdr;
@@ -1065,6 +1253,10 @@ export default function App() {
             includeTaxPpn,
             ppnRate,
             shippingTotalIdr,
+            otherCostIdr,
+            otherCostDescription,
+            cofTotalIdr,
+            marginTotalIdr,
             subtotalIdr,
             ppnIdr,
             totalIdr,
@@ -1079,6 +1271,8 @@ export default function App() {
           ...r,
           items: updatedItems,
           includeTaxPpn,
+          otherCostIdr: extraMeta?.otherCostIdr ?? r.otherCostIdr,
+          otherCostDescription: extraMeta?.otherCostDescription ?? r.otherCostDescription,
           quotations: nextQuotations,
           updatedAt: now,
         };
@@ -1086,6 +1280,255 @@ export default function App() {
         return nextRfq;
       }),
     );
+  };
+
+  const handleSaveQuotationMarginNegotiation = (
+    rfqId: string,
+    updatedItems: RfqItem[],
+    revisionNote: string,
+  ) => {
+    const target = rfqs.find((r) => r.id === rfqId);
+    if (!target) return;
+
+    const now = new Date().toISOString();
+    const topDays = target.topDays ?? 30;
+    const recalculatedItems = updatedItems.map((item) => {
+      const marginPct =
+        item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
+      const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+      const ship = isItemDropshipOrNonPhysical(item)
+        ? 0
+        : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+      const breakdown = computeLinePricing({
+        cogsIdr: item.cogsIdr || 0,
+        quantity: item.quantity || 1,
+        marginPercent: marginPct,
+        cofPercent: cofPct,
+        shippingCostIdr: ship,
+      });
+      return {
+        ...item,
+        markupPercent: marginPct,
+        requestedMarginPercent: marginPct,
+        targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
+        marginAmountIdr: breakdown.marginAmount,
+        cofPercent: cofPct,
+        cofAmountIdr: breakdown.cofAmount,
+        sellingPriceIdr: breakdown.unitSellingPrice,
+        finalLineTotalIdr: breakdown.lineTotalWithShipping,
+      };
+    });
+
+    const latestBatchId =
+      target.quotations.length > 0
+        ? target.quotations[target.quotations.length - 1].id
+        : null;
+
+    const nextQuotations = target.quotations.map((b) => {
+      if (b.id !== latestBatchId) return b;
+      const batchItems = recalculatedItems.filter((i) => b.itemIds.includes(i.id));
+      const shippingTotalIdr = batchItems.reduce(
+        (sum, i) => sum + (isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0),
+        0,
+      );
+      const itemsSubtotal = batchItems.reduce((sum, i) => {
+        const ship = isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0;
+        const line = i.finalLineTotalIdr ?? (i.sellingPriceIdr || 0) * i.quantity + ship;
+        return sum + Math.max(0, line - ship);
+      }, 0);
+      const otherCostIdr = Math.max(0, Math.round(b.otherCostIdr ?? target.otherCostIdr ?? 0));
+      const cofTotalIdr = batchItems.reduce((sum, i) => sum + (i.cofAmountIdr || 0), 0);
+      const marginTotalIdr = batchItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
+      const subtotalIdr = itemsSubtotal + shippingTotalIdr + otherCostIdr;
+      const ppnRate = b.includeTaxPpn ? b.ppnRate ?? 11 : 0;
+      const ppnIdr = Math.round(subtotalIdr * (ppnRate / 100));
+      const totalIdr = subtotalIdr + ppnIdr;
+      return {
+        ...b,
+        shippingTotalIdr,
+        cofTotalIdr,
+        marginTotalIdr,
+        subtotalIdr,
+        ppnIdr,
+        totalIdr,
+        subtotal_excl_ppn: subtotalIdr,
+        ppn_amount: ppnIdr,
+        grand_total_incl_ppn: totalIdr,
+      };
+    });
+
+    const updatedRfq: RFQ = {
+      ...target,
+      items: recalculatedItems,
+      quotations: nextQuotations,
+      revisionSummary: revisionNote || target.revisionSummary,
+      updatedAt: now,
+    };
+
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
+  };
+
+  const handleSendReNegotiationToProduct = (
+    rfqId: string,
+    updatedItems: RfqItem[],
+    revisionSummary: string,
+  ) => {
+    if (!currentUser) return;
+    const target = rfqs.find((r) => r.id === rfqId);
+    if (!target) return;
+
+    const now = new Date().toISOString();
+    const nextRound = (target.negotiationRound ?? 0) + 1;
+    const origMap = new Map(target.items.map((i) => [i.id, i]));
+
+    const nextItems: RfqItem[] = updatedItems.map((item) => {
+      const orig = origMap.get(item.id);
+      const qtyChanged = orig ? item.quantity !== orig.quantity : false;
+      const cogsChanged = orig ? (item.cogsIdr || 0) !== (orig.cogsIdr || 0) : false;
+      const needsReview = qtyChanged || cogsChanged || item.revisionRequested;
+      if (!needsReview || !orig) return item;
+      return {
+        ...item,
+        previousQuantity: orig.quantity,
+        previousCogsIdr: orig.cogsIdr,
+        pricingStatus: 'Pending Pricing',
+        isPriced: false,
+        qtyModifiedReverify: true,
+        revisionRequested: true,
+      };
+    });
+
+    const updatedRfq: RFQ = {
+      ...target,
+      status: 'Re-Negotiation (Product Review)',
+      negotiationRound: nextRound,
+      hasRevisionRequest: true,
+      revisionSummary,
+      items: nextItems,
+      updatedAt: now,
+    };
+
+    const changedItems = nextItems.filter((i) => i.revisionRequested || i.qtyModifiedReverify);
+    const itemsToNotify = changedItems.length > 0 ? changedItems : nextItems;
+
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    void upsertRfqAndItemsInDb(updatedRfq);
+    void notifyTeamsReNegotiation({
+      webhooks: webhookSettings,
+      rfq: updatedRfq,
+      changedItems: itemsToNotify,
+      users,
+      categoryConfigs,
+      round: nextRound,
+      note: revisionSummary,
+    });
+    const recipientIds = new Set<string>();
+    for (const item of itemsToNotify) {
+      for (const pic of getPicRecipientsForCategory(item.category, users)) {
+        recipientIds.add(pic.id);
+      }
+    }
+
+    const alerts: AppNotification[] = Array.from(recipientIds).map((uid, idx) => ({
+      id: `notif-${Date.now()}-reneg-${idx}`,
+      recipientUserId: uid,
+      rfqId: target.id,
+      rfqNumber: target.rfqNumber,
+      title: `Re-Negotiation Round #${nextRound} (Product Review)`,
+      message: `${currentUser.name} modified Qty/COGS on ${target.rfqNumber}. Please review & re-price.`,
+      createdAt: now,
+      read: false,
+      type: 'renegotiation',
+    }));
+
+    pushNotifications(alerts);
+  };
+
+  const handleRepeatOrderRfq = (sourceRfq: RFQ) => {
+    if (!currentUser) return;
+    const today = getTodayIsoDate();
+    const now = new Date().toISOString();
+    const nextRfqNumber = generateNextRfqNumber(rfqs, today);
+    const estDate = getOffsetIsoDate(2);
+    const topDays = sourceRfq.topDays ?? 30;
+
+    const clonedItems: RfqItem[] = sourceRfq.items.map((item, idx) => ({
+      ...item,
+      id: `item-${Date.now()}-${idx}`,
+      cogsIdr: 0,
+      previousQuantity: undefined,
+      previousCogsIdr: undefined,
+      isPriced: false,
+      pricingStatus: 'Pending Pricing',
+      acceptedAt: undefined,
+      acceptedBy: undefined,
+      delayedReason: undefined,
+      quotedBatchNumber: undefined,
+      qtyModifiedReverify: false,
+      priceValidUntil: '',
+      productNotes: '',
+      attachments: [],
+      pricedByPicName: undefined,
+      sellingPriceIdr: undefined,
+      finalLineTotalIdr: undefined,
+      shippingCostTotalIdr: 0,
+      shipping_cost: 0,
+      shippingRatePerKgIdr: undefined,
+      shippingManualOverride: false,
+      chargeableWeightKg: undefined,
+      targetMarginAmountIdr: 0,
+      marginAmountIdr: 0,
+      cofPercent: calculateCofPercent(topDays, item.category),
+      cofAmountIdr: 0,
+      revisionRequested: false,
+      revisionNote: '',
+      estimatedQuotationDate: estDate,
+    }));
+
+    const clonedRfq: RFQ = {
+      id: `rfq-${Date.now()}`,
+      rfqNumber: nextRfqNumber,
+      title: sourceRfq.title.includes('(Repeat Order)')
+        ? sourceRfq.title
+        : `${sourceRfq.title} (Repeat Order)`,
+      createdDate: today,
+      createdAt: now,
+      updatedAt: now,
+      salesId: currentUser.role === 'SALES' ? currentUser.id : sourceRfq.salesId,
+      salesName: currentUser.role === 'SALES' ? currentUser.name : sourceRfq.salesName,
+      salesEmail: currentUser.role === 'SALES' ? currentUser.email : sourceRfq.salesEmail,
+      salesSector:
+        currentUser.role === 'SALES'
+          ? currentUser.sector ?? sourceRfq.salesSector
+          : sourceRfq.salesSector,
+      customerId: sourceRfq.customerId,
+      customerName: sourceRfq.customerName,
+      customerAddress: sourceRfq.customerAddress,
+      customerPicEmail: sourceRfq.customerPicEmail,
+      topDays,
+      parentRfqId: sourceRfq.rfqNumber,
+      negotiationRound: 0,
+      otherCostIdr: 0,
+      otherCostDescription: '',
+      needsShippingCalc: false,
+      status: 'Submitted',
+      hasRevisionRequest: false,
+      revisionSummary: undefined,
+      acceptedAt: undefined,
+      acceptedBy: undefined,
+      acceptedByPicIds: [],
+      winLossReason: undefined,
+      quotationGeneratedAt: undefined,
+      includeTaxPpn: sourceRfq.includeTaxPpn ?? true,
+      quotationRequests: [],
+      quotations: [],
+      referenceImageName: sourceRfq.referenceImageName,
+      referenceImageUrl: sourceRfq.referenceImageUrl,
+      items: clonedItems,
+    };
+
+    void handleCreateRfq(clonedRfq);
   };
 
   const handleDropUnquotedItems = (rfqId: string) => {
@@ -1600,6 +2043,7 @@ export default function App() {
                   onChangeStatusFilter={setSalesStatusFilter}
                   onSelectRfq={handleOpenRfqDetail}
                   onJumpToCreate={() => setSalesTab('create')}
+                  onRepeatOrder={handleRepeatOrderRfq}
                   onOpenExport={() => setIsExportModalOpen(true)}
                 />
               )}
@@ -1763,6 +2207,9 @@ export default function App() {
           onUpdateExistingBatch={handleUpdateExistingBatch}
           onDropUnquotedItems={handleDropUnquotedItems}
           onSendRevisionToProduct={handleSendRevisionToProduct}
+          onSaveQuotationMarginNegotiation={handleSaveQuotationMarginNegotiation}
+          onSendReNegotiationToProduct={handleSendReNegotiationToProduct}
+          onRepeatOrderRfq={handleRepeatOrderRfq}
           onMarkOutcome={handleMarkOutcome}
         />
       )}

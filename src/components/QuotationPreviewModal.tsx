@@ -2,11 +2,22 @@ import { useMemo, useState } from 'react';
 import { CheckCircle2, Printer, X } from 'lucide-react';
 import { QuotationBatch, RFQ, RfqItem } from '../types/rfq';
 import {
+  calculateCofPercent,
+  computeLinePricing,
   formatDisplayDate,
   formatIdr,
   generateBatchQuotationNumber,
+  getMinMarginPercent,
   getTodayIsoDate,
+  isItemDropshipOrNonPhysical,
 } from '../utils/formatters';
+
+export interface QuotationBatchExtraMeta {
+  otherCostIdr: number;
+  otherCostDescription: string;
+  cofTotalIdr: number;
+  marginTotalIdr: number;
+}
 
 interface QuotationPreviewModalProps {
   rfq: RFQ;
@@ -18,11 +29,13 @@ interface QuotationPreviewModalProps {
     includeTaxPpn: boolean,
     quotationNumber: string,
     batchNumber: number,
+    extraMeta?: QuotationBatchExtraMeta,
   ) => void;
   onUpdateExistingBatch?: (
     batchId: string,
     updatedItems: RfqItem[],
     includeTaxPpn: boolean,
+    extraMeta?: QuotationBatchExtraMeta,
   ) => void;
 }
 
@@ -38,18 +51,39 @@ export function QuotationPreviewModal({
   const quotationNumber = existingBatch
     ? existingBatch.quotationNumber
     : generateBatchQuotationNumber(rfq.rfqNumber, nextBatchNumber);
+  const effectiveTopDays = rfq.topDays ?? 30;
 
   const [items, setItems] = useState<RfqItem[]>(() =>
     rfq.items.map((item) => {
-      const markup = item.markupPercent ?? 15;
-      const computedSell =
-        item.sellingPriceIdr && item.sellingPriceIdr > 0
-          ? item.sellingPriceIdr
-          : Math.round((item.cogsIdr || 0) * (1 + markup / 100));
+      const marginPct =
+        item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
+      const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+      const shipCost = isItemDropshipOrNonPhysical(item)
+        ? 0
+        : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+      const breakdown = computeLinePricing({
+        cogsIdr: item.cogsIdr || 0,
+        quantity: item.quantity || 1,
+        marginPercent: marginPct,
+        cofPercent: cofPct,
+        shippingCostIdr: shipCost,
+      });
       return {
         ...item,
-        markupPercent: markup,
-        sellingPriceIdr: computedSell,
+        markupPercent: marginPct,
+        cofPercent: cofPct,
+        cofAmountIdr: item.cofAmountIdr ?? breakdown.cofAmount,
+        marginAmountIdr: item.marginAmountIdr ?? breakdown.marginAmount,
+        targetMarginAmountIdr:
+          item.cogsIdr > 0 ? Math.round(item.cogsIdr * (marginPct / 100)) : 0,
+        sellingPriceIdr:
+          item.sellingPriceIdr && item.sellingPriceIdr > 0
+            ? item.sellingPriceIdr
+            : breakdown.unitSellingPrice,
+        finalLineTotalIdr:
+          item.finalLineTotalIdr && item.finalLineTotalIdr > 0
+            ? item.finalLineTotalIdr
+            : breakdown.lineTotalWithShipping,
       };
     }),
   );
@@ -66,6 +100,13 @@ export function QuotationPreviewModal({
   const [includePpn, setIncludePpn] = useState<boolean>(
     existingBatch ? existingBatch.includeTaxPpn : rfq.includeTaxPpn ?? true,
   );
+  const [otherCostIdr, setOtherCostIdr] = useState<number>(
+    existingBatch?.otherCostIdr ?? rfq.otherCostIdr ?? 0,
+  );
+  const [otherCostDescription, setOtherCostDescription] = useState<string>(
+    existingBatch?.otherCostDescription ?? rfq.otherCostDescription ?? '',
+  );
+  const [validationError, setValidationError] = useState('');
   const [generatedBatchInSession, setGeneratedBatchInSession] = useState(false);
   const [generatedNotice, setGeneratedNotice] = useState('');
 
@@ -79,12 +120,27 @@ export function QuotationPreviewModal({
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== itemId) return item;
-        const safeMarkup = Number.isFinite(markupPct) ? markupPct : 0;
-        const newSell = Math.round((item.cogsIdr || 0) * (1 + safeMarkup / 100));
+        const safeMarkup = Number.isFinite(markupPct) ? Math.max(0, markupPct) : 0;
+        const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+        const shipCost = isItemDropshipOrNonPhysical(item)
+          ? 0
+          : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+        const breakdown = computeLinePricing({
+          cogsIdr: item.cogsIdr || 0,
+          quantity: item.quantity || 1,
+          marginPercent: safeMarkup,
+          cofPercent: cofPct,
+          shippingCostIdr: shipCost,
+        });
         return {
           ...item,
           markupPercent: safeMarkup,
-          sellingPriceIdr: newSell,
+          cofPercent: cofPct,
+          cofAmountIdr: breakdown.cofAmount,
+          marginAmountIdr: breakdown.marginAmount,
+          targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (safeMarkup / 100)),
+          sellingPriceIdr: breakdown.unitSellingPrice,
+          finalLineTotalIdr: breakdown.lineTotalWithShipping,
         };
       }),
     );
@@ -95,14 +151,26 @@ export function QuotationPreviewModal({
       prev.map((item) => {
         if (item.id !== itemId) return item;
         const safeSell = Math.max(0, Math.round(newUnitSell) || 0);
+        const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+        const qty = Math.max(1, item.quantity || 1);
+        const itemBaseTotal = (item.cogsIdr || 0) * qty;
+        const cofAmount = Math.round(itemBaseTotal * (cofPct / 100));
+        const itemSellingSubtotal = safeSell * qty;
+        const marginAmount = Math.max(0, itemSellingSubtotal - itemBaseTotal - cofAmount);
         const computedMarkup =
-          item.cogsIdr > 0
-            ? Number((((safeSell - item.cogsIdr) / item.cogsIdr) * 100).toFixed(1))
-            : 0;
+          itemBaseTotal > 0 ? Number(((marginAmount / itemBaseTotal) * 100).toFixed(2)) : 0;
+        const shipCost = isItemDropshipOrNonPhysical(item)
+          ? 0
+          : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
         return {
           ...item,
           sellingPriceIdr: safeSell,
           markupPercent: computedMarkup,
+          cofPercent: cofPct,
+          cofAmountIdr: cofAmount,
+          marginAmountIdr: marginAmount,
+          targetMarginAmountIdr: Math.round(marginAmount / qty),
+          finalLineTotalIdr: itemSellingSubtotal + shipCost,
         };
       }),
     );
@@ -121,27 +189,86 @@ export function QuotationPreviewModal({
     ? 11
     : 0;
 
-  const subtotal = selectedItems.reduce((acc, item) => {
-    const ship = item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
-    return acc + (item.sellingPriceIdr || 0) * item.quantity + ship;
-  }, 0);
-  const totalCogs = selectedItems.reduce(
-    (acc, item) => acc + (item.cogsIdr || 0) * item.quantity,
-    0,
-  );
-  const ppnAmount = includePpn ? Math.round(subtotal * (activePpnRate / 100)) : 0;
-  const grandTotal = subtotal + ppnAmount;
-  const estimatedGrossMargin =
-    selectedItems.reduce((acc, item) => acc + (item.sellingPriceIdr || 0) * item.quantity, 0) -
-    totalCogs;
+  const financials = useMemo(() => {
+    let itemsSellingSubtotal = 0;
+    let totalCogs = 0;
+    let totalMargin = 0;
+    let totalCof = 0;
+    let totalShipping = 0;
+    let hasWarehouseItem = false;
+
+    for (const item of selectedItems) {
+      const cogs = item.cogsIdr || 0;
+      const qty = Math.max(1, item.quantity || 1);
+      const marginPct = item.markupPercent ?? item.requestedMarginPercent ?? 0;
+      const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+      const isDropship = isItemDropshipOrNonPhysical(item);
+      if (!isDropship && item.shippingType === 'VIA_WAREHOUSE') {
+        hasWarehouseItem = true;
+      }
+      const shipCost = isDropship ? 0 : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+      const breakdown = computeLinePricing({
+        cogsIdr: cogs,
+        quantity: qty,
+        marginPercent: marginPct,
+        cofPercent: cofPct,
+        shippingCostIdr: shipCost,
+      });
+
+      totalCogs += breakdown.itemBaseTotal;
+      totalMargin += breakdown.marginAmount;
+      totalCof += breakdown.cofAmount;
+      itemsSellingSubtotal += breakdown.itemSellingSubtotal;
+      totalShipping += shipCost;
+    }
+
+    const normalizedOtherCost = Math.max(0, Math.round(otherCostIdr || 0));
+    const subtotalExclPpn = itemsSellingSubtotal + totalShipping + normalizedOtherCost;
+    const ppnAmount = includePpn ? Math.round(subtotalExclPpn * (activePpnRate / 100)) : 0;
+    const grandTotal = subtotalExclPpn + ppnAmount;
+
+    return {
+      itemsSellingSubtotal,
+      totalCogs,
+      totalMargin,
+      totalCof,
+      totalShipping,
+      hasWarehouseItem,
+      normalizedOtherCost,
+      subtotalExclPpn,
+      ppnAmount,
+      grandTotal,
+    };
+  }, [selectedItems, effectiveTopDays, otherCostIdr, includePpn, activePpnRate]);
 
   const validityDates = selectedItems.map((i) => i.priceValidUntil).filter(Boolean).sort();
   const earliestValidity = validityDates[0] ?? '';
 
+  const validateOtherCost = (): boolean => {
+    setValidationError('');
+    if (financials.normalizedOtherCost > 0 && !otherCostDescription.trim()) {
+      setValidationError(
+        'Please enter a description (Keterangan Biaya Lain-Lain) when Other Costs > Rp 0.',
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const extraMeta: QuotationBatchExtraMeta = {
+    otherCostIdr: financials.normalizedOtherCost,
+    otherCostDescription:
+      financials.normalizedOtherCost > 0 ? otherCostDescription.trim() : '',
+    cofTotalIdr: financials.totalCof,
+    marginTotalIdr: financials.totalMargin,
+  };
+
   const handleGenerateAndSave = () => {
     if (selectedIds.length === 0) return;
+    if (!validateOtherCost()) return;
+
     if (existingBatch && onUpdateExistingBatch) {
-      onUpdateExistingBatch(existingBatch.id, items, includePpn);
+      onUpdateExistingBatch(existingBatch.id, items, includePpn, extraMeta);
       setGeneratedNotice(`Updated ${quotationNumber}.`);
       return;
     }
@@ -152,6 +279,7 @@ export function QuotationPreviewModal({
         includePpn,
         quotationNumber,
         nextBatchNumber,
+        extraMeta,
       );
       setGeneratedBatchInSession(true);
     }
@@ -160,8 +288,10 @@ export function QuotationPreviewModal({
 
   const handlePrint = () => {
     if (selectedIds.length === 0) return;
+    if (!validateOtherCost()) return;
+
     if (existingBatch && onUpdateExistingBatch) {
-      onUpdateExistingBatch(existingBatch.id, items, includePpn);
+      onUpdateExistingBatch(existingBatch.id, items, includePpn, extraMeta);
     } else if (isBuilderMode && !generatedBatchInSession) {
       onGenerateBatchQuotation(
         selectedIds,
@@ -169,6 +299,7 @@ export function QuotationPreviewModal({
         includePpn,
         quotationNumber,
         nextBatchNumber,
+        extraMeta,
       );
       setGeneratedBatchInSession(true);
       setGeneratedNotice(`Saved ${quotationNumber}.`);
@@ -182,7 +313,7 @@ export function QuotationPreviewModal({
         {/* Top Action Bar (Hidden in Print) */}
         <div className="px-6 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 no-print">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-display font-semibold text-slate-900">
                 {isBuilderMode
                   ? `Quotation Builder — Batch ${nextBatchNumber}`
@@ -191,10 +322,13 @@ export function QuotationPreviewModal({
               <span className="font-mono text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5">
                 {quotationNumber}
               </span>
+              <span className="font-mono text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded px-2 py-0.5">
+                TOP {effectiveTopDays} Days
+              </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {isBuilderMode
-                ? 'Select priced items to include in this quotation batch. Unpriced categories stay excluded for later.'
+                ? 'Select priced items to include in this quotation batch. Selling prices incorporate Net Margin + CoF (TOP).'
                 : `Review or reprint generated batch for ${rfq.customerName}.`}
             </p>
           </div>
@@ -248,17 +382,23 @@ export function QuotationPreviewModal({
         </div>
 
         {/* Scrollable Content */}
-        <div className="p-6 sm:p-8 overflow-y-auto space-y-8 bg-white">
-          {/* Builder Selection Matrix (Hidden in Print) */}
+        <div className="p-6 sm:p-8 overflow-y-auto space-y-6 bg-white">
+          {validationError && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg px-4 py-2.5 text-xs no-print">
+              {validationError}
+            </div>
+          )}
+
+          {/* Builder Selection Matrix + Biaya Lain-Lain (Hidden in Print) */}
           {isBuilderMode && (
             <section className="border border-slate-200 rounded-xl overflow-hidden no-print">
               <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-display font-semibold text-slate-900">
-                    Step 1 — Select Ready Line Items for {quotationNumber}
+                    Step 1 — Select Ready Line Items & Verify Pricing for {quotationNumber}
                   </h4>
                   <p className="text-[11px] text-slate-500">
-                    Uncheck any Priced item if you prefer to exclude it from this batch. Pending items are disabled automatically.
+                    Formula: Selling Subtotal = (COGS × Qty) + Margin + CoF ({effectiveTopDays}d TOP).
                   </p>
                 </div>
                 <span className="text-xs font-mono text-slate-700 tabular-nums">
@@ -274,6 +414,9 @@ export function QuotationPreviewModal({
                     item.pricingStatus === 'Pending Pricing' ||
                     item.pricingStatus === 'Unable to Quote / Delayed';
                   const isChecked = selectedIds.includes(item.id);
+                  const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+                  const minMargin = getMinMarginPercent(item.category);
+                  const isBelowMin = (item.markupPercent ?? 0) < minMargin;
 
                   return (
                     <div
@@ -309,9 +452,17 @@ export function QuotationPreviewModal({
                                 Already Quoted ({item.quotedBatchNumber})
                               </span>
                             )}
+                            {isBelowMin && (
+                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md border bg-amber-50 text-amber-800 border-amber-200">
+                                Below Min {minMargin}%
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            {item.category} · PIC: {item.assignedPicName} · Qty: {item.quantity}
+                            {item.category} · PIC: {item.assignedPicName} · Qty: {item.quantity} · CoF:{' '}
+                            <span className="font-mono font-semibold text-slate-700">
+                              {cofPct}%
+                            </span>
                             {item.pricingStatus === 'Unable to Quote / Delayed' &&
                               item.delayedReason &&
                               ` · Reason: ${item.delayedReason}`}
@@ -333,7 +484,7 @@ export function QuotationPreviewModal({
                               type="number"
                               step="0.5"
                               disabled={!isChecked}
-                              value={item.markupPercent ?? 15}
+                              value={item.markupPercent ?? minMargin}
                               onChange={(e) =>
                                 handleMarkupChange(item.id, Number.parseFloat(e.target.value))
                               }
@@ -341,7 +492,7 @@ export function QuotationPreviewModal({
                             />
                           </div>
                           <div>
-                            <div className="text-[10px] text-slate-400">Selling Price (IDR)</div>
+                            <div className="text-[10px] text-slate-400">Unit Sell (Incl. CoF)</div>
                             <input
                               type="number"
                               min={0}
@@ -366,6 +517,47 @@ export function QuotationPreviewModal({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Optional Other Costs (Biaya Lain-Lain) */}
+              <div className="px-4 py-3.5 bg-slate-50 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <div className="sm:col-span-4">
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Biaya Lain-Lain / Other Costs (IDR)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50000}
+                    value={otherCostIdr}
+                    onChange={(e) => {
+                      const val = Number.parseFloat(e.target.value);
+                      setOtherCostIdr(Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0);
+                      setValidationError('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div className="sm:col-span-8">
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Keterangan Biaya Lain-Lain{' '}
+                    {otherCostIdr > 0 ? (
+                      <span className="text-rose-600">* (Required when Other Cost &gt; 0)</span>
+                    ) : (
+                      <span className="text-slate-400">(Optional)</span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    value={otherCostDescription}
+                    onChange={(e) => {
+                      setOtherCostDescription(e.target.value);
+                      setValidationError('');
+                    }}
+                    placeholder="e.g., Special Packaging, Installation Service, Insurance..."
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
               </div>
             </section>
           )}
@@ -413,6 +605,12 @@ export function QuotationPreviewModal({
                     Issue Date:{' '}
                     <span className="font-mono">{formatDisplayDate(getTodayIsoDate())}</span>
                   </div>
+                  <div className="text-xs text-slate-600">
+                    Terms of Payment:{' '}
+                    <span className="font-mono font-medium text-slate-900">
+                      TOP {effectiveTopDays} Days
+                    </span>
+                  </div>
                   {earliestValidity && (
                     <div className="text-xs text-slate-600">
                       Valid Until:{' '}
@@ -448,7 +646,7 @@ export function QuotationPreviewModal({
                 </div>
               </div>
 
-              {/* Pricing Line Items Table (ONLY selected items) */}
+              {/* Pricing Line Items Table (Internal COGS / Margin / CoF hidden in Print) */}
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -456,18 +654,36 @@ export function QuotationPreviewModal({
                       <th className="py-2.5 px-3 w-10">#</th>
                       <th className="py-2.5 px-3">Item Description & Specification</th>
                       <th className="py-2.5 px-3 text-right w-16">Qty</th>
-                      <th className="py-2.5 px-3 text-right w-36 no-print">Internal COGS</th>
-                      <th className="py-2.5 px-3 text-right w-24 no-print">Margin %</th>
+                      <th className="py-2.5 px-3 text-right w-32 no-print">Internal COGS</th>
+                      <th className="py-2.5 px-3 text-right w-20 no-print">Margin %</th>
+                      <th className="py-2.5 px-3 text-right w-20 no-print">CoF %</th>
                       <th className="py-2.5 px-3 text-right w-36">Unit Price (Excl. PPN)</th>
-                      <th className="py-2.5 px-3 text-right w-28">Shipping</th>
+                      <th className="py-2.5 px-3 text-right w-32">Shipping</th>
                       <th className="py-2.5 px-3 text-right w-40">Line Total (Excl. PPN)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-xs">
                     {selectedItems.map((item, idx) => {
-                      const unitSell = item.sellingPriceIdr || 0;
-                      const shipCost = item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
-                      const lineTotal = unitSell * item.quantity + shipCost;
+                      const cofPct =
+                        item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+                      const marginPct = item.markupPercent ?? item.requestedMarginPercent ?? 0;
+                      const isDropship = isItemDropshipOrNonPhysical(item);
+                      const shipCost = isDropship
+                        ? 0
+                        : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+                      const breakdown = computeLinePricing({
+                        cogsIdr: item.cogsIdr || 0,
+                        quantity: item.quantity || 1,
+                        marginPercent: marginPct,
+                        cofPercent: cofPct,
+                        shippingCostIdr: shipCost,
+                      });
+                      const unitSell = item.sellingPriceIdr || breakdown.unitSellingPrice;
+                      const lineTotal =
+                        item.finalLineTotalIdr && item.finalLineTotalIdr > 0
+                          ? item.finalLineTotalIdr
+                          : breakdown.lineTotalWithShipping;
+
                       return (
                         <tr key={item.id} className="align-top">
                           <td className="py-3 px-3 font-mono text-slate-500 tabular-nums">
@@ -497,12 +713,15 @@ export function QuotationPreviewModal({
                             <input
                               type="number"
                               step="0.5"
-                              value={item.markupPercent ?? 15}
+                              value={marginPct}
                               onChange={(e) =>
                                 handleMarkupChange(item.id, Number.parseFloat(e.target.value))
                               }
                               className="w-16 text-right rounded border border-slate-300 px-1.5 py-1 text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                             />
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-slate-600 tabular-nums no-print">
+                            {cofPct}%
                           </td>
                           <td className="py-3 px-3 text-right font-mono tabular-nums">
                             <span className="hidden print:inline font-medium text-slate-900">
@@ -525,8 +744,8 @@ export function QuotationPreviewModal({
                           <td className="py-3 px-3 text-right font-mono text-slate-700 tabular-nums">
                             {shipCost > 0
                               ? formatIdr(shipCost)
-                              : item.shippingType === 'DIRECT_DROPSHIP'
-                              ? 'Included'
+                              : item.isDropship || item.shippingType === 'DIRECT_DROPSHIP'
+                              ? 'Rp 0 - Dropship'
                               : 'Rp 0'}
                           </td>
                           <td className="py-3 px-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
@@ -539,36 +758,84 @@ export function QuotationPreviewModal({
                 </table>
               </div>
 
-              {/* Totals & Internal Margin Preview */}
-              <div className="flex flex-col sm:flex-row justify-between gap-6 items-start">
+              {/* Totals & Internal Margin/CoF Breakdown */}
+              <div className="flex flex-col lg:flex-row justify-between gap-6 items-start">
                 <div className="text-xs text-slate-600 space-y-1.5 max-w-md">
                   <div className="font-semibold text-slate-900">Commercial Terms & Conditions</div>
                   <p>1. All prices quoted in Indonesian Rupiah (IDR).</p>
                   <p>
                     {activePpnRate > 0
-                      ? `2. Line prices exclude PPN; prices include ${activePpnRate}% PPN as detailed above.`
+                      ? `2. Line prices exclude PPN; ${activePpnRate}% PPN is applied to the subtotal.`
                       : '2. Prices exclude PPN (0% PPN / Tax-Exempt status applies as detailed above).'}
                   </p>
-                  <p>3. Delivery schedule and warranty follow manufacturer SLA noted per line item.</p>
+                  <p>3. Terms of Payment: TOP {effectiveTopDays} Days from invoice receipt.</p>
+                  <p>4. Delivery schedule and warranty follow manufacturer SLA noted per line item.</p>
                   <p>
-                    4. Purchase Order (PO) to be addressed to PT BFBPerjuangan Teknologi Nusantara.
+                    5. Purchase Order (PO) to be addressed to PT BFBPerjuangan Teknologi Nusantara.
                   </p>
 
-                  <div className="mt-4 pt-3 border-t border-slate-200 text-[11px] text-slate-500 no-print">
-                    Internal Margin Summary (this batch): Total COGS{' '}
-                    <span className="font-mono text-slate-700">{formatIdr(totalCogs)}</span> · Est.
-                    Gross Profit{' '}
-                    <span className="font-mono font-semibold text-emerald-700">
-                      {formatIdr(estimatedGrossMargin)}
-                    </span>
+                  {/* Internal Margin & CoF Breakdown (NO-PRINT) */}
+                  <div className="mt-4 pt-3 border-t border-slate-200 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1 text-[11px] text-slate-600 no-print">
+                    <div className="font-semibold text-slate-800">
+                      Internal Profitability & Cost Breakdown (Not Shown on Customer PDF)
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Total Base COGS:</span>
+                      <span className="font-mono text-slate-900 tabular-nums">
+                        {formatIdr(financials.totalCogs)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Total Net Margin:</span>
+                      <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                        {formatIdr(financials.totalMargin)} (
+                        {financials.totalCogs > 0
+                          ? `${((financials.totalMargin / financials.totalCogs) * 100).toFixed(2)}%`
+                          : '0%'}
+                        )
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Total CoF (TOP {effectiveTopDays}d):</span>
+                      <span className="font-mono font-semibold text-amber-700 tabular-nums">
+                        {formatIdr(financials.totalCof)}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                <div className="w-full sm:w-84 border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50">
+                <div className="w-full lg:w-96 border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50">
                   <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>Subtotal (Exclude PPN)</span>
+                    <span>Items Subtotal (Excl. PPN)</span>
                     <span className="font-mono font-medium text-slate-900 tabular-nums">
-                      {formatIdr(subtotal)}
+                      {formatIdr(financials.itemsSellingSubtotal)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>Shipping / Freight</span>
+                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                      {financials.totalShipping > 0
+                        ? formatIdr(financials.totalShipping)
+                        : financials.hasWarehouseItem
+                        ? 'Rp 0'
+                        : 'Rp 0 - Dropship'}
+                    </span>
+                  </div>
+                  {financials.normalizedOtherCost > 0 && (
+                    <div className="flex items-start justify-between gap-2 text-xs text-slate-600">
+                      <span className="min-w-0">
+                        Biaya Lain-Lain
+                        {otherCostDescription.trim() ? ` (${otherCostDescription.trim()})` : ''}
+                      </span>
+                      <span className="font-mono font-medium text-slate-900 tabular-nums shrink-0">
+                        {formatIdr(financials.normalizedOtherCost)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs text-slate-700 font-medium">
+                    <span>Total Subtotal (Exclude PPN)</span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {formatIdr(financials.subtotalExclPpn)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-600">
@@ -576,13 +843,13 @@ export function QuotationPreviewModal({
                       {activePpnRate > 0 ? `PPN (${activePpnRate}%)` : 'PPN (0% - Tax Exempt)'}
                     </span>
                     <span className="font-mono font-medium text-slate-900 tabular-nums">
-                      {formatIdr(ppnAmount)}
+                      {formatIdr(financials.ppnAmount)}
                     </span>
                   </div>
                   <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between text-sm font-display font-bold text-slate-900">
                     <span>Grand Total (Include PPN)</span>
                     <span className="font-mono text-blue-700 tabular-nums">
-                      {formatIdr(grandTotal)}
+                      {formatIdr(financials.grandTotal)}
                     </span>
                   </div>
                 </div>
@@ -594,3 +861,4 @@ export function QuotationPreviewModal({
     </div>
   );
 }
+

@@ -98,6 +98,7 @@ const QUICK_STATUS_BUTTONS: Array<{ value: UnifiedStatusFilter; label: string }>
   { value: 'Waiting Sales Admin', label: 'Waiting Sales Admin' },
   { value: 'Quotation In Progress', label: 'Quotation In Progress' },
   { value: 'On-Going Negotiation', label: 'On-Going Negotiation' },
+  { value: 'Re-Negotiation (Product Review)', label: 'Re-Negotiation' },
   { value: 'Win', label: 'Win' },
   { value: 'Loss', label: 'Loss' },
 ];

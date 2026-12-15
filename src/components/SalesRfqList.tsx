@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Download, Eye, FileDown, Search } from 'lucide-react';
+import { Clock, Copy, Download, Eye, FileDown, Search } from 'lucide-react';
 import { usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import { AppUser, RFQ } from '../types/rfq';
 import {
@@ -23,6 +23,7 @@ interface SalesRfqListProps {
   onChangeStatusFilter: (filter: UnifiedStatusFilter) => void;
   onSelectRfq: (rfq: RFQ) => void;
   onJumpToCreate: () => void;
+  onRepeatOrder?: (rfq: RFQ) => void;
   onOpenExport?: () => void;
 }
 
@@ -35,6 +36,7 @@ const QUICK_FILTER_BUTTONS: Array<{ value: UnifiedStatusFilter; label: string }>
   { value: 'Waiting Sales Admin', label: 'Waiting Sales Admin' },
   { value: 'Quotation In Progress', label: 'Quotation In Progress' },
   { value: 'On-Going Negotiation', label: 'Quotation Ready / Negotiation' },
+  { value: 'Re-Negotiation (Product Review)', label: 'Re-Negotiation' },
   { value: 'Win', label: 'Win' },
   { value: 'Loss', label: 'Loss' },
 ];
@@ -48,6 +50,7 @@ export function SalesRfqList({
   onChangeStatusFilter,
   onSelectRfq,
   onJumpToCreate,
+  onRepeatOrder,
   onOpenExport,
 }: SalesRfqListProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -266,19 +269,28 @@ export function SalesRfqList({
                       <div className="font-medium text-slate-900 text-xs sm:text-sm line-clamp-1">
                         {rfq.title}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                        {rfq.items.length} item{rfq.items.length === 1 ? '' : 's'}
-                        {pricedCount > 0 ? ` · ${pricedCount} Priced` : ''}
-                        {quotedCount > 0 ? ` · ${quotedCount} Quoted` : ''}
-                        {pendingCount > 0 ? ` · ${pendingCount} Pending` : ''}
-                        {rfq.quotations.length > 0 ? ` · ${rfq.quotations.length} Batch` : ''}
+                      <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {rfq.items.length} item{rfq.items.length === 1 ? '' : 's'}
+                          {pricedCount > 0 ? ` · ${pricedCount} Priced` : ''}
+                          {quotedCount > 0 ? ` · ${quotedCount} Quoted` : ''}
+                          {pendingCount > 0 ? ` · ${pendingCount} Pending` : ''}
+                          {rfq.quotations.length > 0 ? ` · ${rfq.quotations.length} Batch` : ''}
+                        </span>
+                        {rfq.parentRfqId && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded border bg-indigo-50 text-indigo-700 border-indigo-200">
+                            Repeat
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-4">
                       <div className="text-xs font-medium text-slate-900 whitespace-nowrap">
                         {rfq.customerName}
                       </div>
-                      <div className="text-[11px] text-slate-500 font-mono">{rfq.customerId}</div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {rfq.customerId} · TOP {rfq.topDays ?? 30}d
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-xs font-mono text-slate-600 whitespace-nowrap tabular-nums">
                       {formatDisplayDate(rfq.createdDate)}
@@ -312,6 +324,23 @@ export function SalesRfqList({
                             <span>Download PDF</span>
                           </button>
                         )}
+                        {onRepeatOrder &&
+                          (rfq.quotations.length > 0 ||
+                            rfq.status === 'Win' ||
+                            rfq.status === 'Loss') && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRepeatOrder(rfq);
+                              }}
+                              title="Duplicate this RFQ as a Repeat Order with a new RFQ number"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-medium text-indigo-700 cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Repeat Order</span>
+                            </button>
+                          )}
                         <button
                           type="button"
                           onClick={(e) => {

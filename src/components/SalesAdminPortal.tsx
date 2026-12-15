@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Calculator,
   CheckCircle2,
   Download,
+  Eye,
   FileDown,
   Inbox,
   Package,
@@ -13,12 +15,17 @@ import { useClientPagination } from '../hooks/usePaginatedRfqs';
 import { AppUser, QuotationBatch, QuotationRequest, RFQ, RfqItem } from '../types/rfq';
 import {
   calculateChargeableWeightKg,
+  calculateCofPercent,
   calculateVolumetricWeightKg,
+  computeLinePricing,
   formatCompactTimestamp,
   formatDisplayDate,
   formatIdr,
+  getMinMarginPercent,
+  isItemDropshipOrNonPhysical,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
+import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPreviewModal';
 import { ReferenceImageLink } from './ReferenceImageModal';
 import { ShippingTypeBadge, StatusBadge } from './StatusBadge';
 import { TablePagination } from './TablePagination';
@@ -42,6 +49,10 @@ interface SalesAdminPortalProps {
     ppnRate: number;
     subtotalIdr: number;
     shippingTotalIdr: number;
+    otherCostIdr: number;
+    otherCostDescription: string;
+    cofTotalIdr: number;
+    marginTotalIdr: number;
     ppnIdr: number;
     totalIdr: number;
   }) => { rfq: RFQ; batch: QuotationBatch } | null;
@@ -178,6 +189,10 @@ export function SalesAdminPortal({
 
   const [itemDrafts, setItemDrafts] = useState<Record<string, BuilderItemDraft>>({});
   const [ppnRate, setPpnRate] = useState<number>(11);
+  const [otherCostIdr, setOtherCostIdr] = useState<number>(0);
+  const [otherCostDescription, setOtherCostDescription] = useState<string>('');
+  const [otherCostError, setOtherCostError] = useState<string>('');
+  const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
   const [publishNotice, setPublishNotice] = useState<string>('');
 
   // Initialize drafts whenever activeBuilderTarget changes
@@ -191,19 +206,25 @@ export function SalesAdminPortal({
       const cfg = request.itemConfigs.find((c) => c.itemId === item.id);
       const cogs = item.cogsIdr || 0;
       const marginPct =
-        cfg?.requestedMarginPercent ?? item.requestedMarginPercent ?? item.markupPercent ?? 15;
-      const targetAmt = cfg?.targetMarginAmountIdr ?? item.targetMarginAmountIdr;
-      const unitMargin =
-        targetAmt !== undefined ? targetAmt : Math.round(cogs * (marginPct / 100));
-      const computedPct =
-        cogs > 0 ? Number(((unitMargin / cogs) * 100).toFixed(2)) : marginPct;
-      const unitSell = cogs + unitMargin;
-      const needsShipping = !item.isNonPhysical && item.shippingType === 'VIA_WAREHOUSE';
+        cfg?.requestedMarginPercent ??
+        item.requestedMarginPercent ??
+        item.markupPercent ??
+        getMinMarginPercent(item.category);
+      const cofPct = item.cofPercent ?? calculateCofPercent(rfq.topDays, item.category);
+      const breakdown = computeLinePricing({
+        cogsIdr: cogs,
+        quantity: item.quantity || 1,
+        marginPercent: marginPct,
+        cofPercent: cofPct,
+      });
+      const unitMargin = Math.round(cogs * (marginPct / 100));
+      const needsShipping =
+        !isItemDropshipOrNonPhysical(item) && item.shippingType === 'VIA_WAREHOUSE';
 
       nextDrafts[item.id] = {
-        marginPercent: computedPct,
+        marginPercent: marginPct,
         unitMarginIdr: unitMargin,
-        unitSellingPriceIdr: unitSell,
+        unitSellingPriceIdr: breakdown.unitSellingPrice,
         shippingRatePerKgIdr: needsShipping ? item.shippingRatePerKgIdr ?? 15000 : 0,
         useManualShippingOverride: Boolean(item.shippingManualOverride),
         manualShippingCostIdr: needsShipping ? item.shippingCostTotalIdr ?? 0 : 0,
@@ -212,6 +233,10 @@ export function SalesAdminPortal({
 
     setItemDrafts(nextDrafts);
     setPpnRate(request.includeTaxPpn ? 11 : 0);
+    setOtherCostIdr(request.otherCostIdr ?? rfq.otherCostIdr ?? 0);
+    setOtherCostDescription(request.otherCostDescription ?? rfq.otherCostDescription ?? '');
+    setOtherCostError('');
+    setShowPreviewModal(false);
     setPublishNotice('');
   }, [activeBuilderTarget?.request.id]);
 
@@ -229,15 +254,22 @@ export function SalesAdminPortal({
   const handleDraftMarginPctChange = (item: RfqItem, pct: number) => {
     const safePct = Number.isFinite(pct) ? Math.max(0, pct) : 0;
     const cogs = item.cogsIdr || 0;
+    const topDays = activeBuilderTarget?.rfq.topDays;
+    const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+    const breakdown = computeLinePricing({
+      cogsIdr: cogs,
+      quantity: item.quantity || 1,
+      marginPercent: safePct,
+      cofPercent: cofPct,
+    });
     const unitMargin = Math.round(cogs * (safePct / 100));
-    const newSell = cogs + unitMargin;
     setItemDrafts((prev) => ({
       ...prev,
       [item.id]: {
         ...prev[item.id],
         marginPercent: safePct,
         unitMarginIdr: unitMargin,
-        unitSellingPriceIdr: newSell,
+        unitSellingPriceIdr: breakdown.unitSellingPrice,
       },
     }));
   };
@@ -245,15 +277,22 @@ export function SalesAdminPortal({
   const handleDraftUnitMarginChange = (item: RfqItem, marginIdr: number) => {
     const safeMargin = Math.max(0, Math.round(marginIdr) || 0);
     const cogs = item.cogsIdr || 0;
-    const newSell = cogs + safeMargin;
     const computedPct =
       cogs > 0 ? Number(((safeMargin / cogs) * 100).toFixed(2)) : 0;
+    const topDays = activeBuilderTarget?.rfq.topDays;
+    const cofPct = item.cofPercent ?? calculateCofPercent(topDays, item.category);
+    const breakdown = computeLinePricing({
+      cogsIdr: cogs,
+      quantity: item.quantity || 1,
+      marginPercent: computedPct,
+      cofPercent: cofPct,
+    });
     setItemDrafts((prev) => ({
       ...prev,
       [item.id]: {
         ...prev[item.id],
         unitMarginIdr: safeMargin,
-        unitSellingPriceIdr: newSell,
+        unitSellingPriceIdr: breakdown.unitSellingPrice,
         marginPercent: computedPct,
       },
     }));
@@ -418,8 +457,12 @@ export function SalesAdminPortal({
                   {incomingPagination.paginatedItems.map(({ rfq, request }) => {
                     const reqItems = rfq.items.filter((i) => request.itemIds.includes(i.id));
                     const warehouseCount = reqItems.filter(
-                      (i) => !i.isNonPhysical && i.shippingType === 'VIA_WAREHOUSE',
+                      (i) => !isItemDropshipOrNonPhysical(i) && i.shippingType === 'VIA_WAREHOUSE',
                     ).length;
+                    const needsCalcBadge =
+                      warehouseCount > 0 ||
+                      Boolean(request.needsShippingCalc) ||
+                      Boolean(rfq.needsShippingCalc);
                     const isWaiting = request.status === 'Waiting Sales Admin';
 
                     return (
@@ -434,11 +477,20 @@ export function SalesAdminPortal({
                         </td>
                         <td className="py-3 px-4">
                           <div className="font-medium text-slate-900 line-clamp-1">{rfq.title}</div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                            {reqItems.length} item{reqItems.length === 1 ? '' : 's'}
-                            {warehouseCount > 0
-                              ? ` · ${warehouseCount} Via Warehouse (Shipping Calc)`
-                              : ' · Dropship / Non-Physical only'}
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {needsCalcBadge ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border bg-amber-50 text-amber-900 border-amber-300">
+                                <Truck className="w-3 h-3" />
+                                <span>Needs Shipping &amp; Other Cost Calculation</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded border bg-emerald-50 text-emerald-800 border-emerald-200">
+                                Dropship / Non-Physical only
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-500 tabular-nums">
+                              {reqItems.length} item{reqItems.length === 1 ? '' : 's'}
+                            </span>
                           </div>
                           {rfq.referenceImageName && rfq.referenceImageUrl && (
                             <div className="mt-1">
@@ -453,7 +505,7 @@ export function SalesAdminPortal({
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="font-medium text-slate-900">{rfq.customerName}</div>
                           <div className="text-[11px] font-mono text-slate-500">
-                            {rfq.customerId}
+                            {rfq.customerId} · TOP {rfq.topDays ?? 30}d
                           </div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -580,22 +632,36 @@ export function SalesAdminPortal({
       )
     : [];
 
+  const effectiveTopDays = activeBuilderTarget?.rfq.topDays ?? 30;
   let itemsSellingSubtotal = 0;
   let totalShippingCost = 0;
+  let totalCofIdr = 0;
+  let totalMarginIdr = 0;
+  let hasAnyWarehouseItem = false;
 
   const computedRows = builderItems.map((item) => {
     const cogs = item.cogsIdr || 0;
-    const defaultPct = item.requestedMarginPercent ?? 15;
-    const defaultMargin = Math.round(cogs * (defaultPct / 100));
+    const defaultPct =
+      item.requestedMarginPercent ?? item.markupPercent ?? getMinMarginPercent(item.category);
+    const cofPct = item.cofPercent ?? calculateCofPercent(effectiveTopDays, item.category);
+    const defaultBreakdown = computeLinePricing({
+      cogsIdr: cogs,
+      quantity: item.quantity || 1,
+      marginPercent: defaultPct,
+      cofPercent: cofPct,
+    });
     const draft = itemDrafts[item.id] ?? {
       marginPercent: defaultPct,
-      unitMarginIdr: defaultMargin,
-      unitSellingPriceIdr: cogs + defaultMargin,
+      unitMarginIdr: Math.round(cogs * (defaultPct / 100)),
+      unitSellingPriceIdr: defaultBreakdown.unitSellingPrice,
       shippingRatePerKgIdr: 0,
       useManualShippingOverride: false,
       manualShippingCostIdr: 0,
     };
-    const isWarehouse = !item.isNonPhysical && item.shippingType === 'VIA_WAREHOUSE';
+    const isWarehouse =
+      !isItemDropshipOrNonPhysical(item) && item.shippingType === 'VIA_WAREHOUSE';
+    if (isWarehouse) hasAnyWarehouseItem = true;
+
     const volumetricWeightUnit = isWarehouse
       ? calculateVolumetricWeightKg(item.lengthCm, item.widthCm, item.heightCm)
       : 0;
@@ -609,13 +675,18 @@ export function SalesAdminPortal({
         : rateCalculatedShipping
       : 0;
 
-    const unitMarginAmount = draft.unitMarginIdr;
-    const unitSellingPriceExclPpn = cogs + unitMarginAmount;
-    const itemsLineTotal = unitSellingPriceExclPpn * item.quantity;
-    const finalLineTotal = itemsLineTotal + itemShippingCost;
+    const breakdown = computeLinePricing({
+      cogsIdr: cogs,
+      quantity: item.quantity || 1,
+      marginPercent: draft.marginPercent,
+      cofPercent: cofPct,
+      shippingCostIdr: itemShippingCost,
+    });
 
-    itemsSellingSubtotal += itemsLineTotal;
+    itemsSellingSubtotal += breakdown.itemSellingSubtotal;
     totalShippingCost += itemShippingCost;
+    totalCofIdr += breakdown.cofAmount;
+    totalMarginIdr += breakdown.marginAmount;
 
     return {
       item,
@@ -625,52 +696,155 @@ export function SalesAdminPortal({
       chargeableWeightTotal,
       rateCalculatedShipping,
       itemShippingCost,
-      unitMarginAmount,
-      unitSellingPriceExclPpn,
-      itemsLineTotal,
-      finalLineTotal,
+      cofPct,
+      breakdown,
+      unitMarginAmount: draft.unitMarginIdr,
+      unitSellingPriceExclPpn: breakdown.unitSellingPrice,
+      itemsLineTotal: breakdown.itemSellingSubtotal,
+      finalLineTotal: breakdown.lineTotalWithShipping,
     };
   });
 
-  const combinedSubtotalExclPpn = itemsSellingSubtotal + totalShippingCost;
+  const normalizedOtherCostIdr = Math.max(0, Math.round(otherCostIdr || 0));
+  const combinedSubtotalExclPpn =
+    itemsSellingSubtotal + totalShippingCost + normalizedOtherCostIdr;
   const normalizedPpnRate = Number.isFinite(ppnRate) ? Math.max(0, ppnRate) : 0;
   const includeTaxPpn = normalizedPpnRate > 0;
   const ppnAmount = Math.round(combinedSubtotalExclPpn * (normalizedPpnRate / 100));
   const grandTotalInclPpn = combinedSubtotalExclPpn + ppnAmount;
 
-  const handlePublishAndDownload = () => {
-    if (!activeBuilderTarget) return;
+  const buildUpdatedItemsFromDraft = (overrideItems?: RfqItem[]): RfqItem[] => {
+    if (!activeBuilderTarget) return [];
     const { rfq, request } = activeBuilderTarget;
-
-    const updatedItems = rfq.items.map((item) => {
+    return rfq.items.map((item) => {
+      const override = overrideItems?.find((o) => o.id === item.id);
       const row = computedRows.find((r) => r.item.id === item.id);
-      if (!row) return item;
+      if (!row && !override) return item;
+      const effectiveItem = override ?? item;
+      const marginPct = override
+        ? override.markupPercent ?? row?.draft.marginPercent ?? 0
+        : row!.draft.marginPercent;
+      const cofPct =
+        override?.cofPercent ??
+        row?.cofPct ??
+        calculateCofPercent(effectiveTopDays, effectiveItem.category);
+      const isWare =
+        !isItemDropshipOrNonPhysical(effectiveItem) &&
+        effectiveItem.shippingType === 'VIA_WAREHOUSE';
+      const shipCost = row
+        ? row.itemShippingCost
+        : effectiveItem.shippingCostTotalIdr ?? effectiveItem.shipping_cost ?? 0;
+      const calc = computeLinePricing({
+        cogsIdr: effectiveItem.cogsIdr || 0,
+        quantity: effectiveItem.quantity || 1,
+        marginPercent: marginPct,
+        cofPercent: cofPct,
+        shippingCostIdr: isWare ? shipCost : 0,
+      });
       return {
-        ...item,
-        markupPercent: row.draft.marginPercent,
-        targetMarginAmountIdr: row.unitMarginAmount,
-        sellingPriceIdr: row.unitSellingPriceExclPpn,
-        shippingRatePerKgIdr: row.isWarehouse ? row.draft.shippingRatePerKgIdr : 0,
-        shippingManualOverride: row.isWarehouse ? row.draft.useManualShippingOverride : false,
-        chargeableWeightKg: row.isWarehouse ? Number(row.chargeableWeightTotal.toFixed(2)) : 0,
-        shippingCostTotalIdr: row.itemShippingCost,
-        shipping_cost: row.itemShippingCost,
-        finalLineTotalIdr: row.finalLineTotal,
+        ...effectiveItem,
+        markupPercent: marginPct,
+        targetMarginAmountIdr: Math.round((effectiveItem.cogsIdr || 0) * (marginPct / 100)),
+        marginAmountIdr: calc.marginAmount,
+        cofPercent: cofPct,
+        cofAmountIdr: calc.cofAmount,
+        sellingPriceIdr: calc.unitSellingPrice,
+        shippingRatePerKgIdr: isWare ? row?.draft.shippingRatePerKgIdr ?? 0 : 0,
+        shippingManualOverride: isWare ? row?.draft.useManualShippingOverride ?? false : false,
+        chargeableWeightKg:
+          isWare && row ? Number(row.chargeableWeightTotal.toFixed(2)) : 0,
+        shippingCostTotalIdr: isWare ? shipCost : 0,
+        shipping_cost: isWare ? shipCost : 0,
+        finalLineTotalIdr: calc.lineTotalWithShipping,
         pricingStatus: 'Quoted' as const,
         quotedBatchNumber: request.quotationNumber,
       };
     });
+  };
+
+  const validateBeforeProceed = (): boolean => {
+    setOtherCostError('');
+    if (normalizedOtherCostIdr > 0 && !otherCostDescription.trim()) {
+      setOtherCostError(
+        'Keterangan Biaya Lain-Lain is mandatory whenever Biaya Lain-Lain > Rp 0.',
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const handleOpenPreviewModal = () => {
+    if (!validateBeforeProceed()) return;
+    setShowPreviewModal(true);
+  };
+
+  const handlePublishAndDownload = (
+    overrideItems?: RfqItem[],
+    overrideIncludePpn?: boolean,
+    overrideMeta?: QuotationBatchExtraMeta,
+  ) => {
+    if (!activeBuilderTarget) return;
+    const { rfq, request } = activeBuilderTarget;
+    const effectiveOtherCost =
+      overrideMeta !== undefined ? overrideMeta.otherCostIdr : normalizedOtherCostIdr;
+    const effectiveOtherDesc =
+      overrideMeta !== undefined
+        ? overrideMeta.otherCostDescription
+        : normalizedOtherCostIdr > 0
+        ? otherCostDescription.trim()
+        : '';
+
+    if (effectiveOtherCost > 0 && !effectiveOtherDesc.trim()) {
+      setOtherCostError(
+        'Keterangan Biaya Lain-Lain is mandatory whenever Biaya Lain-Lain > Rp 0.',
+      );
+      return;
+    }
+
+    const updatedItems = buildUpdatedItemsFromDraft(overrideItems);
+    const reqItems = updatedItems.filter((i) => request.itemIds.includes(i.id));
+    const itemsSellSum = reqItems.reduce((sum, i) => {
+      const ship = isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0;
+      const line = i.finalLineTotalIdr ?? (i.sellingPriceIdr || 0) * i.quantity + ship;
+      return sum + Math.max(0, line - ship);
+    }, 0);
+    const shipSum = reqItems.reduce(
+      (sum, i) => sum + (isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0),
+      0,
+    );
+    const cofSum =
+      overrideMeta?.cofTotalIdr ??
+      reqItems.reduce((sum, i) => sum + (i.cofAmountIdr || 0), 0);
+    const marginSum =
+      overrideMeta?.marginTotalIdr ??
+      reqItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
+    const effPpnRate =
+      overrideIncludePpn !== undefined
+        ? overrideIncludePpn
+          ? normalizedPpnRate > 0
+            ? normalizedPpnRate
+            : 11
+          : 0
+        : normalizedPpnRate;
+    const effIncludePpn = effPpnRate > 0;
+    const effSubtotal = itemsSellSum + shipSum + effectiveOtherCost;
+    const effPpn = Math.round(effSubtotal * (effPpnRate / 100));
+    const effTotal = effSubtotal + effPpn;
 
     const result = onPublishQuotation({
       rfqId: rfq.id,
       requestId: request.id,
       updatedItems,
-      includeTaxPpn,
-      ppnRate: normalizedPpnRate,
-      subtotalIdr: combinedSubtotalExclPpn,
-      shippingTotalIdr: totalShippingCost,
-      ppnIdr: ppnAmount,
-      totalIdr: grandTotalInclPpn,
+      includeTaxPpn: effIncludePpn,
+      ppnRate: effPpnRate,
+      subtotalIdr: effSubtotal,
+      shippingTotalIdr: shipSum,
+      otherCostIdr: effectiveOtherCost,
+      otherCostDescription: effectiveOtherDesc,
+      cofTotalIdr: cofSum,
+      marginTotalIdr: marginSum,
+      ppnIdr: effPpn,
+      totalIdr: effTotal,
     });
 
     if (result) {
@@ -678,9 +852,36 @@ export function SalesAdminPortal({
       setPublishNotice(
         `Published ${result.batch.quotationNumber} (${formatIdr(result.batch.totalIdr)}) and notified ${result.rfq.salesName}.`,
       );
+      setShowPreviewModal(false);
       onSelectRequestId(null);
     }
   };
+
+  const previewDraftRfq: RFQ | null = activeBuilderTarget
+    ? {
+        ...activeBuilderTarget.rfq,
+        includeTaxPpn,
+        otherCostIdr: normalizedOtherCostIdr,
+        otherCostDescription:
+          normalizedOtherCostIdr > 0 ? otherCostDescription.trim() : '',
+        items: activeBuilderTarget.rfq.items.map((item) => {
+          const row = computedRows.find((r) => r.item.id === item.id);
+          if (!row) return item;
+          return {
+            ...item,
+            pricingStatus: 'Priced',
+            markupPercent: row.draft.marginPercent,
+            cofPercent: row.cofPct,
+            cofAmountIdr: row.breakdown.cofAmount,
+            marginAmountIdr: row.breakdown.marginAmount,
+            sellingPriceIdr: row.unitSellingPriceExclPpn,
+            shippingCostTotalIdr: row.itemShippingCost,
+            shipping_cost: row.itemShippingCost,
+            finalLineTotalIdr: row.finalLineTotal,
+          };
+        }),
+      }
+    : null;
 
   return (
     <div className="space-y-6">
@@ -753,6 +954,9 @@ export function SalesAdminPortal({
                   </span>
                   <span className="font-mono text-xs text-slate-500">
                     {activeBuilderTarget.rfq.rfqNumber}
+                  </span>
+                  <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-medium border rounded bg-slate-100 text-slate-800 border-slate-300">
+                    TOP {effectiveTopDays} Days
                   </span>
                   <StatusBadge status={activeBuilderTarget.request.status} />
                 </div>
@@ -863,20 +1067,20 @@ export function SalesAdminPortal({
 
                     {/* Step A & Step B Grid */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                      {/* Step A: Base Selling Price (Exclude PPN) */}
+                      {/* Step A: Base Selling Price (Exclude PPN) with Net Margin + CoF */}
                       <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                           <div className="text-xs font-semibold text-slate-800">
-                            Step A — Base Selling Price (Excl. PPN)
+                            Step A — Margin &amp; CoF Selling Price (Excl. PPN)
                           </div>
                           <span className="text-[10px] font-mono text-slate-500">
-                            COGS: {formatIdr(item.cogsIdr)}
+                            Base: {formatIdr(row.breakdown.itemBaseTotal)}
                           </span>
                         </div>
                         <div className="grid grid-cols-2 gap-3">
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                              Margin (%)
+                              Margin (%) · Min {getMinMarginPercent(item.category)}%
                             </label>
                             <input
                               type="number"
@@ -912,8 +1116,32 @@ export function SalesAdminPortal({
                           </div>
                         </div>
 
+                        {draft.marginPercent < getMinMarginPercent(item.category) && (
+                          <div className="flex items-center gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                            <span>
+                              Margin below minimum {getMinMarginPercent(item.category)}%
+                              {item.marginBelowMinimum ? ' (Exception Flagged by Sales)' : ''}
+                            </span>
+                          </div>
+                        )}
+
                         <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 space-y-1">
-                          <div className="flex items-center justify-between text-xs">
+                          <div className="flex items-center justify-between text-[11px] text-slate-600">
+                            <span>Margin Amount ({draft.marginPercent}%):</span>
+                            <span className="font-mono font-medium text-emerald-700 tabular-nums">
+                              {formatIdr(row.breakdown.marginAmount)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-600">
+                            <span>
+                              CoF (TOP {effectiveTopDays}d · {row.cofPct}%):
+                            </span>
+                            <span className="font-mono font-medium text-amber-700 tabular-nums">
+                              {formatIdr(row.breakdown.cofAmount)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100">
                             <span className="text-slate-600 font-medium">
                               Unit Selling Price (Excl. PPN):
                             </span>
@@ -922,10 +1150,8 @@ export function SalesAdminPortal({
                             </span>
                           </div>
                           <div className="flex items-center justify-between text-[11px] text-slate-500">
-                            <span>
-                              COGS + Margin × {item.quantity} unit{item.quantity === 1 ? '' : 's'}
-                            </span>
-                            <span className="font-mono font-medium text-slate-800 tabular-nums">
+                            <span>Item Subtotal (Base + Margin + CoF)</span>
+                            <span className="font-mono font-semibold text-slate-800 tabular-nums">
                               {formatIdr(row.itemsLineTotal)}
                             </span>
                           </div>
@@ -941,7 +1167,7 @@ export function SalesAdminPortal({
                           </div>
                           {!isWarehouse && (
                             <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium border rounded-md bg-emerald-50 text-emerald-800 border-emerald-200">
-                              Dropship / Non-Physical (No Extra Shipping)
+                              Dropship / Non-Physical (Locked Rp 0)
                             </span>
                           )}
                         </div>
@@ -953,8 +1179,10 @@ export function SalesAdminPortal({
                                 ? 'Software / Non-Physical item requires no warehouse freight.'
                                 : 'Direct Dropship item includes vendor delivery in Unit COGS.'}
                             </span>
-                            <span className="font-mono font-bold text-slate-900 tabular-nums shrink-0 ml-3">
-                              Rp 0
+                            <span className="font-mono font-bold text-emerald-700 tabular-nums shrink-0 ml-3">
+                              {item.isNonPhysical || item.shippingType === 'NON_PHYSICAL'
+                                ? 'Rp 0'
+                                : 'Rp 0 - Dropship'}
                             </span>
                           </div>
                         ) : (
@@ -1073,8 +1301,10 @@ export function SalesAdminPortal({
                     {/* Step C: Line Item Subtotal (Exclude PPN) */}
                     <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="text-slate-500 font-mono">
-                        ({formatIdr(row.unitSellingPriceExclPpn)} Unit Sell × {item.quantity}) +{' '}
-                        {formatIdr(row.itemShippingCost)} Shipping
+                        {formatIdr(row.itemsLineTotal)} Items (Base + Margin + CoF) +{' '}
+                        {row.itemShippingCost > 0
+                          ? `${formatIdr(row.itemShippingCost)} Shipping`
+                          : 'Rp 0 Shipping'}
                       </span>
                       <div className="flex items-center gap-2">
                         <span className="text-slate-600 font-medium">
@@ -1090,20 +1320,77 @@ export function SalesAdminPortal({
               })}
             </div>
 
-            {/* Step D: Quotation Tax (PPN) & Grand Total Summary */}
+            {/* Step D: Other Costs (Biaya Lain-Lain), Tax (PPN) & Grand Total Summary */}
             <div className="pt-5 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Step D — Quotation Tax (PPN / VAT) Configuration
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Default 11% PPN applied on Total Subtotal (Excl. PPN). Set 0% for tax-exempt customers.
-                    </p>
+              <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    Step D — Other Costs (Biaya Lain-Lain) &amp; Tax (PPN)
                   </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Add optional miscellaneous costs with a mandatory description, and configure PPN (default 11%).
+                  </p>
                 </div>
 
+                {/* Biaya Lain-Lain Inputs */}
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="builder-other-cost"
+                        className="block text-[11px] font-medium text-slate-700 mb-1"
+                      >
+                        Biaya Lain-Lain (IDR)
+                      </label>
+                      <input
+                        id="builder-other-cost"
+                        type="number"
+                        min={0}
+                        step={50000}
+                        value={otherCostIdr}
+                        onChange={(e) => {
+                          const val = Number.parseFloat(e.target.value);
+                          setOtherCostIdr(
+                            Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0,
+                          );
+                          setOtherCostError('');
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono font-semibold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                    <div className="sm:col-span-7">
+                      <label
+                        htmlFor="builder-other-desc"
+                        className="block text-[11px] font-medium text-slate-700 mb-1"
+                      >
+                        Keterangan Biaya Lain-Lain{' '}
+                        {normalizedOtherCostIdr > 0 ? (
+                          <span className="text-rose-600">* (Required)</span>
+                        ) : (
+                          <span className="text-slate-400">(Optional)</span>
+                        )}
+                      </label>
+                      <input
+                        id="builder-other-desc"
+                        type="text"
+                        value={otherCostDescription}
+                        onChange={(e) => {
+                          setOtherCostDescription(e.target.value);
+                          setOtherCostError('');
+                        }}
+                        placeholder="e.g., Special Packaging, Installation Fee, Insurance..."
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                  </div>
+                  {otherCostError && (
+                    <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5">
+                      {otherCostError}
+                    </div>
+                  )}
+                </div>
+
+                {/* PPN Config */}
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="w-36">
                     <label
@@ -1157,18 +1444,17 @@ export function SalesAdminPortal({
                   <div className="flex items-center gap-1.5">
                     <Package className="w-3.5 h-3.5 text-slate-400" />
                     <span>
-                      Items Base:{' '}
-                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                        {formatIdr(itemsSellingSubtotal)}
+                      Total Margin:{' '}
+                      <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                        {formatIdr(totalMarginIdr)}
                       </span>
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <Truck className="w-3.5 h-3.5 text-slate-400" />
                     <span>
-                      Shipping Total:{' '}
-                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                        {formatIdr(totalShippingCost)}
+                      Total CoF ({effectiveTopDays}d):{' '}
+                      <span className="font-mono font-semibold text-amber-700 tabular-nums">
+                        {formatIdr(totalCofIdr)}
                       </span>
                     </span>
                   </div>
@@ -1178,6 +1464,33 @@ export function SalesAdminPortal({
               <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
                 <div className="space-y-2 text-xs">
                   <div className="flex items-center justify-between text-slate-600">
+                    <span>Subtotal Items (Incl. Margin + CoF)</span>
+                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                      {formatIdr(itemsSellingSubtotal)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Total Shipping Cost</span>
+                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                      {totalShippingCost > 0
+                        ? formatIdr(totalShippingCost)
+                        : hasAnyWarehouseItem
+                        ? 'Rp 0'
+                        : 'Rp 0 - Dropship'}
+                    </span>
+                  </div>
+                  {normalizedOtherCostIdr > 0 && (
+                    <div className="flex items-start justify-between gap-2 text-slate-600">
+                      <span>
+                        Biaya Lain-Lain
+                        {otherCostDescription.trim() ? ` (${otherCostDescription.trim()})` : ''}
+                      </span>
+                      <span className="font-mono font-medium text-slate-900 tabular-nums shrink-0">
+                        {formatIdr(normalizedOtherCostIdr)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-slate-700 font-medium">
                     <span>Total Subtotal (Exclude PPN)</span>
                     <span className="font-mono font-semibold text-slate-900 tabular-nums">
                       {formatIdr(combinedSubtotalExclPpn)}
@@ -1201,20 +1514,49 @@ export function SalesAdminPortal({
                   </div>
                 </div>
 
-                <div className="pt-1 flex justify-end">
+                <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
                   <button
                     type="button"
-                    onClick={handlePublishAndDownload}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shadow-sm"
+                    onClick={handleOpenPreviewModal}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <Eye className="w-4 h-4" />
+                    <span>Preview Quotation</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePublishAndDownload()}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shadow-sm"
                   >
                     <FileDown className="w-4 h-4" />
-                    <span>Generate & Publish Quotation PDF</span>
+                    <span>Generate &amp; Publish Quotation PDF</span>
                   </button>
                 </div>
               </div>
             </div>
           </section>
         </div>
+      )}
+
+      {showPreviewModal && previewDraftRfq && (
+        <QuotationPreviewModal
+          rfq={previewDraftRfq}
+          onClose={() => setShowPreviewModal(false)}
+          onGenerateBatchQuotation={(
+            _selectedIds,
+            previewItems,
+            previewIncludePpn,
+            _quotationNumber,
+            _batchNumber,
+            extraMeta,
+          ) => {
+            if (extraMeta) {
+              setOtherCostIdr(extraMeta.otherCostIdr);
+              setOtherCostDescription(extraMeta.otherCostDescription);
+            }
+            handlePublishAndDownload(previewItems, previewIncludePpn, extraMeta);
+          }}
+        />
       )}
 
       {/* Completed Quotations History */}

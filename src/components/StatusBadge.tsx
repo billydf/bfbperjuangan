@@ -18,6 +18,7 @@ const STATUS_STYLES: Record<AnyStatusBadge, string> = {
   'Quotation Ready / On-Going Negotiation': 'bg-amber-50 text-amber-800 border-amber-300',
   'On-Going Negotiation (Partial)': 'bg-amber-50 text-amber-800 border-amber-300',
   'On-Going Negotiation': 'bg-amber-50 text-amber-800 border-amber-200',
+  'Re-Negotiation (Product Review)': 'bg-orange-50 text-orange-800 border-orange-300',
   Win: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   Loss: 'bg-rose-50 text-rose-700 border-rose-200',
 };

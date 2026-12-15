@@ -43,6 +43,7 @@ export type RfqStatus =
   | 'Quotation Ready / On-Going Negotiation'
   | 'On-Going Negotiation (Partial)'
   | 'On-Going Negotiation'
+  | 'Re-Negotiation (Product Review)'
   | 'Win'
   | 'Loss';
 
@@ -88,6 +89,7 @@ export interface Customer {
   companyName: string;
   address: string;
   picEmail: string;
+  topDays?: number; // Terms of Payment in days (0, 14, 30, 45, 60, 75, 90, 120)
 }
 
 export interface RfqAttachment {
@@ -106,7 +108,11 @@ export interface RfqItem {
   assignedPicIds?: string[];
   assignedPicNames?: string[];
   title: string;
+  originalItemName?: string;
+  blibliSku?: string;
+  salesNotes?: string;
   quantity: number;
+  previousQuantity?: number;
   estimatedQuotationDate: string;
 
   // Item-level pricing workflow status
@@ -119,11 +125,14 @@ export interface RfqItem {
 
   // Product PIC pricing fields
   cogsIdr: number;
+  previousCogsIdr?: number;
   lengthCm: number;
   widthCm: number;
   heightCm: number;
   weightKg: number;
   isNonPhysical: boolean;
+  isDropship?: boolean;
+  supplierCbd?: boolean;
   shippingType?: ShippingType;
   priceValidUntil: string;
   productNotes: string;
@@ -135,7 +144,11 @@ export interface RfqItem {
 
   // Sales quotation handoff & Sales Admin calculation fields
   requestedMarginPercent?: number;
+  marginBelowMinimum?: boolean;
   targetMarginAmountIdr?: number;
+  cofPercent?: number;
+  cofAmountIdr?: number;
+  marginAmountIdr?: number;
   salesAdminRequestNote?: string;
   shippingRatePerKgIdr?: number;
   shippingManualOverride?: boolean;
@@ -177,6 +190,9 @@ export interface QuotationRequest {
   itemIds: string[];
   itemConfigs: QuotationRequestItemConfig[];
   includeTaxPpn: boolean;
+  needsShippingCalc?: boolean;
+  otherCostIdr?: number;
+  otherCostDescription?: string;
 }
 
 export interface QuotationBatch {
@@ -190,6 +206,10 @@ export interface QuotationBatch {
   itemIds: string[];
   subtotalIdr: number;
   shippingTotalIdr?: number;
+  otherCostIdr?: number;
+  otherCostDescription?: string;
+  cofTotalIdr?: number;
+  marginTotalIdr?: number;
   ppnIdr: number;
   totalIdr: number;
   subtotal_excl_ppn?: number;
@@ -217,6 +237,12 @@ export interface RFQ {
   customerName: string;
   customerAddress: string;
   customerPicEmail: string;
+  topDays?: number;
+  parentRfqId?: string;
+  negotiationRound?: number;
+  otherCostIdr?: number;
+  otherCostDescription?: string;
+  needsShippingCalc?: boolean;
   status: RfqStatus;
   hasRevisionRequest: boolean;
   revisionSummary?: string;
@@ -247,6 +273,7 @@ export interface AppNotification {
     | 'accepted'
     | 'priced'
     | 'revision'
+    | 'renegotiation'
     | 'outcome'
     | 'edited'
     | 'quotation_request'

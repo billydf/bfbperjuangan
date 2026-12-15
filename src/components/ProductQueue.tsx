@@ -31,6 +31,7 @@ const QUICK_QUEUE_FILTERS: Array<{ value: UnifiedStatusFilter; label: string }> 
   { value: 'Accepted', label: 'Accepted' },
   { value: 'Partially Priced', label: 'Partially Priced' },
   { value: 'Priced / On Process', label: 'Priced / On Process' },
+  { value: 'Re-Negotiation (Product Review)', label: 'Re-Negotiation Review' },
   { value: 'On-Going Negotiation', label: 'On-Going Negotiation' },
   { value: 'REVISION', label: 'Revision Requested' },
   { value: 'Win', label: 'Win' },
@@ -257,8 +258,10 @@ export function ProductQueue({
                 const hasQtyReverify = matchingItems.some((item) => item.qtyModifiedReverify);
                 const isClosed = rfq.status === 'Win' || rfq.status === 'Loss';
                 const isSubmitted = rfq.status === 'Submitted';
+                const isReNegotiation = rfq.status === 'Re-Negotiation (Product Review)';
                 const hasUnacceptedMatchingItems =
                   !isClosed &&
+                  !isReNegotiation &&
                   matchingItems.some(
                     (item) => !item.acceptedAt && item.pricingStatus === 'Pending Pricing',
                   );
@@ -268,7 +271,7 @@ export function ProductQueue({
                   <tr
                     key={rfq.id}
                     className={`transition-colors ${
-                      hasFlaggedItem || rfq.hasRevisionRequest
+                      hasFlaggedItem || rfq.hasRevisionRequest || isReNegotiation
                         ? 'bg-orange-50/40 hover:bg-orange-50/70'
                         : 'hover:bg-slate-50'
                     }`}
@@ -336,6 +339,7 @@ export function ProductQueue({
                             onClick={() => onOpenPricing(rfq)}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                               rfq.hasRevisionRequest ||
+                              isReNegotiation ||
                               rfq.status === 'Accepted' ||
                               myPendingCount > 0
                                 ? 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -344,7 +348,9 @@ export function ProductQueue({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>
-                              {rfq.hasRevisionRequest
+                              {isReNegotiation
+                                ? 'Review Re-Negotiation'
+                                : rfq.hasRevisionRequest
                                 ? 'Review Revision'
                                 : myPendingCount > 0
                                 ? 'Fill Pricing'

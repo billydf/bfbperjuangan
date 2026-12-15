@@ -1,6 +1,11 @@
 import { jsPDF } from 'jspdf';
 import { AppUser, QuotationBatch, RFQ } from '../types/rfq';
-import { formatDisplayDate, formatIdr, getTodayIsoDate } from './formatters';
+import {
+  formatDisplayDate,
+  formatIdr,
+  getTodayIsoDate,
+  isItemDropshipOrNonPhysical,
+} from './formatters';
 
 export function downloadQuotationPdf(
   rfq: RFQ,
@@ -17,6 +22,7 @@ export function downloadQuotationPdf(
   const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
   const margin = 14;
   const contentWidth = pageWidth - margin * 2;
+  const effectiveTopDays = rfq.topDays ?? 30;
 
   const batchItems = rfq.items.filter((i) => batch.itemIds.includes(i.id));
   const validityDates = batchItems
@@ -89,7 +95,7 @@ export function downloadQuotationPdf(
   y += 6;
 
   // === CUSTOMER & COMMERCIAL PIC TWO-COLUMN CARD ===
-  const boxHeight = 31;
+  const boxHeight = 32;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.roundedRect(margin, y, contentWidth, boxHeight, 2, 2, 'FD');
@@ -130,22 +136,24 @@ export function downloadQuotationPdf(
       y + 21.5,
     );
   }
-  doc.text(`Currency: Indonesian Rupiah (IDR)`, colMid, y + 26.5);
+  doc.text(
+    `Terms of Payment: TOP ${effectiveTopDays} Days · Currency: IDR`,
+    colMid,
+    y + 26.5,
+  );
 
   y += boxHeight + 7;
 
-  // === ITEMIZED QUOTATION TABLE (NO COGS OR MARGIN EXPOSED) ===
-  // Columns: No | Description | Category | Qty | Unit Price (Excl. PPN) | Shipping | Line Total (Excl. PPN)
+  // === ITEMIZED QUOTATION TABLE (NO COGS, MARGIN, OR COF EXPOSED) ===
   const colWidths = {
     no: 7,
-    desc: 60,
-    cat: 24,
+    desc: 59,
+    cat: 23,
     qty: 10,
     unit: 28,
-    ship: 25,
+    ship: 27,
     total: 28,
   };
-  // Total = 7 + 60 + 24 + 10 + 28 + 25 + 28 = 182mm (matches contentWidth = 210 - 28)
 
   const colX = {
     no: margin,
@@ -194,17 +202,24 @@ export function downloadQuotationPdf(
 
   y = drawTableHeader(y);
 
-  let computedSubtotalExclPpn = 0;
+  let computedItemsSubtotalExclPpn = 0;
+  let computedShippingTotal = 0;
+  let hasWarehouseItem = false;
 
   batchItems.forEach((item, idx) => {
     const unitSell = item.sellingPriceIdr || 0;
-    const shipCost = item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+    const isDropship = isItemDropshipOrNonPhysical(item);
+    if (!isDropship && item.shippingType === 'VIA_WAREHOUSE') {
+      hasWarehouseItem = true;
+    }
+    const shipCost = isDropship ? 0 : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
     const lineTotal =
       item.finalLineTotalIdr && item.finalLineTotalIdr > 0
         ? item.finalLineTotalIdr
         : unitSell * item.quantity + shipCost;
 
-    computedSubtotalExclPpn += lineTotal;
+    computedItemsSubtotalExclPpn += Math.max(0, lineTotal - shipCost);
+    computedShippingTotal += shipCost;
 
     const descLines = doc.splitTextToSize(item.title, colWidths.desc - 4);
     const noteLine = item.productNotes
@@ -213,7 +228,7 @@ export function downloadQuotationPdf(
     const totalDescLines = descLines.length + noteLine.length;
     const rowHeight = Math.max(11, totalDescLines * 3.8 + 5);
 
-    if (y + rowHeight > pageHeight - 58) {
+    if (y + rowHeight > pageHeight - 66) {
       doc.addPage();
       y = 18;
       y = drawTableHeader(y);
@@ -255,8 +270,8 @@ export function downloadQuotationPdf(
     const shippingLabel =
       shipCost > 0
         ? formatIdr(shipCost)
-        : item.shippingType === 'DIRECT_DROPSHIP'
-        ? 'Included'
+        : item.isDropship || item.shippingType === 'DIRECT_DROPSHIP'
+        ? 'Rp 0 - Dropship'
         : 'Rp 0';
     doc.text(shippingLabel, colX.ship + colWidths.ship - 2, y + 5.2, { align: 'right' });
 
@@ -270,14 +285,26 @@ export function downloadQuotationPdf(
   });
 
   y += 8;
-  if (y > pageHeight - 62) {
+  if (y > pageHeight - 70) {
     doc.addPage();
     y = 20;
   }
 
   // === TOTALS & COMMERCIAL TERMS ===
+  const effectiveOtherCost = Math.max(
+    0,
+    Math.round(batch.otherCostIdr ?? rfq.otherCostIdr ?? 0),
+  );
+  const effectiveOtherDesc = (
+    batch.otherCostDescription ??
+    rfq.otherCostDescription ??
+    ''
+  ).trim();
+  const effectiveShipping = batch.shippingTotalIdr ?? computedShippingTotal;
   const effectiveSubtotal =
-    batch.subtotal_excl_ppn ?? batch.subtotalIdr ?? computedSubtotalExclPpn;
+    batch.subtotal_excl_ppn ??
+    batch.subtotalIdr ??
+    computedItemsSubtotalExclPpn + effectiveShipping + effectiveOtherCost;
   const effectivePpnRate =
     batch.ppn_rate ?? batch.ppnRate ?? (batch.includeTaxPpn ? 11 : 0);
   const effectivePpn =
@@ -299,37 +326,77 @@ export function downloadQuotationPdf(
   const terms = [
     '1. All prices are quoted in Indonesian Rupiah (IDR).',
     effectivePpnRate > 0
-      ? `2. Line prices exclude PPN; prices include ${effectivePpnRate}% PPN as detailed above.`
+      ? `2. Line prices exclude PPN; ${effectivePpnRate}% PPN is applied on Total Subtotal.`
       : '2. Prices exclude PPN (0% PPN / Tax-Exempt status applies as detailed above).',
-    '3. Direct Dropship items include standard delivery; warehouse shipping is itemized.',
-    '4. Delivery schedule & warranty follow principal SLA per line item.',
+    `3. Terms of Payment: TOP ${effectiveTopDays} Days from invoice receipt.`,
+    '4. Direct Dropship items include standard delivery; warehouse shipping is itemized.',
     validUntil
       ? `5. Quotation remains valid until ${formatDisplayDate(validUntil)}.`
       : '5. Quotation validity is subject to principal stock confirmation.',
     '6. Address Purchase Order (PO) to PT BFBPerjuangan Teknologi Nusantara.',
   ];
   terms.forEach((line, i) => {
-    const wrapped = doc.splitTextToSize(line, contentWidth - 88);
+    const wrapped = doc.splitTextToSize(line, contentWidth - 94);
     doc.text(wrapped[0] || line, margin, y + 10 + i * 4.5);
   });
 
   // Right: Financial Summary Box
-  const sumWidth = 82;
+  const sumWidth = 88;
   const sumX = pageWidth - margin - sumWidth;
-  const sumHeight = 30;
+  const hasOtherCost = effectiveOtherCost > 0;
+  const otherLabel = hasOtherCost
+    ? `Biaya Lain-Lain${effectiveOtherDesc ? ` (${effectiveOtherDesc})` : ''}`
+    : '';
+  const otherLabelLines = hasOtherCost
+    ? doc.splitTextToSize(otherLabel, sumWidth - 36).slice(0, 2)
+    : [];
+  const otherRowHeight = hasOtherCost ? Math.max(5.8, otherLabelLines.length * 3.8 + 2) : 0;
+  const sumHeight = 40 + otherRowHeight;
+
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
   doc.roundedRect(sumX, y, sumWidth, sumHeight, 2, 2, 'FD');
 
-  let sy = y + 6.5;
+  let sy = y + 6.2;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
+  doc.text('Items Subtotal (Excl. PPN)', sumX + 4, sy);
+  doc.setTextColor(15, 23, 42);
+  doc.text(formatIdr(computedItemsSubtotalExclPpn), sumX + sumWidth - 4, sy, { align: 'right' });
+
+  sy += 5.5;
+  doc.setTextColor(71, 85, 105);
+  doc.text('Shipping / Freight', sumX + 4, sy);
+  doc.setTextColor(15, 23, 42);
+  const totalShipLabel =
+    effectiveShipping > 0
+      ? formatIdr(effectiveShipping)
+      : hasWarehouseItem
+      ? 'Rp 0'
+      : 'Rp 0 - Dropship';
+  doc.text(totalShipLabel, sumX + sumWidth - 4, sy, { align: 'right' });
+
+  if (hasOtherCost) {
+    sy += 5.5;
+    doc.setTextColor(71, 85, 105);
+    doc.text(otherLabelLines, sumX + 4, sy);
+    doc.setTextColor(15, 23, 42);
+    doc.text(formatIdr(effectiveOtherCost), sumX + sumWidth - 4, sy, { align: 'right' });
+    if (otherLabelLines.length > 1) {
+      sy += (otherLabelLines.length - 1) * 3.5;
+    }
+  }
+
+  sy += 5.5;
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(51, 65, 85);
   doc.text('Subtotal (Exclude PPN)', sumX + 4, sy);
   doc.setTextColor(15, 23, 42);
   doc.text(formatIdr(effectiveSubtotal), sumX + sumWidth - 4, sy, { align: 'right' });
 
-  sy += 5.8;
+  sy += 5.5;
+  doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text(
     effectivePpnRate > 0 ? `PPN (${effectivePpnRate}%)` : 'PPN (0% - Tax Exempt)',
@@ -339,13 +406,13 @@ export function downloadQuotationPdf(
   doc.setTextColor(15, 23, 42);
   doc.text(formatIdr(effectivePpn), sumX + sumWidth - 4, sy, { align: 'right' });
 
-  sy += 3.8;
+  sy += 3.5;
   doc.setDrawColor(203, 213, 225);
   doc.line(sumX + 4, sy, sumX + sumWidth - 4, sy);
 
-  sy += 6.5;
+  sy += 6;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.2);
+  doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
   doc.text('Grand Total (Include PPN)', sumX + 4, sy);
   doc.setTextColor(29, 78, 216);
@@ -363,3 +430,4 @@ export function downloadQuotationPdf(
 
   doc.save(`${batch.quotationNumber}.pdf`);
 }
+
