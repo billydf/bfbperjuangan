@@ -33,7 +33,6 @@ import {
   seedDatabaseWithInitialData,
   subscribeToDatabaseChanges,
   upsertCategoryInDb,
-  upsertCustomerInDb,
   upsertRfqAndItemsInDb,
   upsertUserInDb,
 } from './lib/supabaseData';
@@ -48,7 +47,6 @@ import {
 import {
   AppNotification,
   AppUser,
-  Customer,
   ProductCategoryConfig,
   QuotationBatch,
   QuotationRequest,
@@ -61,7 +59,6 @@ import { deriveRfqStatusFromItems, formatIdr, UnifiedStatusFilter } from './util
 
 const STORAGE_KEYS = {
   rfqs: 'bfbperjuangan_rfqs_v9',
-  customers: 'bfbperjuangan_customers_v1',
   notifications: 'bfbperjuangan_notifications_v8',
   currentUserId: 'bfbperjuangan_current_user_v7',
   users: 'bfbperjuangan_users_v9',
@@ -81,9 +78,6 @@ function loadFromStorage<T>(key: string, fallback: () => T): T {
 
 export default function App() {
   const [rfqs, setRfqs] = useState<RFQ[]>(() => loadFromStorage(STORAGE_KEYS.rfqs, buildSeedRfqs));
-  const [customers, setCustomers] = useState<Customer[]>(() =>
-    loadFromStorage(STORAGE_KEYS.customers, () => INITIAL_CUSTOMERS),
-  );
   const [notifications, setNotifications] = useState<AppNotification[]>(() =>
     loadFromStorage(STORAGE_KEYS.notifications, buildSeedNotifications),
   );
@@ -134,7 +128,6 @@ export default function App() {
     if (res.isEmpty) {
       setUsers([]);
       setRfqs([]);
-      setCustomers([]);
       setCategoryConfigs(res.categoryConfigs ?? []);
       setWebhookSettings(res.webhookSettings ?? EMPTY_WEBHOOK_SETTINGS);
       setRfqDataVersion((v) => v + 1);
@@ -145,7 +138,6 @@ export default function App() {
     if (res.categoryConfigs && res.categoryConfigs.length > 0) {
       setCategoryConfigs(res.categoryConfigs);
     }
-    if (res.customers) setCustomers(res.customers);
     if (res.rfqs) setRfqs(res.rfqs);
     if (res.webhookSettings) setWebhookSettings(res.webhookSettings);
     setRfqDataVersion((v) => v + 1);
@@ -178,14 +170,6 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [rfqs]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.customers, JSON.stringify(customers));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [customers]);
 
   useEffect(() => {
     try {
@@ -362,7 +346,6 @@ export default function App() {
   const handleResetDemoData = () => {
     const seedRfqs = buildSeedRfqs();
     setRfqs(seedRfqs);
-    setCustomers(INITIAL_CUSTOMERS);
     setNotifications(buildSeedNotifications());
     setUsers(ALL_USERS);
     setCategoryConfigs(INITIAL_PRODUCT_CATEGORIES);
@@ -382,11 +365,6 @@ export default function App() {
 
   const pushNotifications = (newItems: AppNotification[]) => {
     setNotifications((prev) => [...newItems, ...prev]);
-  };
-
-  const handleAddCustomer = (customer: Customer) => {
-    setCustomers((prev) => [...prev, customer]);
-    void upsertCustomerInDb(customer);
   };
 
   const handleSaveUser = (savedUser: AppUser, isNew: boolean) => {
@@ -1576,8 +1554,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Clickable Summary Widgets (Sales, Sales Admin & Product PIC) */}
-          {(isSales || isSalesAdmin || isProductPic) && (
+          {/* Clickable Summary Widgets (Sales On-Going/Reports, Sales Admin & Product PIC) */}
+          {((isSales && salesTab !== 'create') || isSalesAdmin || isProductPic) && (
             <SummaryWidgets
               metrics={summaryMetrics}
               activeFilter={isSales ? salesStatusFilter : isProductPic ? productStatusFilter : undefined}
@@ -1606,11 +1584,9 @@ export default function App() {
                 <SalesCreateRfq
                   key={currentUser.id}
                   currentUser={currentUser}
-                  customers={customers}
                   existingRfqs={rfqs}
                   users={users}
                   categoryConfigs={categoryConfigs}
-                  onAddCustomer={handleAddCustomer}
                   onCreateRfq={handleCreateRfq}
                 />
               )}

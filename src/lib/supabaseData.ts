@@ -1,4 +1,4 @@
-import { DEFAULT_USER_PASSWORD } from '../data/seedData';
+import { DEFAULT_USER_PASSWORD, INITIAL_CUSTOMERS } from '../data/seedData';
 import {
   AppUser,
   Customer,
@@ -655,7 +655,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
   }
 
   try {
-    const [usersRes, catsRes, custRes, rfqsRes, settingsRes] = await Promise.all([
+    const [usersRes, catsRes, rfqsRes, settingsRes] = await Promise.all([
       supabase
         .from('app_users')
         .select(
@@ -667,10 +667,6 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
         .select('id,name,product_group,sector_access,restricted_sector')
         .order('name', { ascending: true }),
       supabase
-        .from('customers')
-        .select('id,company_code,company_name,address,pic_email')
-        .order('id', { ascending: true }),
-      supabase
         .from('rfqs')
         .select(RFQ_SUMMARY_COLUMNS)
         .order('created_at', { ascending: false })
@@ -681,7 +677,6 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
     const firstError =
       usersRes.error ||
       catsRes.error ||
-      custRes.error ||
       rfqsRes.error ||
       settingsRes.error;
 
@@ -714,9 +709,8 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
 
     const mappedUsers = ((usersRes.data ?? []) as DbAppUser[]).map(mapDbUserToAppUser);
     const mappedCats = ((catsRes.data ?? []) as DbProductCategory[]).map(mapDbCategoryToConfig);
-    const mappedCustomers = ((custRes.data ?? []) as DbCustomer[]).map(mapDbCustomerToCustomer);
 
-    const customerLookup = new Map(mappedCustomers.map((c) => [c.id, c]));
+    const customerLookup = new Map<string, Customer>();
     const userLookupByEmail = new Map(mappedUsers.map((u) => [u.email.toLowerCase(), u]));
 
     const itemsByRfqId = new Map<string, RfqItem[]>();
@@ -744,7 +738,6 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       isEmpty: mappedUsers.length === 0,
       users: mappedUsers,
       categoryConfigs: mappedCats,
-      customers: mappedCustomers,
       rfqs: mappedRfqs,
       webhookSettings,
     };
@@ -981,6 +974,38 @@ export async function upsertCategoryInDb(cat: ProductCategoryConfig): Promise<vo
       .upsert(mapConfigToDbCategory(cat), { onConflict: 'id' });
   } catch {
     // Non-blocking fallback
+  }
+}
+
+export async function searchCustomersFromDb(query: string): Promise<Customer[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+
+  if (!isSupabaseConfigured || !supabase) {
+    const q = trimmed.toLowerCase();
+    return INITIAL_CUSTOMERS.filter(
+      (c) =>
+        c.companyName.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q) ||
+        c.picEmail.toLowerCase().includes(q),
+    ).slice(0, 10);
+  }
+
+  try {
+    const escaped = trimmed.replace(/[%_,()]/g, '');
+    if (!escaped) return [];
+
+    const { data, error } = await supabase
+      .from('customers')
+      .select('id,company_code,company_name,address,pic_email')
+      .or(`company_name.ilike.%${escaped}%,id.ilike.%${escaped}%,company_code.ilike.%${escaped}%`)
+      .order('company_name', { ascending: true })
+      .limit(10);
+
+    if (error || !data) return [];
+    return (data as DbCustomer[]).map(mapDbCustomerToCustomer);
+  } catch {
+    return [];
   }
 }
 
@@ -1272,11 +1297,6 @@ export function subscribeToDatabaseChanges(onRemoteChange: () => void): () => vo
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'product_categories' },
-      triggerRefresh,
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'customers' },
       triggerRefresh,
     )
     .on(

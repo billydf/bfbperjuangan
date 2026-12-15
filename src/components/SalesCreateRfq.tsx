@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState, useEffect } from 'react';
-import { Check, ChevronDown, ImagePlus, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ImagePlus, Loader2, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   getAllowedCategoriesForSalesSector,
   getPrimaryPicForCategory,
 } from '../data/seedData';
+import { searchCustomersFromDb, uploadReferenceImage } from '../lib/supabaseData';
 import {
   AppUser,
   Customer,
@@ -13,12 +14,10 @@ import {
   RfqItem,
 } from '../types/rfq';
 import {
-  generateNextCustomerId,
   generateNextRfqNumber,
   getOffsetIsoDate,
   getTodayIsoDate,
 } from '../utils/formatters';
-import { uploadReferenceImage } from '../lib/supabaseData';
 import { ReferenceImageLink } from './ReferenceImageModal';
 
 interface DraftItemRow {
@@ -33,37 +32,40 @@ interface DraftItemRow {
 
 interface SalesCreateRfqProps {
   currentUser: AppUser;
-  customers: Customer[];
   existingRfqs: RFQ[];
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
-  onAddCustomer: (customer: Customer) => void;
   onCreateRfq: (rfq: RFQ) => Promise<void> | void;
+}
+
+function getCityFromAddress(address: string): string {
+  const parts = address
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  return parts[parts.length - 1].replace(/\b\d{5}\b/g, '').trim();
 }
 
 export function SalesCreateRfq({
   currentUser,
-  customers,
   existingRfqs,
   users,
   categoryConfigs,
-  onAddCustomer,
   onCreateRfq,
 }: SalesCreateRfqProps) {
   const todayIso = getTodayIsoDate();
   const defaultEstDate = getOffsetIsoDate(3);
 
   const [rfqTitle, setRfqTitle] = useState('');
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(customers[0]?.id ?? '');
-  const [customerSearch, setCustomerSearch] = useState('');
-  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
 
-  // New Customer Modal state
-  const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
-  const [newCompanyName, setNewCompanyName] = useState('');
-  const [newAddress, setNewAddress] = useState('');
-  const [newPicEmail, setNewPicEmail] = useState('');
-  const [customerError, setCustomerError] = useState('');
+  // Customer Master Autocomplete state (Supabase .ilike + .limit(10) on >= 2 chars)
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerSuggestions, setCustomerSuggestions] = useState<Customer[]>([]);
+  const [isSearchingCustomers, setIsSearchingCustomers] = useState(false);
+  const [hasSearchedCustomers, setHasSearchedCustomers] = useState(false);
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
 
   const allowedCategories = useMemo(
     () => getAllowedCategoriesForSalesSector(currentUser.sector, categoryConfigs),
@@ -88,11 +90,13 @@ export function SalesCreateRfq({
   const [headerRefImageName, setHeaderRefImageName] = useState<string | undefined>(undefined);
   const [headerRefImageUrl, setHeaderRefImageUrl] = useState<string | undefined>(undefined);
 
-  const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const autocompleteRef = useRef<HTMLDivElement | null>(null);
+  const customerInputRef = useRef<HTMLInputElement | null>(null);
+  const searchSeqRef = useRef(0);
 
   useEffect(() => {
     function handleOutside(e: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+      if (autocompleteRef.current && !autocompleteRef.current.contains(e.target as Node)) {
         setCustomerDropdownOpen(false);
       }
     }
@@ -102,31 +106,61 @@ export function SalesCreateRfq({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [customerDropdownOpen]);
 
+  // Debounced (300ms) master customer search when >= 2 characters typed
+  useEffect(() => {
+    if (selectedCustomer) {
+      setIsSearchingCustomers(false);
+      return;
+    }
+
+    const trimmed = customerSearch.trim();
+    if (trimmed.length < 2) {
+      searchSeqRef.current += 1;
+      setCustomerSuggestions([]);
+      setHasSearchedCustomers(false);
+      setIsSearchingCustomers(false);
+      return;
+    }
+
+    const currentSeq = ++searchSeqRef.current;
+    setIsSearchingCustomers(true);
+
+    const timer = setTimeout(() => {
+      void searchCustomersFromDb(trimmed).then((results) => {
+        if (searchSeqRef.current !== currentSeq) return;
+        setCustomerSuggestions(results);
+        setHasSearchedCustomers(true);
+        setIsSearchingCustomers(false);
+      });
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [customerSearch, selectedCustomer]);
+
   const nextRfqNumber = useMemo(
     () => generateNextRfqNumber(existingRfqs, todayIso),
     [existingRfqs, todayIso],
   );
 
-  const nextCustomerId = useMemo(
-    () => generateNextCustomerId(customers.map((c) => c.id)),
-    [customers],
-  );
+  const handleSelectCustomer = (customer: Customer) => {
+    setSelectedCustomer(customer);
+    setCustomerSearch(`${customer.id} — ${customer.companyName}`);
+    setCustomerSuggestions([]);
+    setHasSearchedCustomers(false);
+    setCustomerDropdownOpen(false);
+    setFormError('');
+  };
 
-  const selectedCustomer = useMemo(
-    () => customers.find((c) => c.id === selectedCustomerId) ?? null,
-    [customers, selectedCustomerId],
-  );
-
-  const filteredCustomers = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    if (!q) return customers;
-    return customers.filter(
-      (c) =>
-        c.companyName.toLowerCase().includes(q) ||
-        c.id.toLowerCase().includes(q) ||
-        c.picEmail.toLowerCase().includes(q),
-    );
-  }, [customers, customerSearch]);
+  const handleClearCustomer = () => {
+    searchSeqRef.current += 1;
+    setSelectedCustomer(null);
+    setCustomerSearch('');
+    setCustomerSuggestions([]);
+    setHasSearchedCustomers(false);
+    setIsSearchingCustomers(false);
+    setCustomerDropdownOpen(false);
+    customerInputRef.current?.focus();
+  };
 
   const handleAddRow = () => {
     setRows((prev) => [
@@ -181,28 +215,6 @@ export function SalesCreateRfq({
     }
   };
 
-  const handleSaveNewCustomer = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCompanyName.trim() || !newAddress.trim() || !newPicEmail.trim()) {
-      setCustomerError('Please fill out Company Name, Address, and PIC Email.');
-      return;
-    }
-    const created: Customer = {
-      id: nextCustomerId,
-      companyName: newCompanyName.trim(),
-      address: newAddress.trim(),
-      picEmail: newPicEmail.trim(),
-    };
-    onAddCustomer(created);
-    setSelectedCustomerId(created.id);
-    setCustomerSearch('');
-    setNewCompanyName('');
-    setNewAddress('');
-    setNewPicEmail('');
-    setCustomerError('');
-    setShowNewCustomerModal(false);
-  };
-
   const handleSubmitRfq = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
@@ -214,7 +226,7 @@ export function SalesCreateRfq({
       return;
     }
     if (!selectedCustomer) {
-      setFormError('Please select or create a customer.');
+      setFormError('Please search and select a valid corporate customer from the master list.');
       return;
     }
 
@@ -297,6 +309,10 @@ export function SalesCreateRfq({
         `${newRfq.rfqNumber} created and submitted. Assigned Product PICs have been notified.`,
       );
       setRfqTitle('');
+      setSelectedCustomer(null);
+      setCustomerSearch('');
+      setCustomerSuggestions([]);
+      setHasSearchedCustomers(false);
       setHeaderRefImageName(undefined);
       setHeaderRefImageUrl(undefined);
       setRows([
@@ -312,6 +328,10 @@ export function SalesCreateRfq({
       setIsSubmitting(false);
     }
   };
+
+  const trimmedQuery = customerSearch.trim();
+  const showDropdown =
+    customerDropdownOpen && !selectedCustomer && trimmedQuery.length > 0;
 
   return (
     <div className="space-y-6">
@@ -335,61 +355,193 @@ export function SalesCreateRfq({
       )}
 
       <form onSubmit={handleSubmitRfq} className="space-y-6">
-        {/* RFQ Header & Customer Details */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left: General RFQ Metadata */}
-          <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-3">
-              <h2 className="text-base font-display font-semibold text-slate-900">
-                RFQ Header Details
-              </h2>
-              <span className="text-xs font-mono text-slate-500 tabular-nums">{nextRfqNumber}</span>
+        {/* Unified Full-Width Header & Customer Information Card */}
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <h2 className="text-base font-display font-semibold text-slate-900">
+              RFQ Header &amp; Customer Information
+            </h2>
+            <span className="inline-flex items-center px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs font-mono font-medium text-slate-700 tabular-nums">
+              {nextRfqNumber}
+            </span>
+          </div>
+
+          {/* Row 1 — RFQ Title (*) */}
+          <div>
+            <label htmlFor="rfq-title" className="block text-xs font-medium text-slate-700 mb-1.5">
+              RFQ Title <span className="text-rose-600">*</span>
+            </label>
+            <input
+              id="rfq-title"
+              type="text"
+              value={rfqTitle}
+              onChange={(e) => setRfqTitle(e.target.value)}
+              placeholder="e.g., Enterprise Storage & Cloud Infrastructure Refresh"
+              className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+            />
+          </div>
+
+          {/* Row 2 — Corporate Customer (*) Debounced Autocomplete */}
+          <div className="space-y-3" ref={autocompleteRef}>
+            <div className="relative">
+              <label
+                htmlFor="customer-autocomplete"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Corporate Customer <span className="text-rose-600">*</span>
+              </label>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={customerInputRef}
+                  id="customer-autocomplete"
+                  type="text"
+                  value={customerSearch}
+                  onFocus={() => {
+                    if (!selectedCustomer && customerSearch.trim().length > 0) {
+                      setCustomerDropdownOpen(true);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (selectedCustomer) {
+                      setSelectedCustomer(null);
+                    }
+                    setCustomerSearch(nextVal);
+                    setCustomerDropdownOpen(nextVal.trim().length > 0);
+                  }}
+                  placeholder='Type company name or Customer ID, e.g. "Maju Bersama"...'
+                  autoComplete="off"
+                  className={`w-full rounded-lg border pl-10 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 ${
+                    selectedCustomer
+                      ? 'border-blue-300 bg-blue-50/30 font-medium'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                />
+                {(selectedCustomer || customerSearch.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleClearCustomer}
+                    aria-label="Reset customer selection"
+                    title="Clear customer selection"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {showDropdown && (
+                <div className="absolute z-20 mt-1.5 w-full bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
+                  {trimmedQuery.length < 2 ? (
+                    <div className="px-4 py-3 text-xs text-slate-500">
+                      Type at least 2 characters to search corporate customers...
+                    </div>
+                  ) : isSearchingCustomers ? (
+                    <div className="px-4 py-3.5 text-xs text-slate-500 flex items-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                      <span>Searching Customer Master...</span>
+                    </div>
+                  ) : customerSuggestions.length === 0 && hasSearchedCustomers ? (
+                    <div className="px-4 py-3.5 text-xs text-slate-500">
+                      No matching corporate customers found for &ldquo;{trimmedQuery}&rdquo;.
+                    </div>
+                  ) : (
+                    <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+                      {customerSuggestions.map((c) => {
+                        const city = getCityFromAddress(c.address);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => handleSelectCustomer(c)}
+                            className="w-full text-left px-4 py-2.5 hover:bg-blue-50/70 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200 bg-slate-100 text-[11px] font-mono font-semibold text-slate-700 shrink-0">
+                                  {c.id}
+                                </span>
+                                <span className="text-sm font-medium text-slate-900 truncate">
+                                  {c.companyName}
+                                </span>
+                              </div>
+                              <div className="text-xs text-slate-500 truncate">
+                                <span className="font-mono">{c.picEmail}</span>
+                                {city ? ` · ${city}` : ''}
+                              </div>
+                            </div>
+                            <Check className="w-4 h-4 text-blue-600 opacity-0 group-hover:opacity-100 shrink-0" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
+            {/* Read-only Customer Metadata Pills/Fields when Selected */}
+            {selectedCustomer && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5">
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500">Company ID</span>
+                  <div className="mt-1">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded border border-blue-200 bg-blue-50 text-xs font-mono font-semibold text-blue-800">
+                      {selectedCustomer.id}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500">PIC Email</span>
+                  <div className="mt-1 text-xs font-mono text-slate-800 truncate">
+                    {selectedCustomer.picEmail || '-'}
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <span className="block text-[11px] font-medium text-slate-500">Address</span>
+                  <div className="mt-1 text-xs text-slate-700 leading-relaxed">
+                    {selectedCustomer.address || '-'}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Row 3 — Metadata & Optional Reference */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-1 border-t border-slate-100">
             <div>
-              <label htmlFor="rfq-title" className="block text-xs font-medium text-slate-700 mb-1.5">
-                RFQ Title <span className="text-rose-600">*</span>
+              <label htmlFor="rfq-date" className="block text-xs font-medium text-slate-700 mb-1.5">
+                RFQ Date
               </label>
               <input
-                id="rfq-title"
+                id="rfq-date"
                 type="text"
-                value={rfqTitle}
-                onChange={(e) => setRfqTitle(e.target.value)}
-                placeholder="e.g., Enterprise Storage & Cloud Infrastructure Refresh"
-                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                value={todayIso}
+                readOnly
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-mono text-slate-600 cursor-not-allowed tabular-nums"
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="rfq-date" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  RFQ Date
-                </label>
-                <input
-                  id="rfq-date"
-                  type="text"
-                  value={todayIso}
-                  readOnly
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-mono text-slate-600 cursor-not-allowed tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="sales-creator" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Sales Creator
-                </label>
-                <input
-                  id="sales-creator"
-                  type="text"
-                  value={currentUser.name}
-                  readOnly
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-600 cursor-not-allowed"
-                />
-              </div>
+            <div>
+              <label
+                htmlFor="sales-creator"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Sales Creator
+              </label>
+              <input
+                id="sales-creator"
+                type="text"
+                value={currentUser.name}
+                readOnly
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-600 cursor-not-allowed"
+              />
             </div>
 
-            <div className="pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label
                   htmlFor="rfq-header-ref-image"
                   className="block text-xs font-medium text-slate-700"
@@ -398,10 +550,10 @@ export function SalesCreateRfq({
                 </label>
                 <span className="text-[11px] text-slate-400">PNG, JPEG, WebP · Link-only preview</span>
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 min-h-[38px]">
                 <label
                   htmlFor="rfq-header-ref-image"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer shrink-0"
                 >
                   <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
                   <span>{headerRefImageName ? 'Replace Image' : 'Attach Image'}</span>
@@ -427,117 +579,10 @@ export function SalesCreateRfq({
                     }}
                   />
                 ) : (
-                  <span className="text-xs text-slate-400">No header reference attached</span>
+                  <span className="text-xs text-slate-400">No file attached</span>
                 )}
               </div>
             </div>
-          </div>
-
-          {/* Right: Customer Master Selector */}
-          <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-3">
-              <h2 className="text-base font-display font-semibold text-slate-900">
-                Customer Information
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowNewCustomerModal(true)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer whitespace-nowrap"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>+ Create New Customer</span>
-              </button>
-            </div>
-
-            {/* Searchable Dropdown */}
-            <div className="relative" ref={dropdownRef}>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Select Corporate Customer <span className="text-rose-600">*</span>
-              </label>
-              <button
-                type="button"
-                onClick={() => setCustomerDropdownOpen((prev) => !prev)}
-                className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-left text-slate-900 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
-              >
-                <span className="truncate">
-                  {selectedCustomer
-                    ? `${selectedCustomer.id} — ${selectedCustomer.companyName}`
-                    : 'Search and select customer...'}
-                </span>
-                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-              </button>
-
-              {customerDropdownOpen && (
-                <div className="absolute z-20 mt-1.5 w-full bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-                  <div className="p-2 border-b border-slate-100 flex items-center gap-2">
-                    <Search className="w-4 h-4 text-slate-400 shrink-0" />
-                    <input
-                      type="text"
-                      value={customerSearch}
-                      onChange={(e) => setCustomerSearch(e.target.value)}
-                      placeholder="Filter by company name, ID, or email..."
-                      autoFocus
-                      className="w-full text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
-                    />
-                  </div>
-                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100">
-                    {filteredCustomers.length === 0 ? (
-                      <div className="px-3.5 py-4 text-xs text-slate-500 text-center">
-                        No matching customer found.
-                      </div>
-                    ) : (
-                      filteredCustomers.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedCustomerId(c.id);
-                            setCustomerDropdownOpen(false);
-                          }}
-                          className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/60 flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 truncate">
-                              {c.companyName}
-                            </div>
-                            <div className="text-xs text-slate-500 truncate">
-                              {c.id} · {c.picEmail}
-                            </div>
-                          </div>
-                          {c.id === selectedCustomerId && (
-                            <Check className="w-4 h-4 text-blue-600 shrink-0" />
-                          )}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Auto-filled Customer Fields */}
-            {selectedCustomer && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div>
-                  <span className="block text-[11px] font-medium text-slate-500">Company ID</span>
-                  <div className="mt-0.5 text-sm font-mono text-slate-900">
-                    {selectedCustomer.id}
-                  </div>
-                </div>
-                <div>
-                  <span className="block text-[11px] font-medium text-slate-500">PIC Email</span>
-                  <div className="mt-0.5 text-sm font-mono text-slate-900 truncate">
-                    {selectedCustomer.picEmail}
-                  </div>
-                </div>
-                <div className="sm:col-span-2">
-                  <span className="block text-[11px] font-medium text-slate-500">Address</span>
-                  <div className="mt-0.5 text-xs text-slate-700 leading-relaxed">
-                    {selectedCustomer.address}
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         </div>
 
@@ -733,7 +778,10 @@ export function SalesCreateRfq({
 
           <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div className="text-xs text-slate-500">
-              Total line items: <span className="font-mono font-semibold text-slate-900 tabular-nums">{rows.length}</span>
+              Total line items:{' '}
+              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                {rows.length}
+              </span>
             </div>
             <button
               type="submit"
@@ -745,116 +793,6 @@ export function SalesCreateRfq({
           </div>
         </div>
       </form>
-
-      {/* Create New Customer Modal */}
-      {showNewCustomerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg shadow-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-display font-semibold text-slate-900">
-                  Create New Customer
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Auto-generated Company ID: <span className="font-mono">{nextCustomerId}</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowNewCustomerModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveNewCustomer} className="p-6 space-y-4">
-              {customerError && (
-                <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-3 py-2 text-xs">
-                  {customerError}
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Company ID</label>
-                <input
-                  type="text"
-                  value={nextCustomerId}
-                  readOnly
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-mono text-slate-600 cursor-not-allowed"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-company-name"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Company Name <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  id="new-company-name"
-                  type="text"
-                  value={newCompanyName}
-                  onChange={(e) => setNewCompanyName(e.target.value)}
-                  placeholder="e.g., PT Mega Solusi Indonesia"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-company-address"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Address <span className="text-rose-600">*</span>
-                </label>
-                <textarea
-                  id="new-company-address"
-                  rows={2}
-                  value={newAddress}
-                  onChange={(e) => setNewAddress(e.target.value)}
-                  placeholder="Full corporate billing / delivery address"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-pic-email"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  PIC Email <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  id="new-pic-email"
-                  type="email"
-                  value={newPicEmail}
-                  onChange={(e) => setNewPicEmail(e.target.value)}
-                  placeholder="procurement@company.co.id"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowNewCustomerModal(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white cursor-pointer"
-                >
-                  Save Customer
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
