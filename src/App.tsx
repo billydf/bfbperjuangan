@@ -404,7 +404,7 @@ export default function App() {
             req.assignedSalesAdminId === currentUser.id ||
             req.claimedBySalesAdminId === currentUser.id,
         );
-        const hasHandledBatch = r.quotations.some((b) => b.salesAdminId === currentUser.id);
+        const hasHandledBatch = (r.quotations ?? []).some((b) => b.salesAdminId === currentUser.id);
         return hasRelevantReq || hasHandledBatch;
       })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -1387,11 +1387,17 @@ export default function App() {
     const updatedRfq: RFQ = {
       ...target,
       status: 'Quotation In Progress',
+      assignedSalesAdminId: currentUser.id,
+      costCalcStatus: 'IN_PROGRESS',
+      assignedAt: target.assignedAt ?? now,
       quotationRequests: nextReqs,
       updatedAt: now,
     };
 
     setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    setSelectedBuilderRfqId(rfqId);
+    setSelectedSalesAdminRequestId(requestId);
+    handleEnsureRfqDetail(rfqId, updatedRfq);
     void upsertRfqAndItemsInDb(updatedRfq);
 
     pushNotifications([
@@ -2296,7 +2302,7 @@ export default function App() {
           myIncoming += 1;
         }
       }
-      for (const b of r.quotations) {
+      for (const b of r.quotations ?? []) {
         if (b.salesAdminId === currentUser.id) {
           completedCount += 1;
           totalQuotedIdr += b.totalIdr || 0;

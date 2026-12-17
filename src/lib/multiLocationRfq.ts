@@ -2180,22 +2180,23 @@ export async function fetchActiveBuilderDataFromDb(rfqId: string): Promise<Activ
   }
 
   try {
-    const [hdrRes, skuRes] = await Promise.all([
-      supabase
+    let hdrRes = await supabase
+      .from('rfqs')
+      .select(
+        'id,rfq_number,title,customer_name,sales_id,sales_name,assigned_sales_admin_id,cost_calc_status,assigned_at,cost_completed_at,top_days,created_at',
+      )
+      .eq('id', rfqId)
+      .limit(1);
+
+    if (!hdrRes.error && (!hdrRes.data || hdrRes.data.length === 0)) {
+      hdrRes = await supabase
         .from('rfqs')
         .select(
           'id,rfq_number,title,customer_name,sales_id,sales_name,assigned_sales_admin_id,cost_calc_status,assigned_at,cost_completed_at,top_days,created_at',
         )
-        .eq('id', rfqId)
-        .limit(1),
-      supabase
-        .from('rfq_sku_items')
-        .select(
-          'id,rfq_id,sku_code,item_name,total_qty,actual_weight_kg,length_cm,width_cm,height_cm,dg_level,unit_cogs,target_margin_pct,include_ppn,pricing_mode,assigned_sales_admin_id,calc_status,created_at,updated_at',
-        )
-        .eq('rfq_id', rfqId)
-        .order('created_at', { ascending: true }),
-    ]);
+        .eq('rfq_number', rfqId)
+        .limit(1);
+    }
 
     if (hdrRes.error) {
       console.error('[multiLocationRfq] fetchActiveBuilderDataFromDb rfqs error:', hdrRes.error);
@@ -2210,6 +2211,17 @@ export async function fetchActiveBuilderDataFromDb(rfqId: string): Promise<Activ
       };
     }
 
+    const r = hdrRes.data?.[0];
+    const resolvedRfqId = r?.id ? String(r.id) : rfqId;
+
+    const skuRes = await supabase
+      .from('rfq_sku_items')
+      .select(
+        'id,rfq_id,sku_code,item_name,total_qty,actual_weight_kg,length_cm,width_cm,height_cm,dg_level,unit_cogs,target_margin_pct,include_ppn,pricing_mode,assigned_sales_admin_id,calc_status,created_at,updated_at',
+      )
+      .eq('rfq_id', resolvedRfqId)
+      .order('created_at', { ascending: true });
+
     if (skuRes.error) {
       console.error('[multiLocationRfq] fetchActiveBuilderDataFromDb rfq_sku_items error:', skuRes.error);
       toast.error(`Failed loading SKU costs & dimensions: ${skuRes.error.message}`);
@@ -2223,7 +2235,6 @@ export async function fetchActiveBuilderDataFromDb(rfqId: string): Promise<Activ
       };
     }
 
-    const r = hdrRes.data?.[0];
     const header: MultiLocationRfqHeader | undefined = r
       ? {
           id: String(r.id),
@@ -2303,15 +2314,15 @@ export async function fetchActiveBuilderDataFromDb(rfqId: string): Promise<Activ
     // Sync local store cache
     const nextStore = loadLocalStore();
     if (header) {
-      nextStore.headers = [header, ...nextStore.headers.filter((h) => h.id !== rfqId)];
+      nextStore.headers = [header, ...nextStore.headers.filter((h) => h.id !== resolvedRfqId)];
     }
     if (skuItems.length > 0) {
       nextStore.skuItems = [
-        ...nextStore.skuItems.filter((s) => s.rfq_id !== rfqId),
+        ...nextStore.skuItems.filter((s) => s.rfq_id !== resolvedRfqId),
         ...skuItems,
       ];
       nextStore.splits = [
-        ...nextStore.splits.filter((sp) => sp.rfq_id !== rfqId),
+        ...nextStore.splits.filter((sp) => sp.rfq_id !== resolvedRfqId),
         ...allSplits,
       ];
     }

@@ -1714,20 +1714,21 @@ export async function checkProfileIsActive(
         .from('profiles')
         .select('id,email,is_active')
         .ilike('email', cleanEmail)
-        .maybeSingle();
-      if (!error && data) {
-        return data.is_active !== false;
+        .limit(1);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data[0].is_active !== false;
       }
     }
 
-    if (cleanId) {
+    // Only query public.profiles.id (uuid column) when cleanId is a valid UUID
+    if (cleanId && UUID_REGEX.test(cleanId)) {
       const { data, error } = await supabase
         .from('profiles')
         .select('id,email,is_active')
         .eq('id', cleanId)
-        .maybeSingle();
-      if (!error && data) {
-        return data.is_active !== false;
+        .limit(1);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data[0].is_active !== false;
       }
     }
     return null;
@@ -1747,6 +1748,8 @@ export async function updateUserProfileActiveStatusInDb(
 
   try {
     const emailLower = user.email.trim().toLowerCase();
+    const cleanUserId = String(user.id || '').trim();
+    const hasUuidId = Boolean(cleanUserId && UUID_REGEX.test(cleanUserId));
     const patch = isActive
       ? { is_active: true, deactivated_at: null }
       : { is_active: false, deactivated_at: deactivatedAt };
@@ -1754,28 +1757,24 @@ export async function updateUserProfileActiveStatusInDb(
     let persisted = false;
     let persistedDeactivatedAt: string | null = deactivatedAt;
 
-    // 1) Directly execute UPDATE on public.profiles matched by id
-    if (user.id) {
+    // 1) Directly execute UPDATE on public.profiles matched by id ONLY when user.id is a valid UUID
+    if (hasUuidId) {
       const { data: idRows, error: idUpdateErr } = await supabase
         .from('profiles')
         .update(patch)
-        .eq('id', user.id)
+        .eq('id', cleanUserId)
         .select('id,email,is_active,deactivated_at');
 
       if (idUpdateErr) {
-        const isUuidSyntaxMismatch =
-          !UUID_REGEX.test(user.id) &&
-          /invalid input syntax for type uuid/i.test(idUpdateErr.message);
-        if (!isUuidSyntaxMismatch) {
-          return { ok: false, deactivatedAt, error: idUpdateErr.message };
-        }
-      } else if (Array.isArray(idRows) && idRows.length > 0) {
+        return { ok: false, deactivatedAt, error: idUpdateErr.message };
+      }
+      if (Array.isArray(idRows) && idRows.length > 0) {
         persisted = true;
         persistedDeactivatedAt = idRows[0].deactivated_at ?? deactivatedAt;
       }
     }
 
-    // 2) If no profile row matched user.id (or profiles.id is an Auth UUID), match by email
+    // 2) Match by email (used when user.id is a non-UUID mock/seed ID like "sadmin-4" or Auth UUID differs)
     if (!persisted && emailLower) {
       const { data: emailRows, error: emailUpdateErr } = await supabase
         .from('profiles')
@@ -1792,12 +1791,20 @@ export async function updateUserProfileActiveStatusInDb(
       }
     }
 
-    // 3) Only if no profile row exists yet in public.profiles, insert a new row
+    // 3) Only if no profile row exists yet in public.profiles, insert a new row with a valid UUID
     if (!persisted) {
+      const safeProfileId = hasUuidId
+        ? cleanUserId
+        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : '';
+      if (!safeProfileId) {
+        return { ok: false, deactivatedAt, error: 'Unable to generate a valid UUID for public.profiles.' };
+      }
       const { data: insertedRows, error: insertErr } = await supabase
         .from('profiles')
         .insert({
-          id: user.id,
+          id: safeProfileId,
           email: emailLower,
           is_active: isActive,
           deactivated_at: deactivatedAt,
@@ -1805,27 +1812,9 @@ export async function updateUserProfileActiveStatusInDb(
         .select('id,is_active,deactivated_at');
 
       if (insertErr) {
-        const isUuidSyntaxMismatch =
-          !UUID_REGEX.test(user.id) &&
-          /invalid input syntax for type uuid/i.test(insertErr.message);
-        if (isUuidSyntaxMismatch && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-          const retry = await supabase
-            .from('profiles')
-            .insert({
-              id: crypto.randomUUID(),
-              email: emailLower,
-              is_active: isActive,
-              deactivated_at: deactivatedAt,
-            })
-            .select('id,is_active,deactivated_at');
-          if (retry.error) {
-            return { ok: false, deactivatedAt, error: retry.error.message };
-          }
-          persistedDeactivatedAt = retry.data?.[0]?.deactivated_at ?? deactivatedAt;
-        } else {
-          return { ok: false, deactivatedAt, error: insertErr.message };
-        }
-      } else if (Array.isArray(insertedRows) && insertedRows.length > 0) {
+        return { ok: false, deactivatedAt, error: insertErr.message };
+      }
+      if (Array.isArray(insertedRows) && insertedRows.length > 0) {
         persistedDeactivatedAt = insertedRows[0].deactivated_at ?? deactivatedAt;
       }
     }
@@ -1854,35 +1843,39 @@ async function ensureNewUserProfileExistsInDb(user: AppUser): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   try {
     const emailLower = user.email.trim().toLowerCase();
-    const { data: existing } = await supabase
-      .from('profiles')
-      .select('id')
-      .or(`id.eq.${user.id},email.eq.${emailLower}`)
-      .limit(1);
+    const cleanUserId = String(user.id || '').trim();
+    const hasUuidId = Boolean(cleanUserId && UUID_REGEX.test(cleanUserId));
+
+    const { data: existing } = hasUuidId
+      ? await supabase
+          .from('profiles')
+          .select('id')
+          .or(`id.eq.${cleanUserId},email.eq.${emailLower}`)
+          .limit(1)
+      : await supabase
+          .from('profiles')
+          .select('id')
+          .ilike('email', emailLower)
+          .limit(1);
+
     if (existing && existing.length > 0) {
       // Never overwrite existing records in public.profiles
       return;
     }
-    const { error: insertErr } = await supabase.from('profiles').insert({
-      id: user.id,
+
+    const safeProfileId = hasUuidId
+      ? cleanUserId
+      : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : '';
+    if (!safeProfileId) return;
+
+    await supabase.from('profiles').insert({
+      id: safeProfileId,
       email: emailLower,
       is_active: true,
       deactivated_at: null,
     });
-    if (
-      insertErr &&
-      !UUID_REGEX.test(user.id) &&
-      /invalid input syntax for type uuid/i.test(insertErr.message) &&
-      typeof crypto !== 'undefined' &&
-      typeof crypto.randomUUID === 'function'
-    ) {
-      await supabase.from('profiles').insert({
-        id: crypto.randomUUID(),
-        email: emailLower,
-        is_active: true,
-        deactivated_at: null,
-      });
-    }
   } catch {
     // Non-blocking for new-user profile bootstrap
   }

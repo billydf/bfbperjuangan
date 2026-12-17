@@ -61,10 +61,10 @@ export function QuotationPreviewModal({
   const quotationNumber = existingBatch
     ? existingBatch.quotationNumber
     : generateBatchQuotationNumber(rfq.rfqNumber, nextBatchNumber);
-  const matchedCustomer = customers.find(
+  const matchedCustomer = (customers ?? []).find(
     (c) =>
-      c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
-      c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+      (c?.id ?? '').toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+      (c?.companyName ?? '').trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
   );
   const effectiveTopDays =
     rfq.topDays !== null && rfq.topDays !== undefined
@@ -74,7 +74,7 @@ export function QuotationPreviewModal({
       : 0;
 
   const [items, setItems] = useState<RfqItem[]>(() =>
-    rfq.items.map((item) => {
+    (rfq.items ?? []).map((item) => {
       const marginPct =
         item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
       const cofPct = calculateCofPercent(effectiveTopDays, item.category);
@@ -112,9 +112,9 @@ export function QuotationPreviewModal({
   // Pending Pricing, Unable to Quote / Delayed, and already Quoted items are unchecked and disabled.
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
     if (existingBatch) {
-      return existingBatch.itemIds;
+      return existingBatch.itemIds ?? [];
     }
-    return rfq.items.filter((i) => i.pricingStatus === 'Priced').map((i) => i.id);
+    return (rfq.items ?? []).filter((i) => i?.pricingStatus === 'Priced').map((i) => i.id);
   });
 
   const [includePpn, setIncludePpn] = useState<boolean>(

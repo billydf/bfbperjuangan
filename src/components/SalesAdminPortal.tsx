@@ -25,6 +25,7 @@ import {
   saveSplitLogisticsAndMarkSkuDone,
 } from '../lib/multiLocationRfq';
 import { fetchRfqDetailFromDb } from '../lib/supabaseData';
+import { toast } from '../lib/toast';
 import {
   AppUser,
   Customer,
@@ -60,6 +61,7 @@ import {
   isJabodetabekLocation,
   ShipmentLogisticsResult,
 } from '../utils/shipmentCalculator';
+import { BuilderErrorBoundary } from './BuilderErrorBoundary';
 import { MultiLocationRfqWorkspace } from './MultiLocationRfqWorkspace';
 import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPreviewModal';
 import { ReferenceImageLink } from './ReferenceImageModal';
@@ -162,17 +164,18 @@ export function SalesAdminPortal({
   onOpenBuilderForRfq,
   onOpenExport,
 }: SalesAdminPortalProps) {
-  const resolveEffectiveTopDays = (rfq: Pick<RFQ, 'topDays' | 'customerId' | 'customerName'>) => {
+  const resolveEffectiveTopDays = (rfq?: Pick<RFQ, 'topDays' | 'customerId' | 'customerName'> | null) => {
+    if (!rfq) return 0;
     if (rfq.topDays !== null && rfq.topDays !== undefined) {
-      return Number(rfq.topDays);
+      return Number(rfq.topDays) || 0;
     }
-    const matched = customers.find(
+    const matched = (customers ?? []).find(
       (c) =>
-        c.id.toLowerCase() === (rfq.customerId || '').toLowerCase() ||
-        c.companyName.trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
+        (c?.id ?? '').toLowerCase() === (rfq.customerId || '').toLowerCase() ||
+        (c?.companyName ?? '').trim().toLowerCase() === (rfq.customerName || '').trim().toLowerCase(),
     );
     if (matched && matched.topDays !== null && matched.topDays !== undefined) {
-      return Number(matched.topDays);
+      return Number(matched.topDays) || 0;
     }
     return 0;
   };
@@ -190,8 +193,10 @@ export function SalesAdminPortal({
     const inProgress: RequestWithRfq[] = [];
     const completed: Array<{ rfq: RFQ; batch: QuotationBatch }> = [];
 
-    for (const rfq of allRfqs) {
+    for (const rfq of allRfqs ?? []) {
+      if (!rfq) continue;
       for (const req of rfq.quotationRequests ?? []) {
+        if (!req) continue;
         const isBroadcastWaiting =
           req.assignmentMode === 'BROADCAST' && req.status === 'Waiting Sales Admin';
         const isDirectToMeWaiting =
@@ -211,20 +216,20 @@ export function SalesAdminPortal({
         }
       }
 
-      for (const batch of rfq.quotations) {
-        if (batch.salesAdminId === currentUser.id) {
+      for (const batch of rfq.quotations ?? []) {
+        if (batch && batch.salesAdminId === currentUser.id) {
           completed.push({ rfq, batch });
         }
       }
     }
 
-    incoming.sort((a, b) => b.request.createdAt.localeCompare(a.request.createdAt));
+    incoming.sort((a, b) => (b.request?.createdAt ?? '').localeCompare(a.request?.createdAt ?? ''));
     inProgress.sort((a, b) =>
-      (b.request.acceptedAt || b.request.createdAt).localeCompare(
-        a.request.acceptedAt || a.request.createdAt,
+      (b.request?.acceptedAt || b.request?.createdAt || '').localeCompare(
+        a.request?.acceptedAt || a.request?.createdAt || '',
       ),
     );
-    completed.sort((a, b) => b.batch.createdAt.localeCompare(a.batch.createdAt));
+    completed.sort((a, b) => (b.batch?.createdAt ?? '').localeCompare(a.batch?.createdAt ?? ''));
 
     return {
       incomingRows: incoming,
@@ -236,7 +241,8 @@ export function SalesAdminPortal({
   // Filtered Incoming Rows
   const filteredIncoming = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return incomingRows.filter(({ rfq, request }) => {
+    return (incomingRows ?? []).filter(({ rfq, request }) => {
+      if (!rfq || !request) return false;
       if (queueFilter === 'broadcast') {
         if (!(request.assignmentMode === 'BROADCAST' && request.status === 'Waiting Sales Admin')) {
           return false;
@@ -251,11 +257,11 @@ export function SalesAdminPortal({
 
       if (!q) return true;
       return (
-        rfq.rfqNumber.toLowerCase().includes(q) ||
-        request.quotationNumber.toLowerCase().includes(q) ||
-        rfq.title.toLowerCase().includes(q) ||
-        rfq.customerName.toLowerCase().includes(q) ||
-        rfq.salesName.toLowerCase().includes(q)
+        (rfq.rfqNumber ?? '').toLowerCase().includes(q) ||
+        (request.quotationNumber ?? '').toLowerCase().includes(q) ||
+        (rfq.title ?? '').toLowerCase().includes(q) ||
+        (rfq.customerName ?? '').toLowerCase().includes(q) ||
+        (rfq.salesName ?? '').toLowerCase().includes(q)
       );
     });
   }, [incomingRows, queueFilter, searchQuery]);
@@ -294,46 +300,52 @@ export function SalesAdminPortal({
   const prevDraftRfqIdRef = useRef<string | null>(null);
 
   const allBuilderTargets: RequestWithRfq[] = useMemo(() => {
-    const base = [...myInProgressRows];
+    const base = [...(myInProgressRows ?? [])];
     const seenRfqIds = new Set(base.map((b) => b.rfq.id));
 
-    const makeSyntheticRequest = (rfq: RFQ): QuotationRequest => ({
-      id: `pool-req-${rfq.id}`,
-      rfqId: rfq.id,
-      quotationNumber: `${rfq.rfqNumber.replace(/^RFQ-/i, 'QUO-')}-B${(rfq.quotations?.length ?? 0) + 1}`,
-      batchNumber: (rfq.quotations?.length ?? 0) + 1,
-      assignmentMode: 'DIRECT',
-      assignedSalesAdminId: currentUser.id,
-      assignedSalesAdminName: currentUser.name,
-      claimedBySalesAdminId: currentUser.id,
-      claimedBySalesAdminName: currentUser.name,
-      status: 'Quotation In Progress',
-      createdAt: rfq.updatedAt || rfq.createdAt,
-      acceptedAt: rfq.assignedAt || rfq.updatedAt,
-      requestedBySalesId: rfq.salesId,
-      requestedBySalesName: rfq.salesName,
-      itemIds: rfq.items.map((i) => i.id),
-      itemConfigs: rfq.items.map((item) => {
-        const marginPct =
-          item.requestedMarginPercent ??
-          item.markupPercent ??
-          getMinMarginPercent(item.category);
-        return {
-          itemId: item.id,
-          requestedMarginPercent: marginPct,
-          targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
-          salesNote: item.salesNotes || item.salesAdminRequestNote || '',
-        };
-      }),
-      includeTaxPpn: rfq.includeTaxPpn ?? true,
-      needsShippingCalc: true,
-    });
+    const makeSyntheticRequest = (rfq: RFQ): QuotationRequest => {
+      const safeItems = rfq.items ?? [];
+      const safeRfNumber = rfq.rfqNumber || rfq.id || 'RFQ';
+      return {
+        id: `pool-req-${rfq.id}`,
+        rfqId: rfq.id,
+        quotationNumber: `${safeRfNumber.replace(/^RFQ-/i, 'QUO-')}-B${(rfq.quotations?.length ?? 0) + 1}`,
+        batchNumber: (rfq.quotations?.length ?? 0) + 1,
+        assignmentMode: 'DIRECT',
+        assignedSalesAdminId: currentUser.id,
+        assignedSalesAdminName: currentUser.name,
+        claimedBySalesAdminId: currentUser.id,
+        claimedBySalesAdminName: currentUser.name,
+        status: 'Quotation In Progress',
+        createdAt: rfq.updatedAt || rfq.createdAt || new Date().toISOString(),
+        acceptedAt: rfq.assignedAt || rfq.updatedAt || new Date().toISOString(),
+        requestedBySalesId: rfq.salesId ?? '',
+        requestedBySalesName: rfq.salesName ?? '',
+        itemIds: safeItems.map((i) => i.id),
+        itemConfigs: safeItems.map((item) => {
+          const marginPct =
+            item.requestedMarginPercent ??
+            item.markupPercent ??
+            getMinMarginPercent(item.category);
+          return {
+            itemId: item.id,
+            requestedMarginPercent: marginPct,
+            targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
+            salesNote: item.salesNotes || item.salesAdminRequestNote || '',
+          };
+        }),
+        includeTaxPpn: rfq.includeTaxPpn ?? true,
+        needsShippingCalc: true,
+      };
+    };
 
     const candidates: RFQ[] = [];
     if (directBuilderRfq) candidates.push(directBuilderRfq);
-    for (const rfq of allRfqs) {
+    for (const rfq of allRfqs ?? []) {
+      if (!rfq) continue;
       if (
         rfq.id === selectedRfqId ||
+        rfq.rfqNumber === selectedRfqId ||
         (rfq.assignedSalesAdminId === currentUser.id && rfq.costCalcStatus !== 'COMPLETED')
       ) {
         candidates.push(rfq);
@@ -341,11 +353,11 @@ export function SalesAdminPortal({
     }
 
     for (const rfq of candidates) {
-      if (seenRfqIds.has(rfq.id)) continue;
+      if (!rfq || seenRfqIds.has(rfq.id)) continue;
       seenRfqIds.add(rfq.id);
       const existingReq =
-        (rfq.quotationRequests ?? []).find((q) => q.status === 'Quotation In Progress') ??
-        (rfq.quotationRequests ?? []).find((q) => q.status !== 'Completed');
+        (rfq.quotationRequests ?? []).find((q) => q?.status === 'Quotation In Progress') ??
+        (rfq.quotationRequests ?? []).find((q) => q?.status !== 'Completed');
       base.push({
         rfq,
         request: existingReq ?? makeSyntheticRequest(rfq),
@@ -359,7 +371,10 @@ export function SalesAdminPortal({
   const activeBuilderTarget: RequestWithRfq | null = useMemo(() => {
     let chosen: RequestWithRfq | null = null;
     if (selectedRfqId) {
-      chosen = allBuilderTargets.find((r) => r.rfq.id === selectedRfqId) ?? null;
+      chosen =
+        allBuilderTargets.find(
+          (r) => r.rfq.id === selectedRfqId || r.rfq.rfqNumber === selectedRfqId,
+        ) ?? null;
     }
     if (!chosen && selectedRequestId) {
       chosen = allBuilderTargets.find((r) => r.request.id === selectedRequestId) ?? null;
@@ -370,21 +385,29 @@ export function SalesAdminPortal({
     if (!chosen) return null;
 
     const rfqToUse =
-      directBuilderRfq && directBuilderRfq.id === chosen.rfq.id ? directBuilderRfq : chosen.rfq;
-    const itemIds =
-      chosen.request.itemIds.length > 0
-        ? chosen.request.itemIds
-        : rfqToUse.items.map((i) => i.id);
+      directBuilderRfq &&
+      (directBuilderRfq.id === chosen.rfq.id || directBuilderRfq.rfqNumber === chosen.rfq.rfqNumber)
+        ? directBuilderRfq
+        : chosen.rfq;
+    const safeItems = rfqToUse.items ?? [];
+    const reqItemIds = chosen.request?.itemIds ?? [];
+    const itemIds = reqItemIds.length > 0 ? reqItemIds : safeItems.map((i) => i.id);
     return {
-      rfq: rfqToUse,
+      rfq: {
+        ...rfqToUse,
+        items: safeItems,
+        quotations: rfqToUse.quotations ?? [],
+        quotationRequests: rfqToUse.quotationRequests ?? [],
+      },
       request: {
         ...chosen.request,
         itemIds,
+        itemConfigs: chosen.request?.itemConfigs ?? [],
       },
     };
   }, [allBuilderTargets, selectedRfqId, selectedRequestId, directBuilderRfq]);
 
-  const targetBuilderRfqId = selectedRfqId ?? activeBuilderTarget?.rfq.id ?? null;
+  const targetBuilderRfqId = selectedRfqId ?? activeBuilderTarget?.rfq?.id ?? null;
 
   // Directly hydrate RFQ header, rfq_sku_items (COGS, dims, weight, DG), and WAREHOUSE splits from Supabase
   useEffect(() => {
@@ -400,93 +423,205 @@ export function SalesAdminPortal({
     void Promise.all([
       fetchRfqDetailFromDb(targetBuilderRfqId),
       fetchActiveBuilderDataFromDb(targetBuilderRfqId),
-    ]).then(([detailRfq, builderData]) => {
-      if (!active) return;
+    ])
+      .then(([detailRfq, builderData]) => {
+        if (!active) return;
 
-      if (!builderData.ok && !detailRfq) {
-        setBuilderLoadState('error');
-        setBuilderLoadError(
-          builderData.error || `Unable to load RFQ (${targetBuilderRfqId}) from Supabase.`,
-        );
-        return;
-      }
-
-      const baseRfq = detailRfq ?? allRfqs.find((r) => r.id === targetBuilderRfqId) ?? null;
-      if (baseRfq) {
-        const usedSkuIds = new Set<string>();
-        const enrichedItems = baseRfq.items.map((item, idx) => {
-          const expectedCode = `sku-${baseRfq.rfqNumber}-${idx + 1}`.toLowerCase();
-          const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
-          const titleNorm = item.title.trim().toLowerCase();
-          const origNorm = (item.originalItemName || '').trim().toLowerCase();
-
-          const matchedSku =
-            builderData.skuItems.find(
-              (s) => !usedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode,
-            ) ??
-            builderData.skuItems.find(
-              (s) =>
-                !usedSkuIds.has(s.id) &&
-                (s.item_name.trim().toLowerCase() === titleNorm ||
-                  (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
-            ) ??
-            builderData.skuItems.find(
-              (s) => !usedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode,
-            ) ??
-            (builderData.skuItems[idx] && !usedSkuIds.has(builderData.skuItems[idx].id)
-              ? builderData.skuItems[idx]
-              : undefined);
-
-          if (!matchedSku) return item;
-          usedSkuIds.add(matchedSku.id);
-          const itemSplits = builderData.allSplits.filter(
-            (sp) => sp.rfq_sku_item_id === matchedSku.id,
+        if (!builderData.ok && !detailRfq) {
+          setBuilderLoadState('error');
+          setBuilderLoadError(
+            builderData.error || `Unable to load RFQ (${targetBuilderRfqId}) from Supabase.`,
           );
-          const hasWarehouseSplit = itemSplits.some((sp) => sp.fulfillment_method === 'WAREHOUSE');
+          return;
+        }
 
-          return {
-            ...item,
-            cogsIdr: item.cogsIdr > 0 ? item.cogsIdr : matchedSku.unit_cogs || 0,
-            weightKg: matchedSku.actual_weight_kg > 0 ? matchedSku.actual_weight_kg : item.weightKg,
-            lengthCm: matchedSku.length_cm > 0 ? matchedSku.length_cm : item.lengthCm,
-            widthCm: matchedSku.width_cm > 0 ? matchedSku.width_cm : item.widthCm,
-            heightCm: matchedSku.height_cm > 0 ? matchedSku.height_cm : item.heightCm,
-            dgLevel: matchedSku.dg_level ?? item.dgLevel ?? 0,
-            shippingType: item.isNonPhysical
-              ? ('NON_PHYSICAL' as const)
-              : hasWarehouseSplit
-              ? ('VIA_WAREHOUSE' as const)
-              : item.shippingType,
-            shipmentSplits: itemSplits.length > 0 ? itemSplits : item.shipmentSplits,
+        const safeAllRfqs = allRfqs ?? [];
+        const baseFromList =
+          safeAllRfqs.find(
+            (r) => r.id === targetBuilderRfqId || r.rfqNumber === targetBuilderRfqId,
+          ) ?? null;
+
+        let baseRfq: RFQ | null = detailRfq ?? baseFromList;
+
+        // Synthesize minimal RFQ from rfqs header + rfq_sku_items + rfq_shipment_splits if not present locally
+        if (!baseRfq && builderData.header) {
+          const hdr = builderData.header;
+          const nowIso = hdr.created_at || new Date().toISOString();
+          const topDaysVal = Number(hdr.top_days ?? 0);
+          const synthItems: RfqItem[] = (builderData.skuItems ?? []).map((sku, idx) => {
+            const skuSplits = (builderData.allSplits ?? []).filter(
+              (sp) => sp.rfq_sku_item_id === sku.id,
+            );
+            const hasWh = skuSplits.some((sp) => (sp.fulfillment_method ?? 'WAREHOUSE') === 'WAREHOUSE');
+            return {
+              id: sku.id || `sku-item-${idx + 1}`,
+              category: 'IT & Peripherals',
+              assignedPicId: '',
+              assignedPicName: '',
+              title: sku.item_name || sku.sku_code || `SKU #${idx + 1}`,
+              blibliSku: sku.sku_code || undefined,
+              quantity: Math.max(1, Number(sku.total_qty ?? 1)),
+              estimatedQuotationDate: '',
+              pricingStatus: 'Priced',
+              cogsIdr: Number(sku.unit_cogs ?? 0),
+              weightKg: Number(sku.actual_weight_kg ?? 0),
+              lengthCm: Number(sku.length_cm ?? 0),
+              widthCm: Number(sku.width_cm ?? 0),
+              heightCm: Number(sku.height_cm ?? 0),
+              dgLevel: ([0, 1, 2].includes(Number(sku.dg_level)) ? Number(sku.dg_level) : 0) as DgLevel,
+              requestedMarginPercent: Number(sku.target_margin_pct ?? 8),
+              markupPercent: Number(sku.target_margin_pct ?? 8),
+              cofPercent: calculateCofPercent(topDaysVal, 'IT & Peripherals'),
+              priceValidUntil: '',
+              productNotes: '',
+              attachments: [],
+              isPriced: true,
+              isNonPhysical: false,
+              revisionRequested: false,
+              revisionNote: '',
+              shippingType: hasWh ? 'VIA_WAREHOUSE' : 'DIRECT_DROPSHIP',
+              hasMultipleLocations: skuSplits.length > 1,
+              shipmentSplits: skuSplits,
+            };
+          });
+
+          baseRfq = {
+            id: hdr.id,
+            rfqNumber: hdr.rfq_number || hdr.id,
+            title: hdr.title || 'Multi-Location RFQ',
+            createdDate: nowIso.slice(0, 10),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            customerId: '',
+            customerName: hdr.customer_name || '',
+            customerAddress: '',
+            customerPicEmail: '',
+            salesId: hdr.sales_id || '',
+            salesEmail: '',
+            salesName: hdr.sales_name || '',
+            salesSector: 'Commercial',
+            topDays: topDaysVal,
+            status: 'Quotation In Progress',
+            includeTaxPpn: true,
+            hasRevisionRequest: false,
+            assignedSalesAdminId: hdr.assigned_sales_admin_id ?? currentUser.id,
+            costCalcStatus: hdr.cost_calc_status ?? 'IN_PROGRESS',
+            assignedAt: hdr.assigned_at ?? null,
+            costCompletedAt: hdr.cost_completed_at ?? null,
+            items: synthItems,
+            acceptedByPicIds: [],
+            quotations: [],
+            quotationRequests: [],
           };
-        });
+        }
 
-        setDirectBuilderRfq({
-          ...baseRfq,
-          topDays:
-            builderData.header?.top_days !== undefined
-              ? builderData.header.top_days
-              : baseRfq.topDays,
-          assignedSalesAdminId:
-            builderData.header?.assigned_sales_admin_id ?? baseRfq.assignedSalesAdminId,
-          costCalcStatus: builderData.header?.cost_calc_status ?? baseRfq.costCalcStatus,
-          items: enrichedItems,
-        });
-      }
+        if (baseRfq) {
+          const safeDbSkus = builderData.skuItems ?? [];
+          const safeDbSplits = builderData.allSplits ?? [];
+          const usedSkuIds = new Set<string>();
+          const enrichedItems = (baseRfq.items ?? []).map((item, idx) => {
+            const expectedCode = `sku-${baseRfq!.rfqNumber ?? baseRfq!.id}-${idx + 1}`.toLowerCase();
+            const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+            const titleNorm = (item.title || '').trim().toLowerCase();
+            const origNorm = (item.originalItemName || '').trim().toLowerCase();
 
-      setDbSkuItems(builderData.skuItems);
-      setDbSplits(builderData.allSplits);
-      setBuilderLoadState('loaded');
-    });
+            const matchedSku =
+              safeDbSkus.find(
+                (s) =>
+                  !usedSkuIds.has(s.id) &&
+                  itemSkuCode &&
+                  (s.sku_code ?? '').toLowerCase() === itemSkuCode,
+              ) ??
+              safeDbSkus.find(
+                (s) =>
+                  !usedSkuIds.has(s.id) &&
+                  ((s.item_name ?? '').trim().toLowerCase() === titleNorm ||
+                    (origNorm && (s.item_name ?? '').trim().toLowerCase() === origNorm)),
+              ) ??
+              safeDbSkus.find(
+                (s) => !usedSkuIds.has(s.id) && (s.sku_code ?? '').toLowerCase() === expectedCode,
+              ) ??
+              (safeDbSkus[idx] && !usedSkuIds.has(safeDbSkus[idx].id)
+                ? safeDbSkus[idx]
+                : undefined);
+
+            if (!matchedSku) return item;
+            usedSkuIds.add(matchedSku.id);
+            const itemSplits = safeDbSplits.filter(
+              (sp) => sp.rfq_sku_item_id === matchedSku.id,
+            );
+            const hasWarehouseSplit = itemSplits.some(
+              (sp) => (sp.fulfillment_method ?? 'WAREHOUSE') === 'WAREHOUSE',
+            );
+
+            return {
+              ...item,
+              cogsIdr: (item.cogsIdr ?? 0) > 0 ? item.cogsIdr : Number(matchedSku.unit_cogs ?? 0),
+              weightKg:
+                Number(matchedSku.actual_weight_kg ?? 0) > 0
+                  ? Number(matchedSku.actual_weight_kg)
+                  : Number(item.weightKg ?? 0),
+              lengthCm:
+                Number(matchedSku.length_cm ?? 0) > 0
+                  ? Number(matchedSku.length_cm)
+                  : Number(item.lengthCm ?? 0),
+              widthCm:
+                Number(matchedSku.width_cm ?? 0) > 0
+                  ? Number(matchedSku.width_cm)
+                  : Number(item.widthCm ?? 0),
+              heightCm:
+                Number(matchedSku.height_cm ?? 0) > 0
+                  ? Number(matchedSku.height_cm)
+                  : Number(item.heightCm ?? 0),
+              dgLevel: (matchedSku.dg_level ?? item.dgLevel ?? 0) as DgLevel,
+              shippingType: item.isNonPhysical
+                ? ('NON_PHYSICAL' as const)
+                : hasWarehouseSplit
+                ? ('VIA_WAREHOUSE' as const)
+                : item.shippingType,
+              shipmentSplits: itemSplits.length > 0 ? itemSplits : item.shipmentSplits ?? [],
+            };
+          });
+
+          setDirectBuilderRfq({
+            ...baseRfq,
+            topDays:
+              builderData.header?.top_days !== undefined
+                ? builderData.header.top_days
+                : baseRfq.topDays,
+            assignedSalesAdminId:
+              builderData.header?.assigned_sales_admin_id ?? baseRfq.assignedSalesAdminId,
+            costCalcStatus: builderData.header?.cost_calc_status ?? baseRfq.costCalcStatus,
+            items: enrichedItems,
+            quotations: baseRfq.quotations ?? [],
+            quotationRequests: baseRfq.quotationRequests ?? [],
+          });
+        }
+
+        setDbSkuItems(builderData.skuItems ?? []);
+        setDbSplits(builderData.allSplits ?? []);
+        setBuilderLoadState(builderData.ok ? 'loaded' : 'error');
+        if (!builderData.ok && builderData.error) {
+          setBuilderLoadError(builderData.error);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Unexpected error loading Quotation Builder data.';
+        console.error('[SalesAdminPortal] builder hydration exception:', err);
+        toast.error(msg);
+        setBuilderLoadState('error');
+        setBuilderLoadError(msg);
+      });
 
     return () => {
       active = false;
     };
-  }, [activeTab, targetBuilderRfqId, builderReloadTick, allRfqs]);
+  }, [activeTab, targetBuilderRfqId, builderReloadTick, allRfqs, currentUser.id]);
 
   // Initialize / update item drafts whenever activeBuilderTarget or freshly loaded DB SKU COGS change
   const dbSkuCogsKey = useMemo(
-    () => dbSkuItems.map((s) => `${s.id}:${s.unit_cogs}`).join('|'),
+    () => (dbSkuItems ?? []).map((s) => `${s.id}:${s.unit_cogs}`).join('|'),
     [dbSkuItems],
   );
 
@@ -498,14 +633,16 @@ export function SalesAdminPortal({
 
     setItemDrafts((prev) => {
       const nextDrafts: Record<string, BuilderItemDraft> = isNewRfq ? {} : { ...prev };
+      const reqItemIds = request?.itemIds ?? [];
+      const reqConfigs = request?.itemConfigs ?? [];
 
-      for (const item of rfq.items) {
-        if (!request.itemIds.includes(item.id)) continue;
+      for (const item of rfq.items ?? []) {
+        if (!item || (reqItemIds.length > 0 && !reqItemIds.includes(item.id))) continue;
         if (!isNewRfq && nextDrafts[item.id] && nextDrafts[item.id].unitSellingPriceIdr > 0) {
           continue;
         }
-        const cfg = request.itemConfigs.find((c) => c.itemId === item.id);
-        const cogs = item.cogsIdr || 0;
+        const cfg = reqConfigs.find((c) => c?.itemId === item.id);
+        const cogs = Number(item.cogsIdr || 0);
         const marginPct =
           cfg?.requestedMarginPercent ??
           item.requestedMarginPercent ??
@@ -521,7 +658,7 @@ export function SalesAdminPortal({
         });
         const unitMargin = Math.round(cogs * (marginPct / 100));
         const hasWarehouseSplits = (item.shipmentSplits ?? []).some(
-          (sp) => sp.fulfillment_method === 'WAREHOUSE',
+          (sp) => (sp?.fulfillment_method ?? 'WAREHOUSE') === 'WAREHOUSE',
         );
         const needsShipping =
           !item.isNonPhysical && (item.shippingType === 'VIA_WAREHOUSE' || hasWarehouseSplits);
@@ -539,9 +676,9 @@ export function SalesAdminPortal({
     });
 
     if (isNewRfq) {
-      setPpnRate(request.includeTaxPpn ? 11 : 0);
-      setOtherCostIdr(request.otherCostIdr ?? rfq.otherCostIdr ?? 0);
-      setOtherCostDescription(request.otherCostDescription ?? rfq.otherCostDescription ?? '');
+      setPpnRate(request?.includeTaxPpn ? 11 : 0);
+      setOtherCostIdr(request?.otherCostIdr ?? rfq.otherCostIdr ?? 0);
+      setOtherCostDescription(request?.otherCostDescription ?? rfq.otherCostDescription ?? '');
       setOtherCostError('');
       setShowPreviewModal(false);
       setPublishNotice('');
@@ -552,13 +689,439 @@ export function SalesAdminPortal({
     }
   }, [activeBuilderTarget?.rfq.id, activeBuilderTarget?.request.id, dbSkuCogsKey]);
 
+  // ALL Builder Hooks MUST stay unconditionally above any early tab returns
+  const builderItems = useMemo(() => {
+    if (!activeBuilderTarget?.rfq) return [];
+    const items = (activeBuilderTarget.rfq.items ?? []).filter(Boolean);
+    const reqIds = activeBuilderTarget.request?.itemIds ?? [];
+    return reqIds.length > 0 ? items.filter((i) => reqIds.includes(i.id)) : items;
+  }, [activeBuilderTarget]);
+
+  // Match each builder item to its DB rfq_sku_items + rfq_shipment_splits
+  const matchedSkuAndSplitsByItemId = useMemo(() => {
+    const result = new Map<
+      string,
+      {
+        skuItem: RfqSkuItem | null;
+        allSplits: RfqShipmentSplit[];
+        warehouseSplits: RfqShipmentSplit[];
+        dropshipSplits: RfqShipmentSplit[];
+        weightKg: number;
+        lengthCm: number;
+        widthCm: number;
+        heightCm: number;
+        dgLevel: DgLevel;
+      }
+    >();
+    if (!activeBuilderTarget?.rfq) return result;
+    const { rfq } = activeBuilderTarget;
+    const matchedSkuIds = new Set<string>();
+    const safeDbSkus = dbSkuItems ?? [];
+    const safeDbSplits = dbSplits ?? [];
+
+    (rfq.items ?? []).forEach((item, idx) => {
+      if (!item) return;
+      const expectedCode = `sku-${rfq.rfqNumber ?? rfq.id}-${idx + 1}`.toLowerCase();
+      const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+      const titleNorm = (item.title || '').trim().toLowerCase();
+      const origNorm = (item.originalItemName || '').trim().toLowerCase();
+
+      const matchedSku =
+        safeDbSkus.find(
+          (s) =>
+            !matchedSkuIds.has(s.id) &&
+            itemSkuCode &&
+            (s.sku_code ?? '').toLowerCase() === itemSkuCode,
+        ) ??
+        safeDbSkus.find(
+          (s) =>
+            !matchedSkuIds.has(s.id) &&
+            ((s.item_name ?? '').trim().toLowerCase() === titleNorm ||
+              (origNorm && (s.item_name ?? '').trim().toLowerCase() === origNorm)),
+        ) ??
+        safeDbSkus.find(
+          (s) => !matchedSkuIds.has(s.id) && (s.sku_code ?? '').toLowerCase() === expectedCode,
+        ) ??
+        (safeDbSkus[idx] && !matchedSkuIds.has(safeDbSkus[idx].id)
+          ? safeDbSkus[idx]
+          : safeDbSkus.find((s) => !matchedSkuIds.has(s.id))) ??
+        null;
+
+      if (matchedSku) matchedSkuIds.add(matchedSku.id);
+
+      const dbChildSplits = matchedSku
+        ? safeDbSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id)
+        : [];
+      const fallbackSplits: RfqShipmentSplit[] =
+        item.shipmentSplits && item.shipmentSplits.length > 0
+          ? item.shipmentSplits
+          : [
+              {
+                id: `split-${item.id}-1`,
+                rfq_sku_item_id: matchedSku?.id ?? `sku-${item.id}`,
+                rfq_id: rfq.id,
+                destination_province: '',
+                destination_city: 'Jakarta',
+                postal_code: '',
+                delivery_address: rfq.customerAddress || '',
+                split_qty: Math.max(1, item.quantity || 1),
+                fulfillment_method: isItemDropshipOrNonPhysical(item) ? 'DROPSHIP' : 'WAREHOUSE',
+                courier_service: null,
+                base_rate_per_kg: 0,
+                corporate_discount_pct: 0,
+                use_insurance: false,
+                wooden_packing: false,
+                require_physical_pod: false,
+                net_logistics_cost: 0,
+                final_selling_price_unit: 0,
+                final_selling_price_total: 0,
+              },
+            ];
+
+      const effectiveSplits = dbChildSplits.length > 0 ? dbChildSplits : fallbackSplits;
+      const nonPhysicalOrDropshipAll =
+        item.isNonPhysical ||
+        item.shippingType === 'NON_PHYSICAL' ||
+        item.shippingType === 'DIRECT_DROPSHIP';
+
+      const normalizedSplits = (effectiveSplits ?? []).map((sp) => ({
+        ...sp,
+        destination_province: sp.destination_province ?? '',
+        destination_city: sp.destination_city ?? '',
+        postal_code: sp.postal_code ?? '',
+        delivery_address: sp.delivery_address ?? '',
+        split_qty: Math.max(1, Number(sp.split_qty ?? 1)),
+        fulfillment_method: (nonPhysicalOrDropshipAll
+          ? 'DROPSHIP'
+          : sp.fulfillment_method ?? 'WAREHOUSE') as RfqShipmentSplit['fulfillment_method'],
+      }));
+
+      const warehouseSplits = normalizedSplits.filter(
+        (sp) => sp.fulfillment_method === 'WAREHOUSE',
+      );
+      const dropshipSplits = normalizedSplits.filter(
+        (sp) => sp.fulfillment_method === 'DROPSHIP',
+      );
+
+      const weightKg =
+        matchedSku && Number(matchedSku.actual_weight_kg ?? 0) > 0
+          ? Number(matchedSku.actual_weight_kg)
+          : Number(item.weightKg || 0);
+      const lengthCm =
+        matchedSku && Number(matchedSku.length_cm ?? 0) > 0
+          ? Number(matchedSku.length_cm)
+          : Number(item.lengthCm || 0);
+      const widthCm =
+        matchedSku && Number(matchedSku.width_cm ?? 0) > 0
+          ? Number(matchedSku.width_cm)
+          : Number(item.widthCm || 0);
+      const heightCm =
+        matchedSku && Number(matchedSku.height_cm ?? 0) > 0
+          ? Number(matchedSku.height_cm)
+          : Number(item.heightCm || 0);
+      const dgLevel = (matchedSku?.dg_level ?? item.dgLevel ?? 0) as DgLevel;
+
+      result.set(item.id, {
+        skuItem: matchedSku,
+        allSplits: normalizedSplits,
+        warehouseSplits,
+        dropshipSplits,
+        weightKg,
+        lengthCm,
+        widthCm,
+        heightCm,
+        dgLevel,
+      });
+    });
+    return result;
+  }, [activeBuilderTarget, dbSkuItems, dbSplits]);
+
+  const allBuilderWarehouseSplits = useMemo(() => {
+    const list: Array<{
+      item: RfqItem;
+      split: RfqShipmentSplit;
+      weightKg: number;
+      lengthCm: number;
+      widthCm: number;
+      heightCm: number;
+      dgLevel: DgLevel;
+    }> = [];
+    for (const item of builderItems ?? []) {
+      if (!item || item.isNonPhysical || item.shippingType === 'NON_PHYSICAL') continue;
+      const meta = matchedSkuAndSplitsByItemId.get(item.id);
+      if (!meta || (meta.warehouseSplits ?? []).length === 0) continue;
+      for (const sp of meta.warehouseSplits) {
+        if (!sp) continue;
+        list.push({
+          item,
+          split: sp,
+          weightKg: Number(meta.weightKg ?? 0),
+          lengthCm: Number(meta.lengthCm ?? 0),
+          widthCm: Number(meta.widthCm ?? 0),
+          heightCm: Number(meta.heightCm ?? 0),
+          dgLevel: (meta.dgLevel ?? 0) as DgLevel,
+        });
+      }
+    }
+    return list;
+  }, [builderItems, matchedSkuAndSplitsByItemId]);
+
+  const builderWarehouseSplitIdsKey = useMemo(
+    () => (allBuilderWarehouseSplits ?? []).map((x) => `${x.split.id}:${x.split.split_qty}`).join('|'),
+    [allBuilderWarehouseSplits],
+  );
+
+  // Initialize split drafts without overwriting existing user selections or loaded rates
+  useEffect(() => {
+    const reqId = activeBuilderTarget?.request?.id ?? null;
+    const isNewReq = prevBuilderReqIdRef.current !== reqId;
+    prevBuilderReqIdRef.current = reqId;
+
+    setSplitDrafts((prev) => {
+      const next: Record<string, BuilderSplitDraft> = isNewReq ? {} : { ...prev };
+      for (const { split: sp } of allBuilderWarehouseSplits ?? []) {
+        if (!sp || next[sp.id]) continue;
+        const defaultCourier = sp.courier_service || 'JNE Reg';
+        const lookupRows = ratesBySplit[sp.id] ?? [];
+        const lookupMatch = lookupRows.find(
+          (r) => (r?.courier_service ?? '').toLowerCase() === defaultCourier.toLowerCase(),
+        );
+        const presetFallback = getSplitPresetFallback(defaultCourier, sp);
+        const savedDbRate = Number(sp.base_rate_per_kg ?? 0);
+        const initialRate =
+          savedDbRate > 0
+            ? savedDbRate
+            : Number(lookupMatch?.rate_per_kg ?? presetFallback?.rate_per_kg ?? 0);
+
+        next[sp.id] = {
+          splitId: sp.id,
+          courier_service: lookupMatch?.courier_service ?? defaultCourier,
+          base_rate_per_kg: initialRate,
+          min_weight_kg:
+            sp.min_weight_kg ?? lookupMatch?.min_weight_kg ?? presetFallback?.min_weight_kg ?? 1,
+          min_charge:
+            sp.min_charge ?? lookupMatch?.min_charge ?? presetFallback?.min_charge ?? null,
+          corporate_discount_pct:
+            sp.courier_service && Number(sp.corporate_discount_pct ?? 0) >= 0
+              ? Number(sp.corporate_discount_pct ?? 0)
+              : lookupMatch?.corporate_discount_pct ??
+                presetFallback?.corporate_discount_pct ??
+                getCorporateDiscountDefault(defaultCourier),
+          use_insurance: Boolean(sp.use_insurance),
+          wooden_packing: Boolean(sp.wooden_packing),
+          require_physical_pod: Boolean(sp.require_physical_pod),
+          rateSource: savedDbRate > 0 ? 'db_saved' : lookupMatch ? 'lookup' : 'preset',
+        };
+      }
+      return next;
+    });
+  }, [activeBuilderTarget?.request?.id, allBuilderWarehouseSplits, ratesBySplit]);
+
+  const loadBuilderRatesForSplits = async (
+    targetItemIds?: string[],
+    autoSelectBest = false,
+  ) => {
+    const targets = targetItemIds
+      ? (allBuilderWarehouseSplits ?? []).filter((x) => targetItemIds.includes(x.item.id))
+      : allBuilderWarehouseSplits ?? [];
+    if (targets.length === 0) return;
+
+    setLoadingSplitRates(true);
+    try {
+      const entries = await Promise.all(
+        targets.map(async ({ split: sp }) => {
+          const rows = await lookupShippingRatesFromJakarta({
+            destinationProvince: sp.destination_province ?? '',
+            destinationCity: sp.destination_city ?? '',
+            postalCode: sp.postal_code ?? '',
+          });
+          return [sp.id, rows ?? []] as const;
+        }),
+      );
+      const nextRates: Record<string, ShippingRateLookupRow[]> = {};
+      for (const [id, rows] of entries) {
+        nextRates[id] = rows ?? [];
+      }
+      setRatesBySplit((prev) => ({ ...prev, ...nextRates }));
+
+      setSplitDrafts((prev) => {
+        const updated = { ...prev };
+        for (const entry of targets) {
+          const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } = entry;
+          const rows = nextRates[sp.id] ?? [];
+          if (rows.length === 0) continue;
+
+          const defaultCourier = sp.courier_service || 'JNE Reg';
+          const currentDraft: BuilderSplitDraft = updated[sp.id] ?? {
+            splitId: sp.id,
+            courier_service: defaultCourier,
+            base_rate_per_kg: Number(sp.base_rate_per_kg ?? 0),
+            min_weight_kg: Number(sp.min_weight_kg ?? 1),
+            min_charge: sp.min_charge ?? null,
+            corporate_discount_pct: getCorporateDiscountDefault(defaultCourier),
+            use_insurance: Boolean(sp.use_insurance),
+            wooden_packing: Boolean(sp.wooden_packing),
+            require_physical_pod: Boolean(sp.require_physical_pod),
+            rateSource: Number(sp.base_rate_per_kg ?? 0) > 0 ? 'db_saved' : 'preset',
+          };
+
+          const shouldPopulate =
+            autoSelectBest ||
+            (currentDraft.rateSource !== 'manual' &&
+              (Number(currentDraft.base_rate_per_kg) <= 0 ||
+                currentDraft.rateSource === 'preset' ||
+                !sp.courier_service));
+
+          if (!shouldPopulate) continue;
+
+          const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+          const evaluated = rows
+            .map((row) => ({
+              row,
+              res: calculateSplitLogistics({
+                qty: Number(sp.split_qty || 1),
+                unitCogs: Number(item.cogsIdr || 0),
+                actualWeightKg: Number(weightKg || 0),
+                lengthCm: Number(lengthCm || 0),
+                widthCm: Number(widthCm || 0),
+                heightCm: Number(heightCm || 0),
+                dgLevel: (dgLevel ?? 0) as DgLevel,
+                isJabodetabek: isJabo,
+                courierService: row.courier_service ?? defaultCourier,
+                ratePerKg: Number(row.rate_per_kg ?? 0),
+                minWeightKg: Number(row.min_weight_kg ?? 1),
+                minCharge: row.min_charge ?? null,
+                corporateDiscountPct: Number(row.corporate_discount_pct ?? 0),
+                useInsurance: currentDraft.use_insurance,
+                woodenPacking: currentDraft.wooden_packing,
+                requirePhysicalPod: currentDraft.require_physical_pod,
+              }),
+            }))
+            .filter((e) => e.res.eligible)
+            .sort((a, b) => a.res.netLogisticsCost - b.res.netLogisticsCost);
+
+          const chosenRow =
+            autoSelectBest && evaluated.length > 0
+              ? evaluated[0].row
+              : rows.find(
+                  (r) =>
+                    (r?.courier_service ?? '').trim().toLowerCase() ===
+                    (currentDraft.courier_service ?? '').trim().toLowerCase(),
+                ) ??
+                evaluated[0]?.row ??
+                rows[0];
+
+          if (chosenRow) {
+            updated[sp.id] = {
+              ...currentDraft,
+              courier_service: chosenRow.courier_service ?? defaultCourier,
+              base_rate_per_kg: Number(chosenRow.rate_per_kg) || 0,
+              min_weight_kg: Number(chosenRow.min_weight_kg ?? 1),
+              min_charge: chosenRow.min_charge ?? null,
+              corporate_discount_pct: Number(
+                chosenRow.corporate_discount_pct ??
+                  getCorporateDiscountDefault(chosenRow.courier_service ?? defaultCourier),
+              ),
+              rateSource: 'lookup',
+            };
+          }
+        }
+        return updated;
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed loading courier shipping rates.';
+      console.error('[SalesAdminPortal] loadBuilderRatesForSplits exception:', err);
+      toast.error(msg);
+    } finally {
+      setLoadingSplitRates(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'builder' && allBuilderWarehouseSplits.length > 0) {
+      void loadBuilderRatesForSplits(undefined, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeBuilderTarget?.request?.id, builderWarehouseSplitIdsKey]);
+
+  const splitLogisticsById = useMemo(() => {
+    const map: Record<string, ShipmentLogisticsResult> = {};
+    for (const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } of allBuilderWarehouseSplits ?? []) {
+      const draft = splitDrafts[sp.id];
+      if (!draft) continue;
+      const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+      map[sp.id] = calculateSplitLogistics({
+        qty: Number(sp.split_qty || 1),
+        unitCogs: Number(item.cogsIdr || 0),
+        actualWeightKg: Number(weightKg || 0),
+        lengthCm: Number(lengthCm || 0),
+        widthCm: Number(widthCm || 0),
+        heightCm: Number(heightCm || 0),
+        dgLevel: (dgLevel ?? 0) as DgLevel,
+        isJabodetabek: isJabo,
+        courierService: draft.courier_service ?? 'JNE Reg',
+        ratePerKg: Number(draft.base_rate_per_kg || 0),
+        minWeightKg: Number(draft.min_weight_kg || 1),
+        minCharge: draft.min_charge ?? null,
+        corporateDiscountPct: Number(draft.corporate_discount_pct || 0),
+        useInsurance: Boolean(draft.use_insurance),
+        woodenPacking: Boolean(draft.wooden_packing),
+        requirePhysicalPod: Boolean(draft.require_physical_pod),
+      });
+    }
+    return map;
+  }, [allBuilderWarehouseSplits, splitDrafts]);
+
+  const evaluatedCouriersBySplit = useMemo(() => {
+    const map: Record<
+      string,
+      Array<{ rateRow: ShippingRateLookupRow; logistics: ShipmentLogisticsResult }>
+    > = {};
+    for (const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } of allBuilderWarehouseSplits ?? []) {
+      const rows = ratesBySplit[sp.id] ?? [];
+      const draft = splitDrafts[sp.id];
+      const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+      const list = rows.map((rateRow) => ({
+        rateRow,
+        logistics: calculateSplitLogistics({
+          qty: Number(sp.split_qty || 1),
+          unitCogs: Number(item.cogsIdr || 0),
+          actualWeightKg: Number(weightKg || 0),
+          lengthCm: Number(lengthCm || 0),
+          widthCm: Number(widthCm || 0),
+          heightCm: Number(heightCm || 0),
+          dgLevel: (dgLevel ?? 0) as DgLevel,
+          isJabodetabek: isJabo,
+          courierService: rateRow?.courier_service ?? 'JNE Reg',
+          ratePerKg: Number(rateRow?.rate_per_kg ?? 0),
+          minWeightKg: Number(rateRow?.min_weight_kg ?? 1),
+          minCharge: rateRow?.min_charge ?? null,
+          corporateDiscountPct: Number(rateRow?.corporate_discount_pct ?? 0),
+          useInsurance: draft?.use_insurance ?? Boolean(sp.use_insurance),
+          woodenPacking: draft?.wooden_packing ?? Boolean(sp.wooden_packing),
+          requirePhysicalPod: draft?.require_physical_pod ?? Boolean(sp.require_physical_pod),
+        }),
+      }));
+      list.sort((a, b) => {
+        if (a.logistics.eligible !== b.logistics.eligible) {
+          return a.logistics.eligible ? -1 : 1;
+        }
+        return (a.logistics.netLogisticsCost || 0) - (b.logistics.netLogisticsCost || 0);
+      });
+      map[sp.id] = list;
+    }
+    return map;
+  }, [allBuilderWarehouseSplits, ratesBySplit, splitDrafts]);
+
   const handleAcceptAndOpen = (rfqId: string, requestId: string) => {
     onAcceptRequest(rfqId, requestId);
+    onSelectRfqId?.(rfqId);
     onSelectRequestId(requestId);
     onChangeTab('builder');
   };
 
-  const handleOpenInBuilder = (requestId: string) => {
+  const handleOpenInBuilder = (rfqId: string, requestId: string) => {
+    onSelectRfqId?.(rfqId);
     onSelectRequestId(requestId);
     onChangeTab('builder');
   };
@@ -632,7 +1195,7 @@ export function SalesAdminPortal({
         ...prev[itemId],
         useManualShippingOverride: checked,
         manualShippingCostIdr: checked
-          ? prev[itemId]?.manualShippingCostIdr > 0
+          ? (prev[itemId]?.manualShippingCostIdr ?? 0) > 0
             ? prev[itemId].manualShippingCostIdr
             : computedRateCost
           : prev[itemId]?.manualShippingCostIdr ?? 0,
@@ -649,6 +1212,28 @@ export function SalesAdminPortal({
         manualShippingCostIdr: safeCost,
       },
     }));
+  };
+
+  const updateSplitDraft = (splitId: string, patch: Partial<BuilderSplitDraft>) => {
+    setSplitDrafts((prev) => {
+      const curr = prev[splitId];
+      if (!curr) return prev;
+      return { ...prev, [splitId]: { ...curr, ...patch } };
+    });
+  };
+
+  const applySplitCourierOption = (splitId: string, option: ShippingRateLookupRow) => {
+    const chosenService = option?.courier_service ?? 'JNE Reg';
+    updateSplitDraft(splitId, {
+      courier_service: chosenService,
+      base_rate_per_kg: Number(option?.rate_per_kg) || 0,
+      min_weight_kg: Number(option?.min_weight_kg ?? 1),
+      min_charge: option?.min_charge ?? null,
+      corporate_discount_pct: Number(
+        option?.corporate_discount_pct ?? getCorporateDiscountDefault(chosenService),
+      ),
+      rateSource: 'lookup',
+    });
   };
 
   // ================= TAB 0: MULTI-LOCATION SHARED-POOL & LOGISTICS =================
@@ -786,7 +1371,9 @@ export function SalesAdminPortal({
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs">
                   {incomingPagination.paginatedItems.map(({ rfq, request }) => {
-                    const reqItems = rfq.items.filter((i) => request.itemIds.includes(i.id));
+                    const reqItems = (rfq.items ?? []).filter((i) =>
+                      (request.itemIds ?? []).includes(i.id),
+                    );
                     const warehouseCount = reqItems.filter(
                       (i) => !isItemDropshipOrNonPhysical(i) && i.shippingType === 'VIA_WAREHOUSE',
                     ).length;
@@ -885,7 +1472,7 @@ export function SalesAdminPortal({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleOpenInBuilder(request.id)}
+                              onClick={() => handleOpenInBuilder(rfq.id, request.id)}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
                             >
                               <Calculator className="w-3.5 h-3.5" />
@@ -972,421 +1559,6 @@ export function SalesAdminPortal({
   }
 
   // ================= TAB 2: ACTIVE QUOTATION BUILDER =================
-  const builderItems = activeBuilderTarget
-    ? activeBuilderTarget.rfq.items.filter((i) =>
-        activeBuilderTarget.request.itemIds.includes(i.id),
-      )
-    : [];
-
-  // Match each builder item to its DB rfq_sku_items + rfq_shipment_splits
-  const matchedSkuAndSplitsByItemId = useMemo(() => {
-    const result = new Map<
-      string,
-      {
-        skuItem: RfqSkuItem | null;
-        allSplits: RfqShipmentSplit[];
-        warehouseSplits: RfqShipmentSplit[];
-        dropshipSplits: RfqShipmentSplit[];
-        weightKg: number;
-        lengthCm: number;
-        widthCm: number;
-        heightCm: number;
-        dgLevel: DgLevel;
-      }
-    >();
-    if (!activeBuilderTarget) return result;
-    const { rfq } = activeBuilderTarget;
-    const matchedSkuIds = new Set<string>();
-
-    rfq.items.forEach((item, idx) => {
-      const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
-      const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
-      const titleNorm = item.title.trim().toLowerCase();
-      const origNorm = (item.originalItemName || '').trim().toLowerCase();
-
-      const matchedSku =
-        dbSkuItems.find((s) => !matchedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
-        dbSkuItems.find(
-          (s) =>
-            !matchedSkuIds.has(s.id) &&
-            (s.item_name.trim().toLowerCase() === titleNorm ||
-              (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
-        ) ??
-        dbSkuItems.find((s) => !matchedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
-        (dbSkuItems[idx] && !matchedSkuIds.has(dbSkuItems[idx].id)
-          ? dbSkuItems[idx]
-          : dbSkuItems.find((s) => !matchedSkuIds.has(s.id))) ??
-        null;
-
-      if (matchedSku) matchedSkuIds.add(matchedSku.id);
-
-      const dbChildSplits = matchedSku
-        ? dbSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id)
-        : [];
-      const fallbackSplits: RfqShipmentSplit[] =
-        item.shipmentSplits && item.shipmentSplits.length > 0
-          ? item.shipmentSplits
-          : [
-              {
-                id: `split-${item.id}-1`,
-                rfq_sku_item_id: matchedSku?.id ?? `sku-${item.id}`,
-                rfq_id: rfq.id,
-                destination_province: '',
-                destination_city: 'Jakarta',
-                postal_code: '',
-                delivery_address: rfq.customerAddress || '',
-                split_qty: Math.max(1, item.quantity || 1),
-                fulfillment_method: isItemDropshipOrNonPhysical(item) ? 'DROPSHIP' : 'WAREHOUSE',
-                courier_service: null,
-                base_rate_per_kg: 0,
-                corporate_discount_pct: 0,
-                use_insurance: false,
-                wooden_packing: false,
-                require_physical_pod: false,
-                net_logistics_cost: 0,
-                final_selling_price_unit: 0,
-                final_selling_price_total: 0,
-              },
-            ];
-
-      const effectiveSplits = dbChildSplits.length > 0 ? dbChildSplits : fallbackSplits;
-      const nonPhysicalOrDropshipAll =
-        item.isNonPhysical ||
-        item.shippingType === 'NON_PHYSICAL' ||
-        item.shippingType === 'DIRECT_DROPSHIP';
-
-      const normalizedSplits = effectiveSplits.map((sp) => ({
-        ...sp,
-        fulfillment_method: (nonPhysicalOrDropshipAll
-          ? 'DROPSHIP'
-          : sp.fulfillment_method ?? 'WAREHOUSE') as RfqShipmentSplit['fulfillment_method'],
-      }));
-
-      const warehouseSplits = normalizedSplits.filter(
-        (sp) => sp.fulfillment_method === 'WAREHOUSE',
-      );
-      const dropshipSplits = normalizedSplits.filter(
-        (sp) => sp.fulfillment_method === 'DROPSHIP',
-      );
-
-      const weightKg =
-        matchedSku && matchedSku.actual_weight_kg > 0
-          ? matchedSku.actual_weight_kg
-          : item.weightKg || 0;
-      const lengthCm =
-        matchedSku && matchedSku.length_cm > 0 ? matchedSku.length_cm : item.lengthCm || 0;
-      const widthCm =
-        matchedSku && matchedSku.width_cm > 0 ? matchedSku.width_cm : item.widthCm || 0;
-      const heightCm =
-        matchedSku && matchedSku.height_cm > 0 ? matchedSku.height_cm : item.heightCm || 0;
-      const dgLevel = (matchedSku?.dg_level ?? item.dgLevel ?? 0) as DgLevel;
-
-      result.set(item.id, {
-        skuItem: matchedSku,
-        allSplits: normalizedSplits,
-        warehouseSplits,
-        dropshipSplits,
-        weightKg,
-        lengthCm,
-        widthCm,
-        heightCm,
-        dgLevel,
-      });
-    });
-    return result;
-  }, [activeBuilderTarget, dbSkuItems, dbSplits]);
-
-  const allBuilderWarehouseSplits = useMemo(() => {
-    const list: Array<{
-      item: RfqItem;
-      split: RfqShipmentSplit;
-      weightKg: number;
-      lengthCm: number;
-      widthCm: number;
-      heightCm: number;
-      dgLevel: DgLevel;
-    }> = [];
-    for (const item of builderItems) {
-      if (item.isNonPhysical || item.shippingType === 'NON_PHYSICAL') continue;
-      const meta = matchedSkuAndSplitsByItemId.get(item.id);
-      if (!meta || meta.warehouseSplits.length === 0) continue;
-      for (const sp of meta.warehouseSplits) {
-        list.push({
-          item,
-          split: sp,
-          weightKg: meta.weightKg,
-          lengthCm: meta.lengthCm,
-          widthCm: meta.widthCm,
-          heightCm: meta.heightCm,
-          dgLevel: meta.dgLevel,
-        });
-      }
-    }
-    return list;
-  }, [builderItems, matchedSkuAndSplitsByItemId]);
-
-  const builderWarehouseSplitIdsKey = useMemo(
-    () => allBuilderWarehouseSplits.map((x) => `${x.split.id}:${x.split.split_qty}`).join('|'),
-    [allBuilderWarehouseSplits],
-  );
-
-  // Initialize split drafts without overwriting existing user selections or loaded rates
-  useEffect(() => {
-    const reqId = activeBuilderTarget?.request.id ?? null;
-    const isNewReq = prevBuilderReqIdRef.current !== reqId;
-    prevBuilderReqIdRef.current = reqId;
-
-    setSplitDrafts((prev) => {
-      const next: Record<string, BuilderSplitDraft> = isNewReq ? {} : { ...prev };
-      for (const { split: sp } of allBuilderWarehouseSplits) {
-        if (next[sp.id]) continue;
-        const defaultCourier = sp.courier_service || 'JNE Reg';
-        const lookupRows = ratesBySplit[sp.id] ?? [];
-        const lookupMatch = lookupRows.find(
-          (r) => r.courier_service.toLowerCase() === defaultCourier.toLowerCase(),
-        );
-        const presetFallback = getSplitPresetFallback(defaultCourier, sp);
-        const savedDbRate = Number(sp.base_rate_per_kg ?? 0);
-        const initialRate =
-          savedDbRate > 0
-            ? savedDbRate
-            : Number(lookupMatch?.rate_per_kg ?? presetFallback?.rate_per_kg ?? 0);
-
-        next[sp.id] = {
-          splitId: sp.id,
-          courier_service: lookupMatch?.courier_service ?? defaultCourier,
-          base_rate_per_kg: initialRate,
-          min_weight_kg:
-            sp.min_weight_kg ?? lookupMatch?.min_weight_kg ?? presetFallback?.min_weight_kg ?? 1,
-          min_charge:
-            sp.min_charge ?? lookupMatch?.min_charge ?? presetFallback?.min_charge ?? null,
-          corporate_discount_pct:
-            sp.courier_service && sp.corporate_discount_pct >= 0
-              ? sp.corporate_discount_pct
-              : lookupMatch?.corporate_discount_pct ??
-                presetFallback?.corporate_discount_pct ??
-                getCorporateDiscountDefault(defaultCourier),
-          use_insurance: sp.use_insurance,
-          wooden_packing: sp.wooden_packing,
-          require_physical_pod: sp.require_physical_pod,
-          rateSource: savedDbRate > 0 ? 'db_saved' : lookupMatch ? 'lookup' : 'preset',
-        };
-      }
-      return next;
-    });
-  }, [activeBuilderTarget?.request.id, allBuilderWarehouseSplits, ratesBySplit]);
-
-  const loadBuilderRatesForSplits = async (
-    targetItemIds?: string[],
-    autoSelectBest = false,
-  ) => {
-    const targets = targetItemIds
-      ? allBuilderWarehouseSplits.filter((x) => targetItemIds.includes(x.item.id))
-      : allBuilderWarehouseSplits;
-    if (targets.length === 0) return;
-
-    setLoadingSplitRates(true);
-    try {
-      const entries = await Promise.all(
-        targets.map(async ({ split: sp }) => {
-          const rows = await lookupShippingRatesFromJakarta({
-            destinationProvince: sp.destination_province,
-            destinationCity: sp.destination_city,
-            postalCode: sp.postal_code,
-          });
-          return [sp.id, rows] as const;
-        }),
-      );
-      const nextRates: Record<string, ShippingRateLookupRow[]> = {};
-      for (const [id, rows] of entries) {
-        nextRates[id] = rows;
-      }
-      setRatesBySplit((prev) => ({ ...prev, ...nextRates }));
-
-      setSplitDrafts((prev) => {
-        const updated = { ...prev };
-        for (const entry of targets) {
-          const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } = entry;
-          const rows = nextRates[sp.id] ?? [];
-          if (rows.length === 0) continue;
-
-          const defaultCourier = sp.courier_service || 'JNE Reg';
-          const currentDraft: BuilderSplitDraft = updated[sp.id] ?? {
-            splitId: sp.id,
-            courier_service: defaultCourier,
-            base_rate_per_kg: Number(sp.base_rate_per_kg ?? 0),
-            min_weight_kg: sp.min_weight_kg ?? 1,
-            min_charge: sp.min_charge ?? null,
-            corporate_discount_pct: getCorporateDiscountDefault(defaultCourier),
-            use_insurance: sp.use_insurance,
-            wooden_packing: sp.wooden_packing,
-            require_physical_pod: sp.require_physical_pod,
-            rateSource: Number(sp.base_rate_per_kg ?? 0) > 0 ? 'db_saved' : 'preset',
-          };
-
-          const shouldPopulate =
-            autoSelectBest ||
-            (currentDraft.rateSource !== 'manual' &&
-              (Number(currentDraft.base_rate_per_kg) <= 0 ||
-                currentDraft.rateSource === 'preset' ||
-                !sp.courier_service));
-
-          if (!shouldPopulate) continue;
-
-          const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
-          const evaluated = rows
-            .map((row) => ({
-              row,
-              res: calculateSplitLogistics({
-                qty: sp.split_qty,
-                unitCogs: item.cogsIdr || 0,
-                actualWeightKg: weightKg,
-                lengthCm,
-                widthCm,
-                heightCm,
-                dgLevel,
-                isJabodetabek: isJabo,
-                courierService: row.courier_service,
-                ratePerKg: row.rate_per_kg,
-                minWeightKg: row.min_weight_kg,
-                minCharge: row.min_charge,
-                corporateDiscountPct: row.corporate_discount_pct,
-                useInsurance: currentDraft.use_insurance,
-                woodenPacking: currentDraft.wooden_packing,
-                requirePhysicalPod: currentDraft.require_physical_pod,
-              }),
-            }))
-            .filter((e) => e.res.eligible)
-            .sort((a, b) => a.res.netLogisticsCost - b.res.netLogisticsCost);
-
-          const chosenRow =
-            autoSelectBest && evaluated.length > 0
-              ? evaluated[0].row
-              : rows.find(
-                  (r) =>
-                    r.courier_service.trim().toLowerCase() ===
-                    currentDraft.courier_service.trim().toLowerCase(),
-                ) ??
-                evaluated[0]?.row ??
-                rows[0];
-
-          if (chosenRow) {
-            updated[sp.id] = {
-              ...currentDraft,
-              courier_service: chosenRow.courier_service,
-              base_rate_per_kg: Number(chosenRow.rate_per_kg) || 0,
-              min_weight_kg: Number(chosenRow.min_weight_kg ?? 1),
-              min_charge: chosenRow.min_charge ?? null,
-              corporate_discount_pct: Number(
-                chosenRow.corporate_discount_pct ??
-                  getCorporateDiscountDefault(chosenRow.courier_service),
-              ),
-              rateSource: 'lookup',
-            };
-          }
-        }
-        return updated;
-      });
-    } finally {
-      setLoadingSplitRates(false);
-    }
-  };
-
-  useEffect(() => {
-    void loadBuilderRatesForSplits(undefined, false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeBuilderTarget?.request.id, builderWarehouseSplitIdsKey]);
-
-  const updateSplitDraft = (splitId: string, patch: Partial<BuilderSplitDraft>) => {
-    setSplitDrafts((prev) => {
-      const curr = prev[splitId];
-      if (!curr) return prev;
-      return { ...prev, [splitId]: { ...curr, ...patch } };
-    });
-  };
-
-  const applySplitCourierOption = (splitId: string, option: ShippingRateLookupRow) => {
-    updateSplitDraft(splitId, {
-      courier_service: option.courier_service,
-      base_rate_per_kg: Number(option.rate_per_kg) || 0,
-      min_weight_kg: Number(option.min_weight_kg ?? 1),
-      min_charge: option.min_charge ?? null,
-      corporate_discount_pct: Number(
-        option.corporate_discount_pct ?? getCorporateDiscountDefault(option.courier_service),
-      ),
-      rateSource: 'lookup',
-    });
-  };
-
-  const splitLogisticsById = useMemo(() => {
-    const map: Record<string, ShipmentLogisticsResult> = {};
-    for (const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } of allBuilderWarehouseSplits) {
-      const draft = splitDrafts[sp.id];
-      if (!draft) continue;
-      const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
-      map[sp.id] = calculateSplitLogistics({
-        qty: sp.split_qty,
-        unitCogs: item.cogsIdr || 0,
-        actualWeightKg: weightKg,
-        lengthCm,
-        widthCm,
-        heightCm,
-        dgLevel,
-        isJabodetabek: isJabo,
-        courierService: draft.courier_service,
-        ratePerKg: draft.base_rate_per_kg,
-        minWeightKg: draft.min_weight_kg,
-        minCharge: draft.min_charge,
-        corporateDiscountPct: draft.corporate_discount_pct,
-        useInsurance: draft.use_insurance,
-        woodenPacking: draft.wooden_packing,
-        requirePhysicalPod: draft.require_physical_pod,
-      });
-    }
-    return map;
-  }, [allBuilderWarehouseSplits, splitDrafts]);
-
-  const evaluatedCouriersBySplit = useMemo(() => {
-    const map: Record<
-      string,
-      Array<{ rateRow: ShippingRateLookupRow; logistics: ShipmentLogisticsResult }>
-    > = {};
-    for (const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } of allBuilderWarehouseSplits) {
-      const rows = ratesBySplit[sp.id] ?? [];
-      const draft = splitDrafts[sp.id];
-      const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
-      const list = rows.map((rateRow) => ({
-        rateRow,
-        logistics: calculateSplitLogistics({
-          qty: sp.split_qty,
-          unitCogs: item.cogsIdr || 0,
-          actualWeightKg: weightKg,
-          lengthCm,
-          widthCm,
-          heightCm,
-          dgLevel,
-          isJabodetabek: isJabo,
-          courierService: rateRow.courier_service,
-          ratePerKg: rateRow.rate_per_kg,
-          minWeightKg: rateRow.min_weight_kg,
-          minCharge: rateRow.min_charge,
-          corporateDiscountPct: rateRow.corporate_discount_pct,
-          useInsurance: draft?.use_insurance ?? sp.use_insurance,
-          woodenPacking: draft?.wooden_packing ?? sp.wooden_packing,
-          requirePhysicalPod: draft?.require_physical_pod ?? sp.require_physical_pod,
-        }),
-      }));
-      list.sort((a, b) => {
-        if (a.logistics.eligible !== b.logistics.eligible) {
-          return a.logistics.eligible ? -1 : 1;
-        }
-        return a.logistics.netLogisticsCost - b.logistics.netLogisticsCost;
-      });
-      map[sp.id] = list;
-    }
-    return map;
-  }, [allBuilderWarehouseSplits, ratesBySplit, splitDrafts]);
-
   const effectiveTopDays = activeBuilderTarget
     ? resolveEffectiveTopDays(activeBuilderTarget.rfq)
     : 0;
@@ -1396,8 +1568,8 @@ export function SalesAdminPortal({
   let totalMarginIdr = 0;
   let hasAnyWarehouseItem = false;
 
-  const computedRows = builderItems.map((item) => {
-    const cogs = item.cogsIdr || 0;
+  const computedRows = (builderItems ?? []).map((item) => {
+    const cogs = Number(item.cogsIdr || 0);
     const defaultPct =
       item.requestedMarginPercent ?? item.markupPercent ?? getMinMarginPercent(item.category);
     const cofPct = calculateCofPercent(effectiveTopDays, item.category);
@@ -1417,11 +1589,11 @@ export function SalesAdminPortal({
     };
 
     const skuMeta = matchedSkuAndSplitsByItemId.get(item.id);
-    const effWeightKg = skuMeta?.weightKg ?? item.weightKg ?? 0;
-    const effLengthCm = skuMeta?.lengthCm ?? item.lengthCm ?? 0;
-    const effWidthCm = skuMeta?.widthCm ?? item.widthCm ?? 0;
-    const effHeightCm = skuMeta?.heightCm ?? item.heightCm ?? 0;
-    const effDgLevel = skuMeta?.dgLevel ?? item.dgLevel ?? 0;
+    const effWeightKg = Number(skuMeta?.weightKg ?? item.weightKg ?? 0);
+    const effLengthCm = Number(skuMeta?.lengthCm ?? item.lengthCm ?? 0);
+    const effWidthCm = Number(skuMeta?.widthCm ?? item.widthCm ?? 0);
+    const effHeightCm = Number(skuMeta?.heightCm ?? item.heightCm ?? 0);
+    const effDgLevel = (skuMeta?.dgLevel ?? item.dgLevel ?? 0) as DgLevel;
     const warehouseSplits = skuMeta?.warehouseSplits ?? [];
     const dropshipSplits = skuMeta?.dropshipSplits ?? [];
 
@@ -1439,14 +1611,16 @@ export function SalesAdminPortal({
       ? warehouseSplits.reduce(
           (sum, sp) =>
             sum +
-            (splitLogisticsById[sp.id]?.chargeableWeightKg ??
-              calculateChargeableWeightKg({
-                quantity: sp.split_qty,
-                weightKg: effWeightKg,
-                lengthCm: effLengthCm,
-                widthCm: effWidthCm,
-                heightCm: effHeightCm,
-              })),
+            Number(
+              splitLogisticsById[sp.id]?.chargeableWeightKg ??
+                calculateChargeableWeightKg({
+                  quantity: sp.split_qty || 1,
+                  weightKg: effWeightKg,
+                  lengthCm: effLengthCm,
+                  widthCm: effWidthCm,
+                  heightCm: effHeightCm,
+                }),
+            ),
           0,
         )
       : 0;
@@ -1455,7 +1629,7 @@ export function SalesAdminPortal({
       ? splitSumChargeableKg > 0
         ? splitSumChargeableKg
         : calculateChargeableWeightKg({
-            quantity: item.quantity,
+            quantity: item.quantity || 1,
             weightKg: effWeightKg,
             lengthCm: effLengthCm,
             widthCm: effWidthCm,
@@ -1467,7 +1641,7 @@ export function SalesAdminPortal({
       ? warehouseSplits.reduce((sum, sp) => {
           const res = splitLogisticsById[sp.id];
           if (res && res.eligible) {
-            return sum + Math.round(res.netLogisticsCost);
+            return sum + Math.round(res.netLogisticsCost || 0);
           }
           return sum + Math.round(sp.net_logistics_cost || 0);
         }, 0)
@@ -1482,7 +1656,7 @@ export function SalesAdminPortal({
     const breakdown = computeLinePricing({
       cogsIdr: cogs,
       quantity: item.quantity || 1,
-      marginPercent: draft.marginPercent,
+      marginPercent: draft.marginPercent ?? defaultPct,
       cofPercent: cofPct,
       shippingCostIdr: itemShippingCost,
     });
@@ -1511,7 +1685,7 @@ export function SalesAdminPortal({
       itemShippingCost,
       cofPct,
       breakdown,
-      unitMarginAmount: draft.unitMarginIdr,
+      unitMarginAmount: draft.unitMarginIdr ?? 0,
       unitSellingPriceExclPpn: breakdown.unitSellingPrice,
       itemsLineTotal: breakdown.itemSellingSubtotal,
       finalLineTotal: breakdown.lineTotalWithShipping,
@@ -1527,20 +1701,24 @@ export function SalesAdminPortal({
   const grandTotalInclPpn = combinedSubtotalExclPpn + ppnAmount;
 
   const buildUpdatedItemsFromDraft = (overrideItems?: RfqItem[]): RfqItem[] => {
-    if (!activeBuilderTarget) return [];
+    if (!activeBuilderTarget?.rfq) return [];
     const { rfq, request } = activeBuilderTarget;
-    return rfq.items.map((item) => {
+    return (rfq.items ?? []).map((item) => {
       const override = overrideItems?.find((o) => o.id === item.id);
       const row = computedRows.find((r) => r.item.id === item.id);
       if (!row && !override) return item;
       const effectiveItem = override ?? item;
+      const fallbackPct =
+        effectiveItem.requestedMarginPercent ??
+        effectiveItem.markupPercent ??
+        getMinMarginPercent(effectiveItem.category);
       const marginPct = override
-        ? override.markupPercent ?? row?.draft.marginPercent ?? 0
-        : row!.draft.marginPercent;
+        ? override.markupPercent ?? row?.draft?.marginPercent ?? fallbackPct
+        : row?.draft?.marginPercent ?? fallbackPct;
       const cofPct = calculateCofPercent(effectiveTopDays, effectiveItem.category);
       const isWare =
         !isItemDropshipOrNonPhysical(effectiveItem) &&
-        effectiveItem.shippingType === 'VIA_WAREHOUSE';
+        (effectiveItem.shippingType === 'VIA_WAREHOUSE' || (row?.warehouseSplits?.length ?? 0) > 0);
       const shipCost = row
         ? row.itemShippingCost
         : effectiveItem.shippingCostTotalIdr ?? effectiveItem.shipping_cost ?? 0;
@@ -1572,7 +1750,7 @@ export function SalesAdminPortal({
         const netLog = Math.round(sLog?.eligible ? sLog.netLogisticsCost : sp.net_logistics_cost || 0);
         const splitSellTotal = Math.round(calc.unitSellingPrice * (sp.split_qty || 1) + netLog);
         const splitSellUnit =
-          sp.split_qty > 0 ? Math.round(splitSellTotal / sp.split_qty) : calc.unitSellingPrice;
+          (sp.split_qty || 0) > 0 ? Math.round(splitSellTotal / (sp.split_qty || 1)) : calc.unitSellingPrice;
         return {
           ...sp,
           courier_service: sDraft?.courier_service ?? sp.courier_service,
@@ -1606,16 +1784,16 @@ export function SalesAdminPortal({
         cofAmountIdr: calc.cofAmount,
         sellingPriceIdr: calc.unitSellingPrice,
         shippingRatePerKgIdr: isWare
-          ? firstWarehouseSplit?.base_rate_per_kg ?? row?.draft.shippingRatePerKgIdr ?? 0
+          ? firstWarehouseSplit?.base_rate_per_kg ?? row?.draft?.shippingRatePerKgIdr ?? 0
           : 0,
-        shippingManualOverride: isWare ? row?.draft.useManualShippingOverride ?? false : false,
+        shippingManualOverride: isWare ? row?.draft?.useManualShippingOverride ?? false : false,
         chargeableWeightKg:
-          isWare && row ? Number(row.chargeableWeightTotal.toFixed(2)) : 0,
+          isWare && row ? Number((row.chargeableWeightTotal ?? 0).toFixed(2)) : 0,
         shippingCostTotalIdr: isWare ? shipCost : 0,
         shipping_cost: isWare ? shipCost : 0,
         finalLineTotalIdr: calc.lineTotalWithShipping,
         pricingStatus: 'Quoted' as const,
-        quotedBatchNumber: request.quotationNumber,
+        quotedBatchNumber: request?.quotationNumber ?? '',
       };
     });
   };
@@ -1660,7 +1838,8 @@ export function SalesAdminPortal({
     }
 
     const updatedItems = buildUpdatedItemsFromDraft(overrideItems);
-    const reqItems = updatedItems.filter((i) => request.itemIds.includes(i.id));
+    const reqIds = request?.itemIds ?? [];
+    const reqItems = updatedItems.filter((i) => reqIds.includes(i.id));
     const itemsSellSum = reqItems.reduce((sum, i) => {
       const ship = isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0;
       const line = i.finalLineTotalIdr ?? (i.sellingPriceIdr || 0) * i.quantity + ship;
@@ -1740,7 +1919,7 @@ export function SalesAdminPortal({
         otherCostIdr: normalizedOtherCostIdr,
         otherCostDescription:
           normalizedOtherCostIdr > 0 ? otherCostDescription.trim() : '',
-        items: activeBuilderTarget.rfq.items.map((item) => {
+        items: (activeBuilderTarget.rfq.items ?? []).map((item) => {
           const row = computedRows.find((r) => r.item.id === item.id);
           if (!row) return item;
           return {
@@ -1764,37 +1943,46 @@ export function SalesAdminPortal({
       }
     : null;
 
-  return (
-    <div className="space-y-6">
-      {publishNotice && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
-          <div className="flex items-center gap-2 font-medium">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{publishNotice}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onChangeTab('incoming')}
-            className="text-emerald-800 font-semibold hover:underline cursor-pointer"
-          >
-            Back to Incoming Queue
-          </button>
-        </div>
-      )}
+  const isWaitingForInitialBuilderLoad =
+    !activeBuilderTarget &&
+    (builderLoadState === 'loading' || (Boolean(targetBuilderRfqId) && builderLoadState === 'idle'));
 
-      {!activeBuilderTarget ? (
-        <section className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
-          {builderLoadState === 'loading' ? (
-            <>
-              <RefreshCw className="w-8 h-8 text-blue-600 animate-spin mx-auto" />
-              <h2 className="text-base font-semibold text-slate-800">
-                Loading Active Quotation Builder from Supabase...
-              </h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Fetching RFQ header, SKU unit COGS/dimensions, and Via Warehouse delivery locations for{' '}
-                <span className="font-mono font-semibold text-slate-700">{targetBuilderRfqId}</span>.
-              </p>
-            </>
+  return (
+    <BuilderErrorBoundary
+      resetKey={`${targetBuilderRfqId ?? 'none'}-${builderReloadTick}`}
+      onRetry={() => setBuilderReloadTick((t) => t + 1)}
+      onBack={() => onChangeTab('incoming')}
+    >
+      <div className="space-y-6">
+        {publishNotice && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
+            <div className="flex items-center gap-2 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{publishNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeTab('incoming')}
+              className="text-emerald-800 font-semibold hover:underline cursor-pointer"
+            >
+              Back to Incoming Queue
+            </button>
+          </div>
+        )}
+
+        {!activeBuilderTarget ? (
+          <section className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
+            {isWaitingForInitialBuilderLoad ? (
+              <>
+                <RefreshCw className="w-8 h-8 text-blue-600 animate-spin mx-auto" />
+                <h2 className="text-base font-semibold text-slate-800">
+                  Loading Active Quotation Builder from Supabase...
+                </h2>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Fetching RFQ header, SKU unit COGS/dimensions, and Via Warehouse delivery locations for{' '}
+                  <span className="font-mono font-semibold text-slate-700">{targetBuilderRfqId}</span>.
+                </p>
+              </>
           ) : builderLoadState === 'error' ? (
             <>
               <AlertTriangle className="w-9 h-9 text-rose-500 mx-auto" />
@@ -1926,19 +2114,65 @@ export function SalesAdminPortal({
               </div>
             </div>
 
+            {builderLoadState === 'loading' && (
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-800">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-blue-600" />
+                <span>
+                  Syncing RFQ header, SKU COGS &amp; dimensions, and WAREHOUSE delivery splits from Supabase...
+                </span>
+              </div>
+            )}
+
+            {builderLoadState === 'error' && builderLoadError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                  <span>Supabase sync warning: {builderLoadError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBuilderReloadTick((t) => t + 1)}
+                  className="font-semibold underline cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {/* Line-Item Margin & Shipping Calculator Cards */}
             <div className="space-y-4">
-              {computedRows.map((row, idx) => {
-                const { item, draft, isWarehouse } = row;
-                const cfg = activeBuilderTarget.request.itemConfigs.find(
-                  (c) => c.itemId === item.id,
-                );
-
-                return (
-                  <div
-                    key={item.id}
-                    className="border border-slate-200 rounded-xl p-5 space-y-4 bg-white"
+              {computedRows.length === 0 ? (
+                <div className="border border-slate-200 rounded-xl p-8 text-center space-y-3 bg-slate-50">
+                  <Package className="w-8 h-8 text-slate-300 mx-auto" />
+                  <p className="text-sm font-medium text-slate-700">
+                    No line items found for this quotation request.
+                  </p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    {builderLoadError
+                      ? builderLoadError
+                      : 'Supabase returned 0 line items for this RFQ. Click Retry to reload from the database.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setBuilderReloadTick((t) => t + 1)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
                   >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Reload Items</span>
+                  </button>
+                </div>
+              ) : (
+                computedRows.map((row, idx) => {
+                  const { item, draft, isWarehouse } = row;
+                  const cfg = (activeBuilderTarget.request?.itemConfigs ?? []).find(
+                    (c) => c?.itemId === item.id,
+                  );
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="border border-slate-200 rounded-xl p-5 space-y-4 bg-white"
+                    >
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -2194,7 +2428,7 @@ export function SalesAdminPortal({
                                   Actual Weight / Unit
                                 </span>
                                 <span className="font-sans font-semibold text-slate-800 tabular-nums">
-                                  {row.effWeightKg.toFixed(2)} kg
+                                  {(row.effWeightKg ?? 0).toFixed(2)} kg
                                 </span>
                               </div>
                               <div className="min-w-0 bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
@@ -2202,7 +2436,7 @@ export function SalesAdminPortal({
                                   Volumetric / Unit
                                 </span>
                                 <span className="font-sans font-semibold text-slate-800 tabular-nums">
-                                  {row.volumetricWeightUnit.toFixed(2)} kg
+                                  {(row.volumetricWeightUnit ?? 0).toFixed(2)} kg
                                 </span>
                               </div>
                               <div className="min-w-0 bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1.5">
@@ -2210,23 +2444,23 @@ export function SalesAdminPortal({
                                   Warehouse Chargeable
                                 </span>
                                 <span className="font-sans font-bold text-sky-900 tabular-nums">
-                                  {row.chargeableWeightTotal.toFixed(2)} kg
-                                  {row.effDgLevel > 0 ? ` · DG ${row.effDgLevel}` : ''}
+                                  {(row.chargeableWeightTotal ?? 0).toFixed(2)} kg
+                                  {(row.effDgLevel ?? 0) > 0 ? ` · DG ${row.effDgLevel}` : ''}
                                 </span>
                               </div>
                             </div>
 
-                            {row.dropshipSplits.length > 0 && (
+                            {(row.dropshipSplits ?? []).length > 0 && (
                               <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px] text-emerald-900">
                                 <span className="font-semibold">
-                                  Excluded Dropship ({row.dropshipSplits.length}):
+                                  Excluded Dropship ({(row.dropshipSplits ?? []).length}):
                                 </span>
-                                {row.dropshipSplits.map((ds) => (
+                                {(row.dropshipSplits ?? []).map((ds) => (
                                   <span
                                     key={ds.id}
                                     className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-medium tabular-nums"
                                   >
-                                    {ds.destination_city || 'Jakarta'} · {ds.split_qty} units (Rp 0)
+                                    {ds.destination_city || 'Jakarta'} · {ds.split_qty ?? 1} units (Rp 0)
                                   </span>
                                 ))}
                               </div>
@@ -2241,7 +2475,7 @@ export function SalesAdminPortal({
                                   type="number"
                                   min={0}
                                   step={50000}
-                                  value={draft.manualShippingCostIdr}
+                                  value={draft.manualShippingCostIdr ?? 0}
                                   onChange={(e) =>
                                     handleManualShippingCostChange(
                                       item.id,
@@ -2253,21 +2487,21 @@ export function SalesAdminPortal({
                               </div>
                             ) : (
                               <div className="space-y-2.5">
-                                {row.warehouseSplits.map((sp) => {
+                                {(row.warehouseSplits ?? []).map((sp) => {
                                   const sDraft = splitDrafts[sp.id];
                                   const sLogistics = splitLogisticsById[sp.id];
                                   const options = evaluatedCouriersBySplit[sp.id] ?? [];
                                   const isJabo = isJabodetabekLocation(
-                                    sp.destination_province,
-                                    sp.destination_city,
+                                    sp.destination_province ?? '',
+                                    sp.destination_city ?? '',
                                   );
                                   const isCompareOpen = openCompareSplitId === sp.id;
                                   const fallbackChargeable = calculateChargeableWeightKg({
-                                    quantity: sp.split_qty,
-                                    weightKg: row.effWeightKg,
-                                    lengthCm: row.effLengthCm,
-                                    widthCm: row.effWidthCm,
-                                    heightCm: row.effHeightCm,
+                                    quantity: sp.split_qty ?? 1,
+                                    weightKg: row.effWeightKg ?? 0,
+                                    lengthCm: row.effLengthCm ?? 0,
+                                    widthCm: row.effWidthCm ?? 0,
+                                    heightCm: row.effHeightCm ?? 0,
                                   });
 
                                   return (
@@ -2310,9 +2544,9 @@ export function SalesAdminPortal({
                                               Split Qty · Chargeable
                                             </span>
                                             <span className="font-semibold text-slate-800">
-                                              {sp.split_qty} units ·{' '}
-                                              {(
-                                                sLogistics?.chargeableWeightKg ?? fallbackChargeable
+                                              {sp.split_qty ?? 1} units ·{' '}
+                                              {Number(
+                                                sLogistics?.chargeableWeightKg ?? fallbackChargeable ?? 0,
                                               ).toFixed(2)}{' '}
                                               kg
                                             </span>
@@ -2323,7 +2557,7 @@ export function SalesAdminPortal({
                                             </span>
                                             <span className="font-bold text-blue-700">
                                               {sLogistics?.eligible
-                                                ? formatIdr(Math.round(sLogistics.netLogisticsCost))
+                                                ? formatIdr(Math.round(sLogistics.netLogisticsCost ?? 0))
                                                 : 'Ineligible'}
                                             </span>
                                           </div>
@@ -2342,19 +2576,22 @@ export function SalesAdminPortal({
                                                 value={
                                                   options.find(
                                                     (o) =>
-                                                      o.rateRow.courier_service
+                                                      (o?.rateRow?.courier_service ?? '')
                                                         .trim()
                                                         .toLowerCase() ===
-                                                      sDraft.courier_service.trim().toLowerCase(),
-                                                  )?.rateRow.courier_service ??
-                                                  options[0]?.rateRow.courier_service ??
-                                                  sDraft.courier_service
+                                                      (sDraft?.courier_service ?? '')
+                                                        .trim()
+                                                        .toLowerCase(),
+                                                  )?.rateRow?.courier_service ??
+                                                  options[0]?.rateRow?.courier_service ??
+                                                  sDraft?.courier_service ??
+                                                  'JNE Reg'
                                                 }
                                                 onChange={(e) => {
                                                   const chosen = e.target.value;
                                                   const matched = options.find(
                                                     (o) =>
-                                                      o.rateRow.courier_service
+                                                      (o?.rateRow?.courier_service ?? '')
                                                         .trim()
                                                         .toLowerCase() ===
                                                       chosen.trim().toLowerCase(),
@@ -2368,11 +2605,12 @@ export function SalesAdminPortal({
                                                         preset?.courier_service ?? chosen,
                                                       base_rate_per_kg:
                                                         preset?.rate_per_kg ??
-                                                        sDraft.base_rate_per_kg,
+                                                        sDraft?.base_rate_per_kg ??
+                                                        0,
                                                       min_weight_kg:
-                                                        preset?.min_weight_kg ?? sDraft.min_weight_kg,
+                                                        preset?.min_weight_kg ?? sDraft?.min_weight_kg ?? 1,
                                                       min_charge:
-                                                        preset?.min_charge ?? sDraft.min_charge,
+                                                        preset?.min_charge ?? sDraft?.min_charge ?? null,
                                                       corporate_discount_pct:
                                                         preset?.corporate_discount_pct ??
                                                         getCorporateDiscountDefault(chosen),
@@ -2383,21 +2621,21 @@ export function SalesAdminPortal({
                                                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                                               >
                                                 {options.length === 0 && (
-                                                  <option value={sDraft.courier_service}>
-                                                    {sDraft.courier_service}
+                                                  <option value={sDraft?.courier_service ?? 'JNE Reg'}>
+                                                    {sDraft?.courier_service ?? 'JNE Reg'}
                                                   </option>
                                                 )}
                                                 {options.map((opt) => (
                                                   <option
-                                                    key={opt.rateRow.courier_service}
-                                                    value={opt.rateRow.courier_service}
+                                                    key={opt?.rateRow?.courier_service ?? 'courier'}
+                                                    value={opt?.rateRow?.courier_service ?? ''}
                                                   >
-                                                    {opt.rateRow.courier_service}
-                                                    {opt.logistics.eligible
+                                                    {opt?.rateRow?.courier_service ?? 'Courier'}
+                                                    {opt?.logistics?.eligible
                                                       ? ` — ${formatIdr(
-                                                          Math.round(opt.logistics.netLogisticsCost),
+                                                          Math.round(opt.logistics.netLogisticsCost ?? 0),
                                                         )}`
-                                                      : ` (${opt.logistics.ineligibleReason})`}
+                                                      : ` (${opt?.logistics?.ineligibleReason ?? 'Ineligible'})`}
                                                   </option>
                                                 ))}
                                               </select>
@@ -2540,9 +2778,10 @@ export function SalesAdminPortal({
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100 tabular-nums">
                                                   {options.map((opt) => {
+                                                    const courierLabel = opt?.rateRow?.courier_service ?? '';
                                                     const isSelected =
-                                                      opt.rateRow.courier_service.toLowerCase() ===
-                                                      sDraft.courier_service.toLowerCase();
+                                                      courierLabel.toLowerCase() ===
+                                                      (sDraft?.courier_service ?? '').toLowerCase();
                                                     return (
                                                       <tr
                                                         key={opt.rateRow.courier_service}
@@ -2645,7 +2884,8 @@ export function SalesAdminPortal({
                     </div>
                   </div>
                 );
-              })}
+                })
+              )}
             </div>
 
             {/* Step D: Other Costs (Biaya Lain-Lain), Tax (PPN) & Grand Total Summary */}
@@ -3008,6 +3248,7 @@ export function SalesAdminPortal({
           />
         </section>
       )}
-    </div>
+      </div>
+    </BuilderErrorBoundary>
   );
 }
