@@ -206,6 +206,13 @@ export function Sidebar({
     : isSalesAdmin
     ? [
         {
+          id: 'multiloc',
+          label: 'Shared-Pool Multi-Loc',
+          active: salesAdminTab === 'multiloc',
+          icon: MapPin,
+          onClick: () => onSelectSalesAdminTab('multiloc'),
+        },
+        {
           id: 'incoming',
           label: 'Incoming Requests',
           active: salesAdminTab === 'incoming',
@@ -218,13 +225,6 @@ export function Sidebar({
           active: salesAdminTab === 'builder',
           icon: Calculator,
           onClick: () => onSelectSalesAdminTab('builder'),
-        },
-        {
-          id: 'multiloc',
-          label: 'Shared-Pool Multi-Loc',
-          active: salesAdminTab === 'multiloc',
-          icon: MapPin,
-          onClick: () => onSelectSalesAdminTab('multiloc'),
         },
         {
           id: 'calculator',

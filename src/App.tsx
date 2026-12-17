@@ -144,7 +144,7 @@ export default function App() {
   });
 
   const [salesTab, setSalesTab] = useState<SalesTab>('ongoing');
-  const [salesAdminTab, setSalesAdminTab] = useState<SalesAdminTab>('incoming');
+  const [salesAdminTab, setSalesAdminTab] = useState<SalesAdminTab>('multiloc');
   const [selectedSalesAdminRequestId, setSelectedSalesAdminRequestId] = useState<string | null>(
     null,
   );
@@ -398,14 +398,19 @@ export default function App() {
     if (!currentUser || currentUser.role !== 'SALES_ADMIN') return [];
     return rfqs
       .filter((r) => {
+        const isPoolOrAssigned =
+          r.costCalcStatus === 'UNASSIGNED' ||
+          r.costCalcStatus === 'IN_PROGRESS' ||
+          r.assignedSalesAdminId === currentUser.id;
         const hasRelevantReq = (r.quotationRequests ?? []).some(
           (req) =>
             (req.assignmentMode === 'BROADCAST' && req.status === 'Waiting Sales Admin') ||
+            req.status === 'Quotation In Progress' ||
             req.assignedSalesAdminId === currentUser.id ||
             req.claimedBySalesAdminId === currentUser.id,
         );
         const hasHandledBatch = (r.quotations ?? []).some((b) => b.salesAdminId === currentUser.id);
-        return hasRelevantReq || hasHandledBatch;
+        return isPoolOrAssigned || hasRelevantReq || hasHandledBatch;
       })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }, [rfqs, currentUser]);
@@ -484,7 +489,7 @@ export default function App() {
     if (user.role === 'SALES') {
       setSalesTab('ongoing');
     } else if (user.role === 'SALES_ADMIN') {
-      setSalesAdminTab('incoming');
+      setSalesAdminTab('multiloc');
     } else if (user.role === 'PRODUCT_PIC') {
       setProductTab('queue');
     } else if (user.role === 'SUPER_ADMIN') {
@@ -1199,9 +1204,19 @@ export default function App() {
       };
     });
 
+    const isDirect = payload.assignmentMode === 'DIRECT' && Boolean(assignedSaUser?.id);
     const updatedRfq: RFQ = {
       ...target,
-      status: 'Waiting Sales Admin',
+      status: isDirect ? 'Quotation In Progress' : 'Waiting Sales Admin',
+      assignedSalesAdminId: isDirect
+        ? assignedSaUser!.id
+        : (target.assignedSalesAdminId ?? null),
+      costCalcStatus: isDirect
+        ? 'IN_PROGRESS'
+        : target.assignedSalesAdminId
+        ? 'IN_PROGRESS'
+        : 'UNASSIGNED',
+      assignedAt: isDirect ? (target.assignedAt ?? now) : target.assignedAt,
       includeTaxPpn: payload.includeTaxPpn,
       quotationRequests: [...(target.quotationRequests ?? []), newReq],
       items: nextItems,
@@ -2207,8 +2222,14 @@ export default function App() {
       if (myInProgress) {
         setSelectedSalesAdminRequestId(myInProgress.id);
         setSalesAdminTab('builder');
-      } else {
+      } else if (
+        targetRfq &&
+        targetRfq.costCalcStatus !== 'COMPLETED' &&
+        (targetRfq.costCalcStatus === 'IN_PROGRESS' || Boolean(targetRfq.assignedSalesAdminId))
+      ) {
         setSalesAdminTab('incoming');
+      } else {
+        setSalesAdminTab('multiloc');
       }
     } else if (currentUser?.role === 'PRODUCT_PIC') {
       setProductTab('queue');
@@ -2287,21 +2308,45 @@ export default function App() {
     let completedCount = 0;
     let totalQuotedIdr = 0;
     for (const r of rfqs) {
-      for (const req of r.quotationRequests ?? []) {
-        if (req.assignmentMode === 'BROADCAST' && req.status === 'Waiting Sales Admin') {
-          broadcastWaiting += 1;
-        }
-        if (
-          (req.assignmentMode === 'DIRECT' &&
+      const isClosed =
+        r.costCalcStatus === 'COMPLETED' ||
+        r.status === 'Win' ||
+        r.status === 'Loss' ||
+        r.status === 'On-Going Negotiation' ||
+        r.status === 'Quotation Ready / On-Going Negotiation';
+
+      if (!isClosed && r.costCalcStatus === 'UNASSIGNED' && !r.assignedSalesAdminId) {
+        broadcastWaiting += 1;
+      } else if (
+        !isClosed &&
+        (r.quotationRequests ?? []).some(
+          (req) => req.assignmentMode === 'BROADCAST' && req.status === 'Waiting Sales Admin',
+        ) &&
+        !r.assignedSalesAdminId
+      ) {
+        broadcastWaiting += 1;
+      }
+
+      const activeReqs = (r.quotationRequests ?? []).filter(
+        (req) =>
+          req.status !== 'Completed' &&
+          ((req.assignmentMode === 'DIRECT' &&
             req.assignedSalesAdminId === currentUser.id &&
             req.status === 'Waiting Sales Admin') ||
-          (req.status === 'Quotation In Progress' &&
-            (req.claimedBySalesAdminId === currentUser.id ||
-              req.assignedSalesAdminId === currentUser.id))
-        ) {
-          myIncoming += 1;
-        }
+            (req.status === 'Quotation In Progress' &&
+              (req.claimedBySalesAdminId === currentUser.id ||
+                req.assignedSalesAdminId === currentUser.id))),
+      );
+      if (activeReqs.length > 0) {
+        myIncoming += activeReqs.length;
+      } else if (
+        !isClosed &&
+        r.assignedSalesAdminId === currentUser.id &&
+        r.costCalcStatus === 'IN_PROGRESS'
+      ) {
+        myIncoming += 1;
       }
+
       for (const b of r.quotations ?? []) {
         if (b.salesAdminId === currentUser.id) {
           completedCount += 1;
@@ -2454,12 +2499,12 @@ export default function App() {
       ? 'On-Going RFQs & Quotations'
       : 'Win/Loss Dashboard & Reports'
     : isSalesAdmin
-    ? salesAdminTab === 'incoming'
-      ? 'Incoming Quotation Requests (Pool & Direct)'
+    ? salesAdminTab === 'multiloc'
+      ? 'Shared-Pool Multi-Location Logistics & Margin Desk'
+      : salesAdminTab === 'incoming'
+      ? 'Incoming Requests (Assigned & In-Progress)'
       : salesAdminTab === 'builder'
       ? 'Active Quotation Builder & Shipping Calculator'
-      : salesAdminTab === 'multiloc'
-      ? 'Shared-Pool Multi-Location Logistics & Margin Desk'
       : 'Logistics & Pricing Calculator'
     : isProductPic
     ? productTab === 'queue'

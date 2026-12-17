@@ -562,6 +562,18 @@ function buildSkuAndSplitsFromRfq(rfq: RFQ): {
   splits: RfqShipmentSplit[];
 } {
   const now = rfq.createdAt || new Date().toISOString();
+  const isAlreadyQuotedOrClosed =
+    rfq.status === 'Win' ||
+    rfq.status === 'Loss' ||
+    rfq.status === 'On-Going Negotiation' ||
+    rfq.status === 'Quotation Ready / On-Going Negotiation';
+  const resolvedCostCalcStatus =
+    rfq.costCalcStatus ??
+    (isAlreadyQuotedOrClosed
+      ? 'COMPLETED'
+      : rfq.assignedSalesAdminId
+      ? 'IN_PROGRESS'
+      : 'UNASSIGNED');
   const header: MultiLocationRfqHeader = {
     id: rfq.id,
     rfq_number: rfq.rfqNumber,
@@ -569,10 +581,10 @@ function buildSkuAndSplitsFromRfq(rfq: RFQ): {
     customer_name: rfq.customerName,
     sales_id: rfq.salesId,
     sales_name: rfq.salesName,
-    assigned_sales_admin_id: null,
-    cost_calc_status: 'UNASSIGNED',
-    assigned_at: null,
-    cost_completed_at: null,
+    assigned_sales_admin_id: rfq.assignedSalesAdminId ?? null,
+    cost_calc_status: resolvedCostCalcStatus,
+    assigned_at: rfq.assignedAt ?? null,
+    cost_completed_at: rfq.costCompletedAt ?? null,
     top_days: rfq.topDays !== null && rfq.topDays !== undefined ? Number(rfq.topDays) : 0,
     created_at: now,
   };
@@ -636,8 +648,8 @@ function buildSkuAndSplitsFromRfq(rfq: RFQ): {
       target_margin_pct: item.requestedMarginPercent ?? item.markupPercent ?? 8,
       include_ppn: rfq.includeTaxPpn !== false,
       pricing_mode: 'ITEMIZED',
-      assigned_sales_admin_id: null,
-      calc_status: 'PENDING',
+      assigned_sales_admin_id: rfq.assignedSalesAdminId ?? null,
+      calc_status: resolvedCostCalcStatus === 'COMPLETED' ? 'DONE' : 'PENDING',
       created_at: now,
       updated_at: now,
     });

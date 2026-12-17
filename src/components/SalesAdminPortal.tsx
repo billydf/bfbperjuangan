@@ -69,7 +69,7 @@ import { ShipmentCalculatorView } from './ShipmentCalculatorView';
 import { ShippingTypeBadge, StatusBadge } from './StatusBadge';
 import { TablePagination } from './TablePagination';
 
-export type SalesAdminTab = 'incoming' | 'builder' | 'multiloc' | 'calculator';
+export type SalesAdminTab = 'multiloc' | 'incoming' | 'builder' | 'calculator';
 
 interface SalesAdminPortalProps {
   currentUser: AppUser;
@@ -180,39 +180,120 @@ export function SalesAdminPortal({
     return 0;
   };
   const [searchQuery, setSearchQuery] = useState('');
-  const [queueFilter, setQueueFilter] = useState<'all' | 'broadcast' | 'direct' | 'in_progress'>(
-    'all',
-  );
+  const [queueFilter, setQueueFilter] = useState<'all' | 'mine' | 'team'>('all');
   const incomingContainerRef = useRef<HTMLElement>(null);
   const completedIncomingRef = useRef<HTMLElement>(null);
   const completedBuilderRef = useRef<HTMLElement>(null);
 
-  // Extract incoming / active / completed requests visible to this Sales Admin
+  // Extract IN_PROGRESS / assigned requests visible to this Sales Admin (claimed or auto-assigned from pool or direct), plus completed batches.
+  // Unassigned UNASSIGNED / BROADCAST RFQs belong in Shared-Pool Multi-Loc.
   const { incomingRows, myInProgressRows, completedBatches } = useMemo(() => {
     const incoming: RequestWithRfq[] = [];
     const inProgress: RequestWithRfq[] = [];
     const completed: Array<{ rfq: RFQ; batch: QuotationBatch }> = [];
 
+    const isClosedRfqStatus = (status: RFQ['status'] | undefined) =>
+      status === 'Win' ||
+      status === 'Loss' ||
+      status === 'On-Going Negotiation' ||
+      status === 'Quotation Ready / On-Going Negotiation';
+
     for (const rfq of allRfqs ?? []) {
       if (!rfq) continue;
+      const isRfqCompleted = rfq.costCalcStatus === 'COMPLETED' || isClosedRfqStatus(rfq.status);
+      let addedIncomingForRfq = false;
+
       for (const req of rfq.quotationRequests ?? []) {
         if (!req) continue;
-        const isBroadcastWaiting =
-          req.assignmentMode === 'BROADCAST' && req.status === 'Waiting Sales Admin';
-        const isDirectToMeWaiting =
-          req.assignmentMode === 'DIRECT' &&
-          req.assignedSalesAdminId === currentUser.id &&
-          req.status === 'Waiting Sales Admin';
-        const isClaimedByMeInProgress =
-          req.status === 'Quotation In Progress' &&
-          (req.claimedBySalesAdminId === currentUser.id ||
-            (req.assignmentMode === 'DIRECT' && req.assignedSalesAdminId === currentUser.id));
+        if (req.status === 'Completed') continue;
 
-        if (isBroadcastWaiting || isDirectToMeWaiting || isClaimedByMeInProgress) {
-          incoming.push({ rfq, request: req });
+        const isDirectAssigned =
+          req.assignmentMode === 'DIRECT' && Boolean(req.assignedSalesAdminId);
+        const isInProgressReq = req.status === 'Quotation In Progress';
+        const isRfqAssignedInProgress =
+          rfq.costCalcStatus === 'IN_PROGRESS' || Boolean(rfq.assignedSalesAdminId);
+
+        const isAssignedOrInProgress =
+          !isRfqCompleted &&
+          (isInProgressReq ||
+            (isDirectAssigned && req.status === 'Waiting Sales Admin') ||
+            (isRfqAssignedInProgress && req.status === 'Waiting Sales Admin'));
+
+        if (isAssignedOrInProgress) {
+          const resolvedAdminId =
+            req.claimedBySalesAdminId ||
+            req.assignedSalesAdminId ||
+            rfq.assignedSalesAdminId ||
+            undefined;
+          const resolvedAdminUser = resolvedAdminId
+            ? users.find((u) => u.id === resolvedAdminId)
+            : undefined;
+          const normalizedReq: QuotationRequest = {
+            ...req,
+            assignedSalesAdminId: req.assignedSalesAdminId ?? resolvedAdminId,
+            assignedSalesAdminName:
+              req.assignedSalesAdminName ?? resolvedAdminUser?.name ?? req.claimedBySalesAdminName,
+            claimedBySalesAdminId: req.claimedBySalesAdminId ?? resolvedAdminId,
+            claimedBySalesAdminName:
+              req.claimedBySalesAdminName ?? resolvedAdminUser?.name ?? req.assignedSalesAdminName,
+          };
+          incoming.push({ rfq, request: normalizedReq });
+          addedIncomingForRfq = true;
+
+          const isMine =
+            normalizedReq.claimedBySalesAdminId === currentUser.id ||
+            normalizedReq.assignedSalesAdminId === currentUser.id;
+          if (isMine && isInProgressReq) {
+            inProgress.push({ rfq, request: normalizedReq });
+          }
         }
-        if (isClaimedByMeInProgress) {
-          inProgress.push({ rfq, request: req });
+      }
+
+      // Also include RFQs claimed/auto-assigned in Shared-Pool (IN_PROGRESS / assignedSalesAdminId) even if quotationRequests is empty
+      if (
+        !addedIncomingForRfq &&
+        !isRfqCompleted &&
+        (rfq.costCalcStatus === 'IN_PROGRESS' || Boolean(rfq.assignedSalesAdminId))
+      ) {
+        const assignedAdminId = rfq.assignedSalesAdminId || currentUser.id;
+        const assignedAdmin = users.find((u) => u.id === assignedAdminId);
+        const safeItems = rfq.items ?? [];
+        const safeRfqNumber = rfq.rfqNumber || rfq.id || 'RFQ';
+        const nextBatchNum = (rfq.quotations?.length ?? 0) + 1;
+        const syntheticReq: QuotationRequest = {
+          id: `pool-req-${rfq.id}`,
+          rfqId: rfq.id,
+          quotationNumber: `${safeRfqNumber.replace(/^RFQ-/i, 'QUO-')}-B${nextBatchNum}`,
+          batchNumber: nextBatchNum,
+          assignmentMode: 'DIRECT',
+          assignedSalesAdminId: assignedAdminId,
+          assignedSalesAdminName: assignedAdmin?.name ?? 'Sales Admin',
+          claimedBySalesAdminId: assignedAdminId,
+          claimedBySalesAdminName: assignedAdmin?.name ?? 'Sales Admin',
+          status: 'Quotation In Progress',
+          createdAt: rfq.updatedAt || rfq.createdAt || new Date().toISOString(),
+          acceptedAt: rfq.assignedAt || rfq.updatedAt || new Date().toISOString(),
+          requestedBySalesId: rfq.salesId ?? '',
+          requestedBySalesName: rfq.salesName ?? '',
+          itemIds: safeItems.map((i) => i.id),
+          itemConfigs: safeItems.map((item) => {
+            const marginPct =
+              item.requestedMarginPercent ??
+              item.markupPercent ??
+              getMinMarginPercent(item.category);
+            return {
+              itemId: item.id,
+              requestedMarginPercent: marginPct,
+              targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
+              salesNote: item.salesNotes || item.salesAdminRequestNote || '',
+            };
+          }),
+          includeTaxPpn: rfq.includeTaxPpn ?? true,
+          needsShippingCalc: true,
+        };
+        incoming.push({ rfq, request: syntheticReq });
+        if (assignedAdminId === currentUser.id) {
+          inProgress.push({ rfq, request: syntheticReq });
         }
       }
 
@@ -223,7 +304,11 @@ export function SalesAdminPortal({
       }
     }
 
-    incoming.sort((a, b) => (b.request?.createdAt ?? '').localeCompare(a.request?.createdAt ?? ''));
+    incoming.sort((a, b) =>
+      (b.request?.acceptedAt || b.request?.createdAt || '').localeCompare(
+        a.request?.acceptedAt || a.request?.createdAt || '',
+      ),
+    );
     inProgress.sort((a, b) =>
       (b.request?.acceptedAt || b.request?.createdAt || '').localeCompare(
         a.request?.acceptedAt || a.request?.createdAt || '',
@@ -236,24 +321,24 @@ export function SalesAdminPortal({
       myInProgressRows: inProgress,
       completedBatches: completed,
     };
-  }, [allRfqs, currentUser.id]);
+  }, [allRfqs, currentUser.id, users]);
 
-  // Filtered Incoming Rows
+  const isRowAssignedToMe = (rfq: RFQ, request: QuotationRequest) => {
+    const assigneeId =
+      request.claimedBySalesAdminId || request.assignedSalesAdminId || rfq.assignedSalesAdminId;
+    return assigneeId === currentUser.id;
+  };
+
+  // Filtered Incoming Rows (Assigned & In-Progress)
   const filteredIncoming = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return (incomingRows ?? []).filter(({ rfq, request }) => {
       if (!rfq || !request) return false;
-      if (queueFilter === 'broadcast') {
-        if (!(request.assignmentMode === 'BROADCAST' && request.status === 'Waiting Sales Admin')) {
-          return false;
-        }
-      } else if (queueFilter === 'direct') {
-        if (!(request.assignmentMode === 'DIRECT' && request.status === 'Waiting Sales Admin')) {
-          return false;
-        }
-      } else if (queueFilter === 'in_progress') {
-        if (request.status !== 'Quotation In Progress') return false;
-      }
+      const assigneeId =
+        request.claimedBySalesAdminId || request.assignedSalesAdminId || rfq.assignedSalesAdminId;
+      const isMine = assigneeId === currentUser.id;
+      if (queueFilter === 'mine' && !isMine) return false;
+      if (queueFilter === 'team' && isMine) return false;
 
       if (!q) return true;
       return (
@@ -261,10 +346,12 @@ export function SalesAdminPortal({
         (request.quotationNumber ?? '').toLowerCase().includes(q) ||
         (rfq.title ?? '').toLowerCase().includes(q) ||
         (rfq.customerName ?? '').toLowerCase().includes(q) ||
-        (rfq.salesName ?? '').toLowerCase().includes(q)
+        (rfq.salesName ?? '').toLowerCase().includes(q) ||
+        (request.assignedSalesAdminName ?? '').toLowerCase().includes(q) ||
+        (request.claimedBySalesAdminName ?? '').toLowerCase().includes(q)
       );
     });
-  }, [incomingRows, queueFilter, searchQuery]);
+  }, [incomingRows, queueFilter, searchQuery, currentUser.id]);
 
   const incomingPagination = useClientPagination(
     filteredIncoming,
@@ -1255,8 +1342,13 @@ export function SalesAdminPortal({
     return <ShipmentCalculatorView rfqs={allRfqs} userRole={currentUser.role} />;
   }
 
-  // ================= TAB 1: INCOMING QUOTATION REQUESTS =================
+  // ================= TAB 2: INCOMING REQUESTS (IN_PROGRESS / ASSIGNED) =================
   if (activeTab === 'incoming') {
+    const myAssignedCount = incomingRows.filter(({ rfq, request }) =>
+      isRowAssignedToMe(rfq, request),
+    ).length;
+    const teamAssignedCount = incomingRows.length - myAssignedCount;
+
     return (
       <div className="space-y-6">
         <section
@@ -1267,10 +1359,10 @@ export function SalesAdminPortal({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-800">
-                  Incoming Quotation Requests — Pool &amp; Direct ({filteredIncoming.length})
+                  Incoming Requests — Assigned &amp; In-Progress ({filteredIncoming.length})
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Accept broadcast requests first to claim ownership, or open directly assigned requests in the Quotation Builder.
+                  RFQs claimed or auto-assigned from Shared-Pool Multi-Loc appear here. Click Open Quotation Builder to calculate multi-location freight, margins, and publish the quote.
                 </p>
               </div>
 
@@ -1281,7 +1373,7 @@ export function SalesAdminPortal({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search QUO #, RFQ #, customer..."
+                    placeholder="Search QUO #, RFQ #, customer, admin..."
                     className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
@@ -1302,31 +1394,9 @@ export function SalesAdminPortal({
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {(
                 [
-                  { id: 'all', label: `All Queue (${incomingRows.length})` },
-                  {
-                    id: 'broadcast',
-                    label: `Unclaimed Broadcast Pool (${
-                      incomingRows.filter(
-                        (r) =>
-                          r.request.assignmentMode === 'BROADCAST' &&
-                          r.request.status === 'Waiting Sales Admin',
-                      ).length
-                    })`,
-                  },
-                  {
-                    id: 'direct',
-                    label: `Direct to Me (${
-                      incomingRows.filter(
-                        (r) =>
-                          r.request.assignmentMode === 'DIRECT' &&
-                          r.request.status === 'Waiting Sales Admin',
-                      ).length
-                    })`,
-                  },
-                  {
-                    id: 'in_progress',
-                    label: `My In-Progress (${myInProgressRows.length})`,
-                  },
+                  { id: 'all', label: `All In-Progress / Assigned (${incomingRows.length})` },
+                  { id: 'mine', label: `Assigned to Me (${myAssignedCount})` },
+                  { id: 'team', label: `Team Assigned (${teamAssignedCount})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -1346,14 +1416,24 @@ export function SalesAdminPortal({
           </div>
 
           {filteredIncoming.length === 0 ? (
-            <div className="px-6 py-12 text-center space-y-2">
+            <div className="px-6 py-12 text-center space-y-3">
               <Inbox className="w-8 h-8 text-slate-300 mx-auto" />
               <p className="text-sm font-medium text-slate-700">
-                No incoming or active quotation requests in this view.
+                No assigned or in-progress quotation requests in this view.
               </p>
-              <p className="text-xs text-slate-500">
-                When Sales submits a quotation request directly to you or broadcasts to all Sales Admins, it will appear here.
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Claim or Smart Auto-Assign an unassigned RFQ from Shared-Pool Multi-Loc to start working on it here.
               </p>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('multiloc')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>Go to Shared-Pool Multi-Loc</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1364,7 +1444,7 @@ export function SalesAdminPortal({
                     <th className="py-2.5 px-4">Project &amp; Items</th>
                     <th className="py-2.5 px-4">Customer</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Sales Requester</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Assignment</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Assigned Sales Admin</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
                   </tr>
@@ -1374,7 +1454,8 @@ export function SalesAdminPortal({
                     const reqItems = (rfq.items ?? []).filter((i) =>
                       (request.itemIds ?? []).includes(i.id),
                     );
-                    const warehouseCount = reqItems.filter(
+                    const displayItems = reqItems.length > 0 ? reqItems : rfq.items ?? [];
+                    const warehouseCount = displayItems.filter(
                       (i) => !isItemDropshipOrNonPhysical(i) && i.shippingType === 'VIA_WAREHOUSE',
                     ).length;
                     const needsCalcBadge =
@@ -1382,9 +1463,23 @@ export function SalesAdminPortal({
                       Boolean(request.needsShippingCalc) ||
                       Boolean(rfq.needsShippingCalc);
                     const isWaiting = request.status === 'Waiting Sales Admin';
+                    const assignedId =
+                      request.claimedBySalesAdminId ||
+                      request.assignedSalesAdminId ||
+                      rfq.assignedSalesAdminId;
+                    const assignedUser = assignedId
+                      ? users.find((u) => u.id === assignedId)
+                      : undefined;
+                    const assignedName =
+                      assignedUser?.name ||
+                      request.claimedBySalesAdminName ||
+                      request.assignedSalesAdminName ||
+                      'Sales Admin';
+                    const isMine = assignedId === currentUser.id;
+                    const needsReassign = rfqNeedsReassignment(rfq, users);
 
                     return (
-                      <tr key={request.id} className="hover:bg-slate-50 transition-colors">
+                      <tr key={`${rfq.id}-${request.id}`} className="hover:bg-slate-50 transition-colors">
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="font-mono font-semibold text-blue-700 tabular-nums">
                             {request.quotationNumber}
@@ -1407,7 +1502,7 @@ export function SalesAdminPortal({
                               </span>
                             )}
                             <span className="text-xs text-slate-500 tabular-nums">
-                              {reqItems.length} item{reqItems.length === 1 ? '' : 's'}
+                              {displayItems.length} item{displayItems.length === 1 ? '' : 's'}
                             </span>
                           </div>
                           {rfq.referenceImageName && rfq.referenceImageUrl && (
@@ -1438,20 +1533,29 @@ export function SalesAdminPortal({
                           <div className="text-xs text-slate-500">{rfq.salesSector}</div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          {request.assignmentMode === 'BROADCAST' ? (
-                            <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-violet-50 text-violet-800 border-violet-200">
-                              Broadcast Pool
+                          {isMine ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-blue-50 text-blue-800 border-blue-200">
+                              Assigned to Me
                             </span>
                           ) : (
-                            <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-blue-50 text-blue-800 border-blue-200">
-                              Direct to Me
+                            <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium rounded-full border bg-slate-100 text-slate-800 border-slate-200">
+                              {formatNameWithInactive(assignedName, users, {
+                                id: assignedId,
+                              })}
                             </span>
                           )}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="flex flex-col items-start gap-1">
-                            <StatusBadge status={request.status} />
-                            {rfqNeedsReassignment(rfq, users) && (
+                            <StatusBadge
+                              status={
+                                rfq.costCalcStatus === 'IN_PROGRESS' &&
+                                request.status === 'Waiting Sales Admin'
+                                  ? 'Quotation In Progress'
+                                  : request.status
+                              }
+                            />
+                            {needsReassign && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium bg-amber-50 text-amber-800 border-amber-300">
                                 <AlertTriangle className="w-3 h-3 shrink-0" />
                                 <span>Needs Reassignment</span>
@@ -1459,26 +1563,34 @@ export function SalesAdminPortal({
                             )}
                           </div>
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {isWaiting ? (
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          {needsReassign && onAssignSharedPoolRfq && (
                             <button
                               type="button"
-                              onClick={() => handleAcceptAndOpen(rfq.id, request.id)}
+                              onClick={() => {
+                                onAssignSharedPoolRfq(rfq.id, currentUser.id);
+                                handleOpenInBuilder(rfq.id, request.id);
+                              }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Accept Quotation Request</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenInBuilder(rfq.id, request.id)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
-                            >
-                              <Calculator className="w-3.5 h-3.5" />
-                              <span>Open Quotation Builder</span>
+                              <span>Reassign to Me</span>
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isWaiting) {
+                                handleAcceptAndOpen(rfq.id, request.id);
+                              } else {
+                                handleOpenInBuilder(rfq.id, request.id);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
+                          >
+                            <Calculator className="w-3.5 h-3.5" />
+                            <span>Open Quotation Builder</span>
+                          </button>
                         </td>
                       </tr>
                     );

@@ -141,8 +141,7 @@ export function MultiLocationRfqWorkspace({
     setProductDrafts(next);
   }, [skuItems]);
 
-  // For Sales Admin Shared-Pool: show every UNASSIGNED / IN_PROGRESS RFQ and any RFQ with pending WAREHOUSE splits.
-  // Exclude only RFQs explicitly marked COMPLETED with zero WAREHOUSE splits (e.g., all-Dropship RFQs).
+  // For Sales Admin Shared-Pool: show only UNASSIGNED RFQs (excluding IN_PROGRESS, assigned, and COMPLETED).
   const warehouseHeaderIds = useMemo(() => {
     const ids = new Set<string>();
     for (const sp of splits) {
@@ -153,17 +152,34 @@ export function MultiLocationRfqWorkspace({
     return ids;
   }, [splits]);
 
+  const closedSeedRfqIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const sr of seedRfqs) {
+      if (
+        sr.costCalcStatus === 'COMPLETED' ||
+        sr.status === 'Win' ||
+        sr.status === 'Loss' ||
+        sr.status === 'On-Going Negotiation' ||
+        sr.status === 'Quotation Ready / On-Going Negotiation'
+      ) {
+        ids.add(sr.id);
+      }
+    }
+    return ids;
+  }, [seedRfqs]);
+
   const visibleHeaders = useMemo(
     () =>
       isSalesAdmin
         ? headers.filter(
             (h) =>
-              h.cost_calc_status === 'UNASSIGNED' ||
-              h.cost_calc_status === 'IN_PROGRESS' ||
-              warehouseHeaderIds.has(h.id),
+              h.cost_calc_status === 'UNASSIGNED' &&
+              !h.assigned_sales_admin_id &&
+              !closedSeedRfqIds.has(h.id) &&
+              (warehouseHeaderIds.has(h.id) || !splits.some((sp) => sp.rfq_id === h.id)),
           )
         : headers,
-    [headers, isSalesAdmin, warehouseHeaderIds],
+    [headers, isSalesAdmin, closedSeedRfqIds, warehouseHeaderIds, splits],
   );
 
   useEffect(() => {
@@ -273,11 +289,11 @@ export function MultiLocationRfqWorkspace({
     }
   };
 
-  // Unassigned vs Assigned headers for Sales Admin Shared Pool (WAREHOUSE splits only)
+  // Unassigned headers for Sales Admin Shared-Pool (strictly UNASSIGNED RFQs ready to Claim or Auto-Assign)
   const unassignedHeaders = useMemo(
     () =>
       visibleHeaders.filter(
-        (h) => !h.assigned_sales_admin_id || h.cost_calc_status === 'UNASSIGNED',
+        (h) => !h.assigned_sales_admin_id && h.cost_calc_status === 'UNASSIGNED',
       ),
     [visibleHeaders],
   );
@@ -285,7 +301,7 @@ export function MultiLocationRfqWorkspace({
   const assignedHeaders = useMemo(
     () =>
       visibleHeaders.filter(
-        (h) => h.assigned_sales_admin_id && h.cost_calc_status !== 'UNASSIGNED',
+        (h) => Boolean(h.assigned_sales_admin_id) && h.cost_calc_status !== 'UNASSIGNED',
       ),
     [visibleHeaders],
   );
@@ -442,8 +458,7 @@ export function MultiLocationRfqWorkspace({
                     return (
                       <tr
                         key={hdr.id}
-                        onClick={() => onOpenInBuilder?.(hdr.id)}
-                        className="hover:bg-slate-50 cursor-pointer"
+                        className="hover:bg-slate-50"
                       >
                         <td className="py-3 px-4 font-mono font-semibold text-blue-700 tabular-nums whitespace-nowrap">
                           {hdr.rfq_number}
@@ -939,142 +954,7 @@ export function MultiLocationRfqWorkspace({
         </section>
       )}
 
-      {/* === SALES ADMIN: ASSIGNED WAREHOUSE QUEUE SUMMARY (NO INLINE COURIER CALCULATOR) === */}
-      {isSalesAdmin && (
-        <section className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                Assigned Warehouse Freight Queue ({assignedHeaders.length})
-              </h2>
-              <p className="text-xs text-slate-500">
-                Open your assigned RFQs directly in Active Quotation Builder to calculate per-location 15-courier freight &amp; publish the quotation PDF.
-              </p>
-            </div>
-          </div>
-
-          {assignedHeaders.length === 0 ? (
-            <div className="px-5 py-6 text-xs text-slate-500 text-center">
-              No assigned Warehouse-routed RFQs yet. Claim an RFQ or use Smart Auto-Assign above.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                  <tr>
-                    <th className="py-2.5 px-4 font-semibold">RFQ Number</th>
-                    <th className="py-2.5 px-4 font-semibold">Customer & Title</th>
-                    <th className="py-2.5 px-4 font-semibold">Assigned Sales Admin</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">SKU Count</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Warehouse Locations</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Total Qty</th>
-                    <th className="py-2.5 px-4 font-semibold">Status</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {assignedHeaders.map((hdr) => {
-                    const hdrWarehouseSplits = splits.filter(
-                      (sp) => sp.rfq_id === hdr.id && sp.fulfillment_method === 'WAREHOUSE',
-                    );
-                    const warehouseSkuIds = new Set(
-                      hdrWarehouseSplits.map((sp) => sp.rfq_sku_item_id),
-                    );
-                    const hdrSkus = skuItems.filter(
-                      (s) => s.rfq_id === hdr.id && warehouseSkuIds.has(s.id),
-                    );
-                    const totalWarehouseQty = hdrWarehouseSplits.reduce(
-                      (sum, sp) => sum + (sp.split_qty || 0),
-                      0,
-                    );
-                    const assignedAdmin = users.find(
-                      (u) => u.id === hdr.assigned_sales_admin_id,
-                    );
-                    const needsReassign =
-                      Boolean(assignedAdmin && !isUserActive(assignedAdmin)) &&
-                      hdr.cost_calc_status !== 'COMPLETED';
-                    const isAssignedToMe = hdr.assigned_sales_admin_id === currentUser.id;
-                    return (
-                      <tr
-                        key={hdr.id}
-                        onClick={() => onOpenInBuilder?.(hdr.id)}
-                        className="hover:bg-slate-50 cursor-pointer"
-                      >
-                        <td className="py-3 px-4 font-mono font-semibold text-blue-700 tabular-nums whitespace-nowrap">
-                          {hdr.rfq_number}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900">{hdr.customer_name}</div>
-                          <div className="text-slate-500">{hdr.title}</div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-medium text-slate-800">
-                            {hdr.assigned_sales_admin_id
-                              ? adminNameMap.get(hdr.assigned_sales_admin_id) ??
-                                hdr.assigned_sales_admin_id
-                              : 'Unassigned'}
-                          </div>
-                          {needsReassign && (
-                            <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium bg-amber-50 text-amber-800 border-amber-300">
-                              <AlertTriangle className="w-3 h-3 shrink-0" />
-                              <span>Needs Reassignment</span>
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right font-semibold tabular-nums text-slate-900">
-                          {hdrSkus.length} SKUs
-                        </td>
-                        <td className="py-3 px-4 text-right font-semibold tabular-nums text-blue-700">
-                          {hdrWarehouseSplits.length} Locations
-                        </td>
-                        <td className="py-3 px-4 text-right font-semibold tabular-nums text-slate-900">
-                          {totalWarehouseQty} units
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                              hdr.cost_calc_status === 'COMPLETED'
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-blue-50 text-blue-700 border-blue-200'
-                            }`}
-                          >
-                            {hdr.cost_calc_status}
-                          </span>
-                        </td>
-                        <td
-                          className="py-3 px-4 text-right whitespace-nowrap space-x-2"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {needsReassign && (
-                            <button
-                              type="button"
-                              onClick={() => void handleClaimRfq(hdr.id, true)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
-                            >
-                              <UserCheck className="w-3.5 h-3.5" />
-                              <span>Reassign to Me</span>
-                            </button>
-                          )}
-                          {onOpenInBuilder && isAssignedToMe && hdr.cost_calc_status !== 'COMPLETED' && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenInBuilder(hdr.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
-                            >
-                              <Calculator className="w-3.5 h-3.5" />
-                              <span>Open in Quotation Builder</span>
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      )}
+      {/* Assigned / IN_PROGRESS RFQs now appear in Incoming Requests */}
 
       {loading && headers.length === 0 && (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
