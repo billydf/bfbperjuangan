@@ -51,6 +51,7 @@ export type UserStatus = 'Active' | 'Pending Activation' | 'Deactivated';
 
 export interface AppUser {
   id: string;
+  profileId?: string;
   name: string;
   email: string;
   phone?: string;

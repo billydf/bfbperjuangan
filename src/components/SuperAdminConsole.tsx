@@ -33,6 +33,7 @@ import {
   EMPTY_WEBHOOK_SETTINGS,
   sendUserEmailInvite,
 } from '../lib/supabaseData';
+import { toast } from '../lib/toast';
 import {
   TEAMS_WEBHOOK_CHANNELS,
   testTeamsWebhookChannel,
@@ -242,10 +243,13 @@ export function SuperAdminConsole({
     if (activeTab === 'users' && onRefreshProfiles) {
       void Promise.resolve(onRefreshProfiles()).then((res) => {
         if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+          const msg =
+            res.error || 'Failed to hydrate live user statuses from public.profiles.';
           setUserActionToast({
             ok: false,
-            message: res.error || 'Failed to hydrate live user statuses from public.profiles.',
+            message: msg,
           });
+          toast.error(msg);
         }
       });
     }
@@ -582,6 +586,7 @@ export function SuperAdminConsole({
     const isNew = !editingUser;
     const nextUser: AppUser = {
       id: editingUser?.id ?? `user-${Date.now()}`,
+      profileId: editingUser?.profileId,
       name: trimmedName,
       email: trimmedEmail,
       phone: uPhone.trim() || undefined,

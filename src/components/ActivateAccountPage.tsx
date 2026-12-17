@@ -10,8 +10,13 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { mapDbUserToAppUser, updateUserActivationInDb } from '../lib/supabaseData';
+import {
+  checkProfileIsActive,
+  mapDbUserToAppUser,
+  updateUserActivationInDb,
+} from '../lib/supabaseData';
 import { AppUser, UserRole } from '../types/rfq';
+import { isUserActive } from '../utils/formatters';
 
 interface ActivateAccountPageProps {
   users: AppUser[];
@@ -134,6 +139,17 @@ export function ActivateAccountPage({
 
     setSubmitting(true);
     try {
+      const dbActive = await checkProfileIsActive(
+        targetUser.profileId ?? targetUser.id,
+        targetUser.email,
+      );
+      if (dbActive === false || !isUserActive(targetUser)) {
+        if (supabase) await supabase.auth.signOut();
+        setErrorMsg('Your account has been deactivated. Please contact your administrator.');
+        setSubmitting(false);
+        return;
+      }
+
       if (supabase) {
         const { data: sessionData } = await supabase.auth.getSession();
         if (sessionData?.session) {

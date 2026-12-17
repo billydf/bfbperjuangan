@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivateAccountPage } from './components/ActivateAccountPage';
 import { ExecutiveDashboard } from './components/ExecutiveDashboard';
 import { ExecutiveRfqDetailModal } from './components/ExecutiveRfqDetailModal';
@@ -28,6 +28,7 @@ import {
   INITIAL_PRODUCT_CATEGORIES,
 } from './data/seedData';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { toast } from './lib/toast';
 import {
   syncCreatedRfqToMultiLoc,
   syncProductPricingToMultiLoc,
@@ -159,18 +160,24 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rfqDataVersion, setRfqDataVersion] = useState(0);
   const [sessionErrorMsg, setSessionErrorMsg] = useState('');
+  const userStatusEpochRef = useRef(0);
 
   const refreshProfilesFromSupabase = useCallback(async (): Promise<{
     ok: boolean;
     error?: string;
   }> => {
     if (!isSupabaseConfigured) return { ok: true };
+    const startEpoch = userStatusEpochRef.current;
     const res = await fetchLiveUsersWithProfilesFromDb();
     if (!res.ok) {
       return {
         ok: false,
         error: res.error || 'Failed to load live user status from public.profiles.',
       };
+    }
+    // Discard stale fetch results if a user status mutation occurred while in-flight
+    if (userStatusEpochRef.current !== startEpoch) {
+      return { ok: true };
     }
     if (res.users) {
       setUsers(res.users);
@@ -182,11 +189,14 @@ export default function App() {
 
   const hydrateFromSupabase = useCallback(async () => {
     if (!isSupabaseConfigured) return;
+    const startEpoch = userStatusEpochRef.current;
     const res = await fetchAllAppData();
     if (!res.configured || !res.dbReady) return;
 
     if (res.isEmpty) {
-      setUsers([]);
+      if (userStatusEpochRef.current === startEpoch) {
+        setUsers([]);
+      }
       setRfqs([]);
       setCategoryConfigs(res.categoryConfigs ?? []);
       if (res.customers && res.customers.length > 0) setCustomers(res.customers);
@@ -196,7 +206,9 @@ export default function App() {
       return;
     }
 
-    if (res.users) setUsers(res.users);
+    if (res.users && userStatusEpochRef.current === startEpoch) {
+      setUsers(res.users);
+    }
     if (res.categoryConfigs && res.categoryConfigs.length > 0) {
       setCategoryConfigs(res.categoryConfigs);
     }
@@ -310,7 +322,10 @@ export default function App() {
     if (!isSupabaseConfigured || !supabase) return;
     let cancelled = false;
     void (async () => {
-      const dbActive = await checkProfileIsActive(currentUser.id, currentUser.email);
+      const dbActive = await checkProfileIsActive(
+        currentUser.profileId ?? currentUser.id,
+        currentUser.email,
+      );
       if (!cancelled && dbActive === false) {
         await supabase.auth.signOut();
         setCurrentUserId(null);
@@ -525,7 +540,25 @@ export default function App() {
     const seedRfqs = buildSeedRfqs();
     setRfqs(seedRfqs);
     setNotifications(buildSeedNotifications());
-    setUsers(ALL_USERS);
+    // Never overwrite existing deactivation state when resetting demo RFQs/catalog
+    setUsers((prev) =>
+      ALL_USERS.map((seedUser) => {
+        const existing = prev.find(
+          (u) =>
+            u.id === seedUser.id ||
+            u.email.trim().toLowerCase() === seedUser.email.trim().toLowerCase(),
+        );
+        return existing && !isUserActive(existing)
+          ? {
+              ...seedUser,
+              profileId: existing.profileId,
+              isActive: false,
+              deactivatedAt: existing.deactivatedAt ?? null,
+              status: 'Deactivated',
+            }
+          : seedUser;
+      }),
+    );
     setCategoryConfigs(INITIAL_PRODUCT_CATEGORIES);
     setCustomers(INITIAL_CUSTOMERS);
     setSalesStatusFilter('All');
@@ -538,6 +571,11 @@ export default function App() {
         categories: INITIAL_PRODUCT_CATEGORIES,
         customers: INITIAL_CUSTOMERS,
         rfqs: seedRfqs,
+      }).then((res) => {
+        if (res.users) {
+          setUsers(res.users);
+        }
+        void refreshProfilesFromSupabase();
       });
     }
   };
@@ -557,26 +595,34 @@ export default function App() {
     targetUser: AppUser,
     nextIsActive: boolean,
   ): Promise<{ ok: boolean; error?: string }> => {
+    userStatusEpochRef.current += 1;
     const result = await updateUserProfileActiveStatusInDb(targetUser, nextIsActive);
     if (!result.ok) {
+      const errorMsg =
+        result.error ||
+        'Failed to update user active status in Supabase (public.profiles).';
+      toast.error(errorMsg);
       return {
         ok: false,
-        error:
-          result.error ||
-          'Failed to update user active status in Supabase (public.profiles).',
+        error: errorMsg,
       };
     }
+    userStatusEpochRef.current += 1;
     setUsers((prev) =>
       prev.map((u) =>
         u.id === targetUser.id || u.email.toLowerCase() === targetUser.email.toLowerCase()
           ? {
               ...u,
+              profileId: result.profileId ?? u.profileId,
               isActive: nextIsActive,
               deactivatedAt: result.deactivatedAt,
               status: nextIsActive ? 'Active' : 'Deactivated',
             }
           : u,
       ),
+    );
+    toast.success(
+      `${targetUser.name} has been ${nextIsActive ? 'reactivated' : 'deactivated'}.`,
     );
     return { ok: true };
   };

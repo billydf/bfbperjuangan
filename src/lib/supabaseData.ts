@@ -1588,12 +1588,24 @@ export function mergeProfilesIntoUsers(
   const profileById = new Map<string, DbProfile>();
   const profileByEmail = new Map<string, DbProfile>();
   for (const p of profilesList) {
-    if (p.id) profileById.set(String(p.id).trim().toLowerCase(), p);
-    if (p.email) profileByEmail.set(p.email.trim().toLowerCase(), p);
+    if (p.id) {
+      profileById.set(String(p.id).trim().toLowerCase(), p);
+    }
+    if (p.email) {
+      const emailKey = p.email.trim().toLowerCase();
+      const existing = profileByEmail.get(emailKey);
+      // If duplicate email rows ever exist in public.profiles, never let a stale active row hide a deactivated one
+      if (!existing || (existing.is_active !== false && p.is_active === false)) {
+        profileByEmail.set(emailKey, p);
+      }
+    }
   }
 
   return usersList.map((base) => {
     const matchedProfile =
+      (base.profileId
+        ? profileById.get(String(base.profileId).trim().toLowerCase())
+        : undefined) ??
       profileById.get(String(base.id).trim().toLowerCase()) ??
       profileByEmail.get(base.email.trim().toLowerCase());
     if (!matchedProfile) return base;
@@ -1605,6 +1617,7 @@ export function mergeProfilesIntoUsers(
       : 'Deactivated';
     return {
       ...base,
+      profileId: matchedProfile.id,
       isActive,
       deactivatedAt: matchedProfile.deactivated_at ?? null,
       status: nextStatus,
@@ -1679,7 +1692,7 @@ export async function fetchLiveUsersWithProfilesFromDb(): Promise<{
       };
     }
 
-    if (usersRes.error) {
+    if (usersRes.error || !usersRes.data || usersRes.data.length === 0) {
       return {
         ok: true,
         profiles: profilesRes.profiles,
@@ -1713,9 +1726,9 @@ export async function checkProfileIsActive(
       const { data, error } = await supabase
         .from('profiles')
         .select('id,email,is_active')
-        .ilike('email', cleanEmail)
-        .limit(1);
+        .ilike('email', cleanEmail);
       if (!error && Array.isArray(data) && data.length > 0) {
+        if (data.some((row) => row.is_active === false)) return false;
         return data[0].is_active !== false;
       }
     }
@@ -1738,9 +1751,14 @@ export async function checkProfileIsActive(
 }
 
 export async function updateUserProfileActiveStatusInDb(
-  user: Pick<AppUser, 'id' | 'email' | 'status'>,
+  user: Pick<AppUser, 'id' | 'profileId' | 'email' | 'status'>,
   isActive: boolean,
-): Promise<{ ok: boolean; deactivatedAt: string | null; error?: string }> {
+): Promise<{
+  ok: boolean;
+  deactivatedAt: string | null;
+  profileId?: string;
+  error?: string;
+}> {
   const deactivatedAt = isActive ? null : new Date().toISOString();
   if (!isSupabaseConfigured || !supabase) {
     return { ok: true, deactivatedAt };
@@ -1748,58 +1766,94 @@ export async function updateUserProfileActiveStatusInDb(
 
   try {
     const emailLower = user.email.trim().toLowerCase();
+    const cleanProfileId = String(user.profileId || '').trim();
     const cleanUserId = String(user.id || '').trim();
-    const hasUuidId = Boolean(cleanUserId && UUID_REGEX.test(cleanUserId));
+    const candidateUuid =
+      cleanProfileId && UUID_REGEX.test(cleanProfileId)
+        ? cleanProfileId
+        : cleanUserId && UUID_REGEX.test(cleanUserId)
+        ? cleanUserId
+        : '';
+
     const patch = isActive
       ? { is_active: true, deactivated_at: null }
       : { is_active: false, deactivated_at: deactivatedAt };
 
-    let persisted = false;
+    // 1) Look up existing row(s) in public.profiles first (by valid UUID or email)
+    const existingIds = new Set<string>();
+    if (candidateUuid) {
+      const { data: idLookup, error: idLookupErr } = await supabase
+        .from('profiles')
+        .select('id,email,is_active,deactivated_at')
+        .eq('id', candidateUuid);
+      if (idLookupErr) {
+        return { ok: false, deactivatedAt, error: idLookupErr.message };
+      }
+      for (const row of idLookup ?? []) {
+        if (row.id) existingIds.add(String(row.id));
+      }
+    }
+    if (emailLower) {
+      const { data: emailLookup, error: emailLookupErr } = await supabase
+        .from('profiles')
+        .select('id,email,is_active,deactivated_at')
+        .ilike('email', emailLower);
+      if (emailLookupErr) {
+        return { ok: false, deactivatedAt, error: emailLookupErr.message };
+      }
+      for (const row of emailLookup ?? []) {
+        if (row.id) existingIds.add(String(row.id));
+      }
+    }
+
+    let persistedProfileId: string | undefined;
     let persistedDeactivatedAt: string | null = deactivatedAt;
 
-    // 1) Directly execute UPDATE on public.profiles matched by id ONLY when user.id is a valid UUID
-    if (hasUuidId) {
-      const { data: idRows, error: idUpdateErr } = await supabase
-        .from('profiles')
-        .update(patch)
-        .eq('id', cleanUserId)
-        .select('id,email,is_active,deactivated_at');
+    if (existingIds.size > 0) {
+      // 2) Execute direct UPDATE on all matched public.profiles rows and verify the updated rows
+      const idList = Array.from(existingIds);
+      const updateQuery =
+        idList.length === 1
+          ? supabase.from('profiles').update(patch).eq('id', idList[0])
+          : supabase.from('profiles').update(patch).in('id', idList);
 
-      if (idUpdateErr) {
-        return { ok: false, deactivatedAt, error: idUpdateErr.message };
+      const { data: updatedRows, error: updateErr } = await updateQuery.select(
+        'id,email,is_active,deactivated_at',
+      );
+      if (updateErr) {
+        return { ok: false, deactivatedAt, error: updateErr.message };
       }
-      if (Array.isArray(idRows) && idRows.length > 0) {
-        persisted = true;
-        persistedDeactivatedAt = idRows[0].deactivated_at ?? deactivatedAt;
+      if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+        return {
+          ok: false,
+          deactivatedAt,
+          error:
+            'Supabase UPDATE on public.profiles affected 0 rows. Please check RLS UPDATE permissions on public.profiles.',
+        };
       }
-    }
-
-    // 2) Match by email (used when user.id is a non-UUID mock/seed ID like "sadmin-4" or Auth UUID differs)
-    if (!persisted && emailLower) {
-      const { data: emailRows, error: emailUpdateErr } = await supabase
-        .from('profiles')
-        .update(patch)
-        .ilike('email', emailLower)
-        .select('id,email,is_active,deactivated_at');
-
-      if (emailUpdateErr) {
-        return { ok: false, deactivatedAt, error: emailUpdateErr.message };
+      const mismatch = updatedRows.find((r) => r.is_active !== isActive);
+      if (mismatch) {
+        return {
+          ok: false,
+          deactivatedAt,
+          error: 'Supabase public.profiles did not retain the updated is_active status.',
+        };
       }
-      if (Array.isArray(emailRows) && emailRows.length > 0) {
-        persisted = true;
-        persistedDeactivatedAt = emailRows[0].deactivated_at ?? deactivatedAt;
-      }
-    }
-
-    // 3) Only if no profile row exists yet in public.profiles, insert a new row with a valid UUID
-    if (!persisted) {
-      const safeProfileId = hasUuidId
-        ? cleanUserId
-        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : '';
+      persistedProfileId = String(updatedRows[0].id);
+      persistedDeactivatedAt = updatedRows[0].deactivated_at ?? deactivatedAt;
+    } else {
+      // 3) Only if no profile row exists yet in public.profiles, insert one with a valid UUID
+      const safeProfileId =
+        candidateUuid ||
+        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : '');
       if (!safeProfileId) {
-        return { ok: false, deactivatedAt, error: 'Unable to generate a valid UUID for public.profiles.' };
+        return {
+          ok: false,
+          deactivatedAt,
+          error: 'Unable to generate a valid UUID for public.profiles.',
+        };
       }
       const { data: insertedRows, error: insertErr } = await supabase
         .from('profiles')
@@ -1809,27 +1863,44 @@ export async function updateUserProfileActiveStatusInDb(
           is_active: isActive,
           deactivated_at: deactivatedAt,
         })
-        .select('id,is_active,deactivated_at');
+        .select('id,email,is_active,deactivated_at');
 
       if (insertErr) {
         return { ok: false, deactivatedAt, error: insertErr.message };
       }
-      if (Array.isArray(insertedRows) && insertedRows.length > 0) {
-        persistedDeactivatedAt = insertedRows[0].deactivated_at ?? deactivatedAt;
+      if (!Array.isArray(insertedRows) || insertedRows.length === 0) {
+        return {
+          ok: false,
+          deactivatedAt,
+          error:
+            'Insert into public.profiles could not be verified (check RLS INSERT/SELECT policies on public.profiles).',
+        };
       }
+      persistedProfileId = String(insertedRows[0].id);
+      persistedDeactivatedAt = insertedRows[0].deactivated_at ?? deactivatedAt;
     }
 
     // 4) Best-effort sync to app_users.status (non-blocking if check constraint restricts status)
     try {
+      const appUserFilter =
+        cleanUserId && emailLower
+          ? `id.eq.${cleanUserId},email.eq.${emailLower}`
+          : cleanUserId
+          ? `id.eq.${cleanUserId}`
+          : `email.eq.${emailLower}`;
       await supabase
         .from('app_users')
         .update({ status: isActive ? 'Active' : 'Deactivated' })
-        .or(`id.eq.${user.id},email.eq.${emailLower}`);
+        .or(appUserFilter);
     } catch {
       // Ignore if app_users status check constraint hasn't been migrated
     }
 
-    return { ok: true, deactivatedAt: persistedDeactivatedAt };
+    return {
+      ok: true,
+      deactivatedAt: persistedDeactivatedAt,
+      profileId: persistedProfileId,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -2325,7 +2396,7 @@ export async function seedDatabaseWithInitialData(params: {
   categories: ProductCategoryConfig[];
   customers: Customer[];
   rfqs: RFQ[];
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; users?: AppUser[]; error?: string }> {
   if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
   try {
     // Preserve live deactivation status from public.profiles so seeding never resets deactivated users
@@ -2418,7 +2489,7 @@ export async function seedDatabaseWithInitialData(params: {
       if (itemErr) return { ok: false, error: itemErr.message };
     }
 
-    return { ok: true };
+    return { ok: true, users: mergedSeedUsers };
   } catch (err) {
     return {
       ok: false,

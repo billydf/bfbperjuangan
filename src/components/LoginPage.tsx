@@ -114,7 +114,10 @@ export function LoginPage({
 
       // Check deactivation status before checking activation/password or after credentials
       const expectedPassword = matchedUser.password || DEFAULT_USER_PASSWORD;
-      const dbActive = await checkProfileIsActive(matchedUser.id, normalizedEmail);
+      const dbActive = await checkProfileIsActive(
+        matchedUser.profileId ?? matchedUser.id,
+        normalizedEmail,
+      );
       const isDeactivated = dbActive === false || !isUserActive(matchedUser);
 
       if (isDeactivated && password === expectedPassword) {
@@ -153,7 +156,16 @@ export function LoginPage({
       }
 
       setSigningIn(false);
-      onLogin(matchedUser);
+      const liveActive = dbActive !== null ? dbActive : isUserActive(matchedUser);
+      onLogin({
+        ...matchedUser,
+        isActive: liveActive,
+        status: liveActive
+          ? matchedUser.status === 'Pending Activation'
+            ? 'Pending Activation'
+            : 'Active'
+          : 'Deactivated',
+      });
     } catch {
       setLoginError('Invalid email or password');
       setSigningIn(false);

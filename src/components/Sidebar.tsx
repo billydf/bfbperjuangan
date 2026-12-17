@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Calculator,
@@ -18,6 +18,7 @@ import {
   UserCog,
   Users,
 } from 'lucide-react';
+import { toast } from '../lib/toast';
 import { AppUser } from '../types/rfq';
 import { isUserActive } from '../utils/formatters';
 import { SalesAdminTab } from './SalesAdminPortal';
@@ -41,7 +42,7 @@ interface SidebarProps {
   onSelectExecutiveTab: (tab: ExecutiveTab) => void;
   onSelectSuperAdminTab: (tab: SuperAdminTab) => void;
   onSwitchUser: (user: AppUser) => void;
-  onRefreshProfiles?: () => Promise<unknown> | void;
+  onRefreshProfiles?: () => Promise<{ ok: boolean; error?: string } | void> | void;
   onLogout: () => void;
   onResetData: () => void;
   mobileOpen: boolean;
@@ -86,18 +87,32 @@ export function Sidebar({
   const [tooltip, setTooltip] = useState<FloatingTooltipState | null>(null);
 
   const isDesktopExpanded = isPinned || isHovered || isClickedOpen;
+  const lastProfileErrorRef = useRef<string>('');
 
-  useEffect(() => {
-    if (onRefreshProfiles) {
-      void onRefreshProfiles();
-    }
+  const triggerProfileRefresh = useCallback(() => {
+    if (!onRefreshProfiles) return;
+    void Promise.resolve(onRefreshProfiles()).then((res) => {
+      if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+        const msg = res.error || 'Failed to load live user status from public.profiles.';
+        if (lastProfileErrorRef.current !== msg) {
+          lastProfileErrorRef.current = msg;
+          toast.error(msg);
+        }
+      } else {
+        lastProfileErrorRef.current = '';
+      }
+    });
   }, [onRefreshProfiles]);
 
   useEffect(() => {
-    if ((isDesktopExpanded || mobileOpen) && onRefreshProfiles) {
-      void onRefreshProfiles();
+    triggerProfileRefresh();
+  }, [triggerProfileRefresh]);
+
+  useEffect(() => {
+    if (isDesktopExpanded || mobileOpen) {
+      triggerProfileRefresh();
     }
-  }, [isDesktopExpanded, mobileOpen, onRefreshProfiles]);
+  }, [isDesktopExpanded, mobileOpen, triggerProfileRefresh]);
 
   const isSales = currentUser.role === 'SALES';
   const isSalesAdmin = currentUser.role === 'SALES_ADMIN';
@@ -413,7 +428,7 @@ export function Sidebar({
               id="sidebar-user-switcher"
               value={currentUser.id}
               onFocus={() => {
-                if (onRefreshProfiles) void onRefreshProfiles();
+                triggerProfileRefresh();
               }}
               onChange={(e) => {
                 const found = users.find((u) => u.id === e.target.value);
