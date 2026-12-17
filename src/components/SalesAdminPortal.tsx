@@ -3,18 +3,39 @@ import {
   AlertTriangle,
   Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Eye,
   FileDown,
   Inbox,
+  MapPin,
   Package,
+  RefreshCw,
   Search,
+  Sparkles,
   Truck,
   X,
 } from 'lucide-react';
 import { INITIAL_CUSTOMERS } from '../data/seedData';
 import { useClientPagination } from '../hooks/usePaginatedRfqs';
-import { AppUser, Customer, QuotationBatch, QuotationRequest, RFQ, RfqItem } from '../types/rfq';
+import {
+  fetchSplitsForRfqFromDb,
+  lookupShippingRatesFromJakarta,
+  saveSplitLogisticsAndMarkSkuDone,
+} from '../lib/multiLocationRfq';
+import {
+  AppUser,
+  Customer,
+  DgLevel,
+  QuotationBatch,
+  QuotationRequest,
+  RFQ,
+  RfqItem,
+  RfqShipmentSplit,
+  RfqSkuItem,
+  ShippingRateLookupRow,
+} from '../types/rfq';
 import {
   calculateChargeableWeightKg,
   calculateCofPercent,
@@ -31,6 +52,13 @@ import {
   stepMarginPercent,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
+import {
+  COURIER_RATE_PRESETS,
+  calculateSplitLogistics,
+  getCorporateDiscountDefault,
+  isJabodetabekLocation,
+  ShipmentLogisticsResult,
+} from '../utils/shipmentCalculator';
 import { MultiLocationRfqWorkspace } from './MultiLocationRfqWorkspace';
 import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPreviewModal';
 import { ReferenceImageLink } from './ReferenceImageModal';
@@ -65,6 +93,8 @@ interface SalesAdminPortalProps {
     ppnIdr: number;
     totalIdr: number;
   }) => { rfq: RFQ; batch: QuotationBatch } | null;
+  onAssignSharedPoolRfq?: (rfqId: string, salesAdminId: string) => void;
+  onOpenBuilderForRfq?: (rfqId: string) => void;
   onOpenExport?: () => void;
 }
 
@@ -82,6 +112,36 @@ interface BuilderItemDraft {
   manualShippingCostIdr: number;
 }
 
+type SplitRateSource = 'db_saved' | 'lookup' | 'preset' | 'manual';
+
+interface BuilderSplitDraft {
+  splitId: string;
+  courier_service: string;
+  base_rate_per_kg: number;
+  min_weight_kg: number;
+  min_charge: number | null;
+  corporate_discount_pct: number;
+  use_insurance: boolean;
+  wooden_packing: boolean;
+  require_physical_pod: boolean;
+  rateSource: SplitRateSource;
+}
+
+function getSplitPresetFallback(courierService: string, sp: RfqShipmentSplit) {
+  const preset = COURIER_RATE_PRESETS.find(
+    (p) => p.courierService.toLowerCase() === courierService.trim().toLowerCase(),
+  );
+  if (!preset) return null;
+  const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+  return {
+    courier_service: preset.courierService,
+    rate_per_kg: isJabo ? preset.jabodetabekRatePerKg : preset.outsideJabodetabekRatePerKg,
+    min_weight_kg: preset.minWeightKg,
+    min_charge: preset.minCharge,
+    corporate_discount_pct: getCorporateDiscountDefault(preset.courierService),
+  };
+}
+
 export function SalesAdminPortal({
   currentUser,
   allRfqs,
@@ -93,6 +153,8 @@ export function SalesAdminPortal({
   onChangeTab,
   onAcceptRequest,
   onPublishQuotation,
+  onAssignSharedPoolRfq,
+  onOpenBuilderForRfq,
   onOpenExport,
 }: SalesAdminPortalProps) {
   const resolveEffectiveTopDays = (rfq: Pick<RFQ, 'topDays' | 'customerId' | 'customerName'>) => {
@@ -220,6 +282,15 @@ export function SalesAdminPortal({
   const [publishNotice, setPublishNotice] = useState<string>('');
   const [calculatorTargetItem, setCalculatorTargetItem] = useState<RfqItem | null>(null);
 
+  // Per-location rfq_sku_items + rfq_shipment_splits state for Active Quotation Builder
+  const [dbSkuItems, setDbSkuItems] = useState<RfqSkuItem[]>([]);
+  const [dbSplits, setDbSplits] = useState<RfqShipmentSplit[]>([]);
+  const [splitDrafts, setSplitDrafts] = useState<Record<string, BuilderSplitDraft>>({});
+  const [ratesBySplit, setRatesBySplit] = useState<Record<string, ShippingRateLookupRow[]>>({});
+  const [loadingSplitRates, setLoadingSplitRates] = useState<boolean>(false);
+  const [openCompareSplitId, setOpenCompareSplitId] = useState<string | null>(null);
+  const prevBuilderReqIdRef = useRef<string | null>(null);
+
   // Initialize drafts whenever activeBuilderTarget changes
   useEffect(() => {
     if (!activeBuilderTarget) return;
@@ -265,7 +336,27 @@ export function SalesAdminPortal({
     setShowPreviewModal(false);
     setPublishNotice('');
     setCalculatorTargetItem(null);
+    setDbSkuItems([]);
+    setDbSplits([]);
+    setSplitDrafts({});
+    setRatesBySplit({});
+    setOpenCompareSplitId(null);
   }, [activeBuilderTarget?.request.id]);
+
+  // Fetch synced rfq_sku_items (weight, dimensions, DG level) and rfq_shipment_splits for the active RFQ
+  useEffect(() => {
+    const rfqId = activeBuilderTarget?.rfq.id;
+    if (!rfqId) return;
+    let active = true;
+    void fetchSplitsForRfqFromDb(rfqId).then(({ skuItems, splits }) => {
+      if (!active) return;
+      setDbSkuItems(skuItems);
+      setDbSplits(splits);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeBuilderTarget?.rfq.id, activeBuilderTarget?.request.id]);
 
   const handleAcceptAndOpen = (rfqId: string, requestId: string) => {
     onAcceptRequest(rfqId, requestId);
@@ -374,6 +465,8 @@ export function SalesAdminPortal({
         users={users}
         seedRfqs={allRfqs}
         customers={customers}
+        onAssignRfq={onAssignSharedPoolRfq}
+        onOpenInBuilder={onOpenBuilderForRfq}
       />
     );
   }
@@ -691,9 +784,418 @@ export function SalesAdminPortal({
       )
     : [];
 
+  // Match each builder item to its DB rfq_sku_items + rfq_shipment_splits
+  const matchedSkuAndSplitsByItemId = useMemo(() => {
+    const result = new Map<
+      string,
+      {
+        skuItem: RfqSkuItem | null;
+        allSplits: RfqShipmentSplit[];
+        warehouseSplits: RfqShipmentSplit[];
+        dropshipSplits: RfqShipmentSplit[];
+        weightKg: number;
+        lengthCm: number;
+        widthCm: number;
+        heightCm: number;
+        dgLevel: DgLevel;
+      }
+    >();
+    if (!activeBuilderTarget) return result;
+    const { rfq } = activeBuilderTarget;
+    const matchedSkuIds = new Set<string>();
+
+    rfq.items.forEach((item, idx) => {
+      const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
+      const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+      const titleNorm = item.title.trim().toLowerCase();
+      const origNorm = (item.originalItemName || '').trim().toLowerCase();
+
+      const matchedSku =
+        dbSkuItems.find((s) => !matchedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
+        dbSkuItems.find(
+          (s) =>
+            !matchedSkuIds.has(s.id) &&
+            (s.item_name.trim().toLowerCase() === titleNorm ||
+              (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
+        ) ??
+        dbSkuItems.find((s) => !matchedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
+        (dbSkuItems[idx] && !matchedSkuIds.has(dbSkuItems[idx].id)
+          ? dbSkuItems[idx]
+          : dbSkuItems.find((s) => !matchedSkuIds.has(s.id))) ??
+        null;
+
+      if (matchedSku) matchedSkuIds.add(matchedSku.id);
+
+      const dbChildSplits = matchedSku
+        ? dbSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id)
+        : [];
+      const fallbackSplits: RfqShipmentSplit[] =
+        item.shipmentSplits && item.shipmentSplits.length > 0
+          ? item.shipmentSplits
+          : [
+              {
+                id: `split-${item.id}-1`,
+                rfq_sku_item_id: matchedSku?.id ?? `sku-${item.id}`,
+                rfq_id: rfq.id,
+                destination_province: '',
+                destination_city: 'Jakarta',
+                postal_code: '',
+                delivery_address: rfq.customerAddress || '',
+                split_qty: Math.max(1, item.quantity || 1),
+                fulfillment_method: isItemDropshipOrNonPhysical(item) ? 'DROPSHIP' : 'WAREHOUSE',
+                courier_service: null,
+                base_rate_per_kg: 0,
+                corporate_discount_pct: 0,
+                use_insurance: false,
+                wooden_packing: false,
+                require_physical_pod: false,
+                net_logistics_cost: 0,
+                final_selling_price_unit: 0,
+                final_selling_price_total: 0,
+              },
+            ];
+
+      const effectiveSplits = dbChildSplits.length > 0 ? dbChildSplits : fallbackSplits;
+      const nonPhysicalOrDropshipAll =
+        item.isNonPhysical ||
+        item.shippingType === 'NON_PHYSICAL' ||
+        item.shippingType === 'DIRECT_DROPSHIP';
+
+      const normalizedSplits = effectiveSplits.map((sp) => ({
+        ...sp,
+        fulfillment_method: (nonPhysicalOrDropshipAll
+          ? 'DROPSHIP'
+          : sp.fulfillment_method ?? 'WAREHOUSE') as RfqShipmentSplit['fulfillment_method'],
+      }));
+
+      const warehouseSplits = normalizedSplits.filter(
+        (sp) => sp.fulfillment_method === 'WAREHOUSE',
+      );
+      const dropshipSplits = normalizedSplits.filter(
+        (sp) => sp.fulfillment_method === 'DROPSHIP',
+      );
+
+      const weightKg =
+        matchedSku && matchedSku.actual_weight_kg > 0
+          ? matchedSku.actual_weight_kg
+          : item.weightKg || 0;
+      const lengthCm =
+        matchedSku && matchedSku.length_cm > 0 ? matchedSku.length_cm : item.lengthCm || 0;
+      const widthCm =
+        matchedSku && matchedSku.width_cm > 0 ? matchedSku.width_cm : item.widthCm || 0;
+      const heightCm =
+        matchedSku && matchedSku.height_cm > 0 ? matchedSku.height_cm : item.heightCm || 0;
+      const dgLevel = (matchedSku?.dg_level ?? item.dgLevel ?? 0) as DgLevel;
+
+      result.set(item.id, {
+        skuItem: matchedSku,
+        allSplits: normalizedSplits,
+        warehouseSplits,
+        dropshipSplits,
+        weightKg,
+        lengthCm,
+        widthCm,
+        heightCm,
+        dgLevel,
+      });
+    });
+    return result;
+  }, [activeBuilderTarget, dbSkuItems, dbSplits]);
+
+  const allBuilderWarehouseSplits = useMemo(() => {
+    const list: Array<{
+      item: RfqItem;
+      split: RfqShipmentSplit;
+      weightKg: number;
+      lengthCm: number;
+      widthCm: number;
+      heightCm: number;
+      dgLevel: DgLevel;
+    }> = [];
+    for (const item of builderItems) {
+      if (isItemDropshipOrNonPhysical(item) || item.shippingType !== 'VIA_WAREHOUSE') continue;
+      const meta = matchedSkuAndSplitsByItemId.get(item.id);
+      if (!meta) continue;
+      for (const sp of meta.warehouseSplits) {
+        list.push({
+          item,
+          split: sp,
+          weightKg: meta.weightKg,
+          lengthCm: meta.lengthCm,
+          widthCm: meta.widthCm,
+          heightCm: meta.heightCm,
+          dgLevel: meta.dgLevel,
+        });
+      }
+    }
+    return list;
+  }, [builderItems, matchedSkuAndSplitsByItemId]);
+
+  const builderWarehouseSplitIdsKey = useMemo(
+    () => allBuilderWarehouseSplits.map((x) => `${x.split.id}:${x.split.split_qty}`).join('|'),
+    [allBuilderWarehouseSplits],
+  );
+
+  // Initialize split drafts without overwriting existing user selections or loaded rates
+  useEffect(() => {
+    const reqId = activeBuilderTarget?.request.id ?? null;
+    const isNewReq = prevBuilderReqIdRef.current !== reqId;
+    prevBuilderReqIdRef.current = reqId;
+
+    setSplitDrafts((prev) => {
+      const next: Record<string, BuilderSplitDraft> = isNewReq ? {} : { ...prev };
+      for (const { split: sp } of allBuilderWarehouseSplits) {
+        if (next[sp.id]) continue;
+        const defaultCourier = sp.courier_service || 'JNE Reg';
+        const lookupRows = ratesBySplit[sp.id] ?? [];
+        const lookupMatch = lookupRows.find(
+          (r) => r.courier_service.toLowerCase() === defaultCourier.toLowerCase(),
+        );
+        const presetFallback = getSplitPresetFallback(defaultCourier, sp);
+        const savedDbRate = Number(sp.base_rate_per_kg ?? 0);
+        const initialRate =
+          savedDbRate > 0
+            ? savedDbRate
+            : Number(lookupMatch?.rate_per_kg ?? presetFallback?.rate_per_kg ?? 0);
+
+        next[sp.id] = {
+          splitId: sp.id,
+          courier_service: lookupMatch?.courier_service ?? defaultCourier,
+          base_rate_per_kg: initialRate,
+          min_weight_kg:
+            sp.min_weight_kg ?? lookupMatch?.min_weight_kg ?? presetFallback?.min_weight_kg ?? 1,
+          min_charge:
+            sp.min_charge ?? lookupMatch?.min_charge ?? presetFallback?.min_charge ?? null,
+          corporate_discount_pct:
+            sp.courier_service && sp.corporate_discount_pct >= 0
+              ? sp.corporate_discount_pct
+              : lookupMatch?.corporate_discount_pct ??
+                presetFallback?.corporate_discount_pct ??
+                getCorporateDiscountDefault(defaultCourier),
+          use_insurance: sp.use_insurance,
+          wooden_packing: sp.wooden_packing,
+          require_physical_pod: sp.require_physical_pod,
+          rateSource: savedDbRate > 0 ? 'db_saved' : lookupMatch ? 'lookup' : 'preset',
+        };
+      }
+      return next;
+    });
+  }, [activeBuilderTarget?.request.id, allBuilderWarehouseSplits, ratesBySplit]);
+
+  const loadBuilderRatesForSplits = async (
+    targetItemIds?: string[],
+    autoSelectBest = false,
+  ) => {
+    const targets = targetItemIds
+      ? allBuilderWarehouseSplits.filter((x) => targetItemIds.includes(x.item.id))
+      : allBuilderWarehouseSplits;
+    if (targets.length === 0) return;
+
+    setLoadingSplitRates(true);
+    try {
+      const entries = await Promise.all(
+        targets.map(async ({ split: sp }) => {
+          const rows = await lookupShippingRatesFromJakarta({
+            destinationProvince: sp.destination_province,
+            destinationCity: sp.destination_city,
+            postalCode: sp.postal_code,
+          });
+          return [sp.id, rows] as const;
+        }),
+      );
+      const nextRates: Record<string, ShippingRateLookupRow[]> = {};
+      for (const [id, rows] of entries) {
+        nextRates[id] = rows;
+      }
+      setRatesBySplit((prev) => ({ ...prev, ...nextRates }));
+
+      setSplitDrafts((prev) => {
+        const updated = { ...prev };
+        for (const entry of targets) {
+          const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } = entry;
+          const rows = nextRates[sp.id] ?? [];
+          if (rows.length === 0) continue;
+
+          const defaultCourier = sp.courier_service || 'JNE Reg';
+          const currentDraft: BuilderSplitDraft = updated[sp.id] ?? {
+            splitId: sp.id,
+            courier_service: defaultCourier,
+            base_rate_per_kg: Number(sp.base_rate_per_kg ?? 0),
+            min_weight_kg: sp.min_weight_kg ?? 1,
+            min_charge: sp.min_charge ?? null,
+            corporate_discount_pct: getCorporateDiscountDefault(defaultCourier),
+            use_insurance: sp.use_insurance,
+            wooden_packing: sp.wooden_packing,
+            require_physical_pod: sp.require_physical_pod,
+            rateSource: Number(sp.base_rate_per_kg ?? 0) > 0 ? 'db_saved' : 'preset',
+          };
+
+          const shouldPopulate =
+            autoSelectBest ||
+            (currentDraft.rateSource !== 'manual' &&
+              (Number(currentDraft.base_rate_per_kg) <= 0 ||
+                currentDraft.rateSource === 'preset' ||
+                !sp.courier_service));
+
+          if (!shouldPopulate) continue;
+
+          const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+          const evaluated = rows
+            .map((row) => ({
+              row,
+              res: calculateSplitLogistics({
+                qty: sp.split_qty,
+                unitCogs: item.cogsIdr || 0,
+                actualWeightKg: weightKg,
+                lengthCm,
+                widthCm,
+                heightCm,
+                dgLevel,
+                isJabodetabek: isJabo,
+                courierService: row.courier_service,
+                ratePerKg: row.rate_per_kg,
+                minWeightKg: row.min_weight_kg,
+                minCharge: row.min_charge,
+                corporateDiscountPct: row.corporate_discount_pct,
+                useInsurance: currentDraft.use_insurance,
+                woodenPacking: currentDraft.wooden_packing,
+                requirePhysicalPod: currentDraft.require_physical_pod,
+              }),
+            }))
+            .filter((e) => e.res.eligible)
+            .sort((a, b) => a.res.netLogisticsCost - b.res.netLogisticsCost);
+
+          const chosenRow =
+            autoSelectBest && evaluated.length > 0
+              ? evaluated[0].row
+              : rows.find(
+                  (r) =>
+                    r.courier_service.trim().toLowerCase() ===
+                    currentDraft.courier_service.trim().toLowerCase(),
+                ) ??
+                evaluated[0]?.row ??
+                rows[0];
+
+          if (chosenRow) {
+            updated[sp.id] = {
+              ...currentDraft,
+              courier_service: chosenRow.courier_service,
+              base_rate_per_kg: Number(chosenRow.rate_per_kg) || 0,
+              min_weight_kg: Number(chosenRow.min_weight_kg ?? 1),
+              min_charge: chosenRow.min_charge ?? null,
+              corporate_discount_pct: Number(
+                chosenRow.corporate_discount_pct ??
+                  getCorporateDiscountDefault(chosenRow.courier_service),
+              ),
+              rateSource: 'lookup',
+            };
+          }
+        }
+        return updated;
+      });
+    } finally {
+      setLoadingSplitRates(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadBuilderRatesForSplits(undefined, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBuilderTarget?.request.id, builderWarehouseSplitIdsKey]);
+
+  const updateSplitDraft = (splitId: string, patch: Partial<BuilderSplitDraft>) => {
+    setSplitDrafts((prev) => {
+      const curr = prev[splitId];
+      if (!curr) return prev;
+      return { ...prev, [splitId]: { ...curr, ...patch } };
+    });
+  };
+
+  const applySplitCourierOption = (splitId: string, option: ShippingRateLookupRow) => {
+    updateSplitDraft(splitId, {
+      courier_service: option.courier_service,
+      base_rate_per_kg: Number(option.rate_per_kg) || 0,
+      min_weight_kg: Number(option.min_weight_kg ?? 1),
+      min_charge: option.min_charge ?? null,
+      corporate_discount_pct: Number(
+        option.corporate_discount_pct ?? getCorporateDiscountDefault(option.courier_service),
+      ),
+      rateSource: 'lookup',
+    });
+  };
+
+  const splitLogisticsById = useMemo(() => {
+    const map: Record<string, ShipmentLogisticsResult> = {};
+    for (const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } of allBuilderWarehouseSplits) {
+      const draft = splitDrafts[sp.id];
+      if (!draft) continue;
+      const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+      map[sp.id] = calculateSplitLogistics({
+        qty: sp.split_qty,
+        unitCogs: item.cogsIdr || 0,
+        actualWeightKg: weightKg,
+        lengthCm,
+        widthCm,
+        heightCm,
+        dgLevel,
+        isJabodetabek: isJabo,
+        courierService: draft.courier_service,
+        ratePerKg: draft.base_rate_per_kg,
+        minWeightKg: draft.min_weight_kg,
+        minCharge: draft.min_charge,
+        corporateDiscountPct: draft.corporate_discount_pct,
+        useInsurance: draft.use_insurance,
+        woodenPacking: draft.wooden_packing,
+        requirePhysicalPod: draft.require_physical_pod,
+      });
+    }
+    return map;
+  }, [allBuilderWarehouseSplits, splitDrafts]);
+
+  const evaluatedCouriersBySplit = useMemo(() => {
+    const map: Record<
+      string,
+      Array<{ rateRow: ShippingRateLookupRow; logistics: ShipmentLogisticsResult }>
+    > = {};
+    for (const { item, split: sp, weightKg, lengthCm, widthCm, heightCm, dgLevel } of allBuilderWarehouseSplits) {
+      const rows = ratesBySplit[sp.id] ?? [];
+      const draft = splitDrafts[sp.id];
+      const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+      const list = rows.map((rateRow) => ({
+        rateRow,
+        logistics: calculateSplitLogistics({
+          qty: sp.split_qty,
+          unitCogs: item.cogsIdr || 0,
+          actualWeightKg: weightKg,
+          lengthCm,
+          widthCm,
+          heightCm,
+          dgLevel,
+          isJabodetabek: isJabo,
+          courierService: rateRow.courier_service,
+          ratePerKg: rateRow.rate_per_kg,
+          minWeightKg: rateRow.min_weight_kg,
+          minCharge: rateRow.min_charge,
+          corporateDiscountPct: rateRow.corporate_discount_pct,
+          useInsurance: draft?.use_insurance ?? sp.use_insurance,
+          woodenPacking: draft?.wooden_packing ?? sp.wooden_packing,
+          requirePhysicalPod: draft?.require_physical_pod ?? sp.require_physical_pod,
+        }),
+      }));
+      list.sort((a, b) => {
+        if (a.logistics.eligible !== b.logistics.eligible) {
+          return a.logistics.eligible ? -1 : 1;
+        }
+        return a.logistics.netLogisticsCost - b.logistics.netLogisticsCost;
+      });
+      map[sp.id] = list;
+    }
+    return map;
+  }, [allBuilderWarehouseSplits, ratesBySplit, splitDrafts]);
+
   const effectiveTopDays = activeBuilderTarget
     ? resolveEffectiveTopDays(activeBuilderTarget.rfq)
-    : 30;
+    : 0;
   let itemsSellingSubtotal = 0;
   let totalShippingCost = 0;
   let totalCofIdr = 0;
@@ -719,21 +1221,68 @@ export function SalesAdminPortal({
       useManualShippingOverride: false,
       manualShippingCostIdr: 0,
     };
+
+    const skuMeta = matchedSkuAndSplitsByItemId.get(item.id);
+    const effWeightKg = skuMeta?.weightKg ?? item.weightKg ?? 0;
+    const effLengthCm = skuMeta?.lengthCm ?? item.lengthCm ?? 0;
+    const effWidthCm = skuMeta?.widthCm ?? item.widthCm ?? 0;
+    const effHeightCm = skuMeta?.heightCm ?? item.heightCm ?? 0;
+    const effDgLevel = skuMeta?.dgLevel ?? item.dgLevel ?? 0;
+    const warehouseSplits = skuMeta?.warehouseSplits ?? [];
+    const dropshipSplits = skuMeta?.dropshipSplits ?? [];
+
     const isWarehouse =
-      !isItemDropshipOrNonPhysical(item) && item.shippingType === 'VIA_WAREHOUSE';
+      !isItemDropshipOrNonPhysical(item) &&
+      item.shippingType === 'VIA_WAREHOUSE' &&
+      warehouseSplits.length > 0;
     if (isWarehouse) hasAnyWarehouseItem = true;
 
     const volumetricWeightUnit = isWarehouse
-      ? calculateVolumetricWeightKg(item.lengthCm, item.widthCm, item.heightCm)
+      ? calculateVolumetricWeightKg(effLengthCm, effWidthCm, effHeightCm)
       : 0;
-    const chargeableWeightTotal = isWarehouse ? calculateChargeableWeightKg(item) : 0;
-    const rateCalculatedShipping = isWarehouse
-      ? Math.round(chargeableWeightTotal * (draft.shippingRatePerKgIdr || 0))
+
+    const splitSumChargeableKg = isWarehouse
+      ? warehouseSplits.reduce(
+          (sum, sp) =>
+            sum +
+            (splitLogisticsById[sp.id]?.chargeableWeightKg ??
+              calculateChargeableWeightKg({
+                quantity: sp.split_qty,
+                weightKg: effWeightKg,
+                lengthCm: effLengthCm,
+                widthCm: effWidthCm,
+                heightCm: effHeightCm,
+              })),
+          0,
+        )
       : 0;
+
+    const chargeableWeightTotal = isWarehouse
+      ? splitSumChargeableKg > 0
+        ? splitSumChargeableKg
+        : calculateChargeableWeightKg({
+            quantity: item.quantity,
+            weightKg: effWeightKg,
+            lengthCm: effLengthCm,
+            widthCm: effWidthCm,
+            heightCm: effHeightCm,
+          })
+      : 0;
+
+    const multiLocationFreightTotal = isWarehouse
+      ? warehouseSplits.reduce((sum, sp) => {
+          const res = splitLogisticsById[sp.id];
+          if (res && res.eligible) {
+            return sum + Math.round(res.netLogisticsCost);
+          }
+          return sum + Math.round(sp.net_logistics_cost || 0);
+        }, 0)
+      : 0;
+
     const itemShippingCost = isWarehouse
       ? draft.useManualShippingOverride
         ? Math.max(0, Math.round(draft.manualShippingCostIdr || 0))
-        : rateCalculatedShipping
+        : multiLocationFreightTotal
       : 0;
 
     const breakdown = computeLinePricing({
@@ -752,10 +1301,19 @@ export function SalesAdminPortal({
     return {
       item,
       draft,
+      skuItem: skuMeta?.skuItem ?? null,
+      allSplits: skuMeta?.allSplits ?? item.shipmentSplits ?? [],
+      warehouseSplits,
+      dropshipSplits,
+      effWeightKg,
+      effLengthCm,
+      effWidthCm,
+      effHeightCm,
+      effDgLevel,
       isWarehouse,
       volumetricWeightUnit,
       chargeableWeightTotal,
-      rateCalculatedShipping,
+      rateCalculatedShipping: multiLocationFreightTotal,
       itemShippingCost,
       cofPct,
       breakdown,
@@ -799,15 +1357,63 @@ export function SalesAdminPortal({
         cofPercent: cofPct,
         shippingCostIdr: isWare ? shipCost : 0,
       });
+
+      const updatedSplits = (row?.allSplits ?? effectiveItem.shipmentSplits ?? []).map((sp) => {
+        if (!isWare || sp.fulfillment_method === 'DROPSHIP') {
+          return {
+            ...sp,
+            courier_service: null,
+            base_rate_per_kg: 0,
+            corporate_discount_pct: 0,
+            use_insurance: false,
+            wooden_packing: false,
+            require_physical_pod: false,
+            net_logistics_cost: 0,
+            final_selling_price_unit: calc.unitSellingPrice,
+            final_selling_price_total: Math.round(calc.unitSellingPrice * (sp.split_qty || 1)),
+          };
+        }
+        const sDraft = splitDrafts[sp.id];
+        const sLog = splitLogisticsById[sp.id];
+        const netLog = Math.round(sLog?.eligible ? sLog.netLogisticsCost : sp.net_logistics_cost || 0);
+        const splitSellTotal = Math.round(calc.unitSellingPrice * (sp.split_qty || 1) + netLog);
+        const splitSellUnit =
+          sp.split_qty > 0 ? Math.round(splitSellTotal / sp.split_qty) : calc.unitSellingPrice;
+        return {
+          ...sp,
+          courier_service: sDraft?.courier_service ?? sp.courier_service,
+          base_rate_per_kg: sDraft?.base_rate_per_kg ?? sp.base_rate_per_kg,
+          min_weight_kg: sDraft?.min_weight_kg ?? sp.min_weight_kg,
+          min_charge: sDraft?.min_charge ?? sp.min_charge,
+          corporate_discount_pct: sDraft?.corporate_discount_pct ?? sp.corporate_discount_pct,
+          use_insurance: sDraft?.use_insurance ?? sp.use_insurance,
+          wooden_packing: sDraft?.wooden_packing ?? sp.wooden_packing,
+          require_physical_pod: sDraft?.require_physical_pod ?? sp.require_physical_pod,
+          net_logistics_cost: netLog,
+          final_selling_price_unit: splitSellUnit,
+          final_selling_price_total: splitSellTotal,
+        };
+      });
+
+      const firstWarehouseSplit = updatedSplits.find((sp) => sp.fulfillment_method === 'WAREHOUSE');
+
       return {
         ...effectiveItem,
+        weightKg: row ? row.effWeightKg : effectiveItem.weightKg,
+        lengthCm: row ? row.effLengthCm : effectiveItem.lengthCm,
+        widthCm: row ? row.effWidthCm : effectiveItem.widthCm,
+        heightCm: row ? row.effHeightCm : effectiveItem.heightCm,
+        dgLevel: row ? row.effDgLevel : effectiveItem.dgLevel,
+        shipmentSplits: updatedSplits,
         markupPercent: marginPct,
         targetMarginAmountIdr: Math.round((effectiveItem.cogsIdr || 0) * (marginPct / 100)),
         marginAmountIdr: calc.marginAmount,
         cofPercent: cofPct,
         cofAmountIdr: calc.cofAmount,
         sellingPriceIdr: calc.unitSellingPrice,
-        shippingRatePerKgIdr: isWare ? row?.draft.shippingRatePerKgIdr ?? 0 : 0,
+        shippingRatePerKgIdr: isWare
+          ? firstWarehouseSplit?.base_rate_per_kg ?? row?.draft.shippingRatePerKgIdr ?? 0
+          : 0,
         shippingManualOverride: isWare ? row?.draft.useManualShippingOverride ?? false : false,
         chargeableWeightKg:
           isWare && row ? Number(row.chargeableWeightTotal.toFixed(2)) : 0,
@@ -906,6 +1512,22 @@ export function SalesAdminPortal({
     });
 
     if (result) {
+      // Persist per-split courier logistics & mark SKUs DONE in Supabase
+      for (const row of computedRows) {
+        const savedItem = updatedItems.find((i) => i.id === row.item.id);
+        if (row.skuItem && savedItem?.shipmentSplits) {
+          void saveSplitLogisticsAndMarkSkuDone({
+            rfqId: rfq.id,
+            skuItemId: row.skuItem.id,
+            targetMarginPct: savedItem.markupPercent ?? row.draft.marginPercent,
+            includePpn: effIncludePpn,
+            pricingMode: row.skuItem.pricing_mode ?? 'ITEMIZED',
+            splits: savedItem.shipmentSplits,
+            markDone: true,
+          });
+        }
+      }
+
       downloadQuotationPdf(result.rfq, result.batch, users, customers);
       setPublishNotice(
         `Published ${result.batch.quotationNumber} (${formatIdr(result.batch.totalIdr)}) and notified ${result.rfq.salesName}.`,
@@ -928,6 +1550,11 @@ export function SalesAdminPortal({
           if (!row) return item;
           return {
             ...item,
+            weightKg: row.effWeightKg,
+            lengthCm: row.effLengthCm,
+            widthCm: row.effWidthCm,
+            heightCm: row.effHeightCm,
+            dgLevel: row.effDgLevel,
             pricingStatus: 'Priced',
             markupPercent: row.draft.marginPercent,
             cofPercent: row.cofPct,
@@ -1229,26 +1856,60 @@ export function SalesAdminPortal({
                         </div>
                       </div>
 
-                      {/* Step B: Warehouse Shipping Calculation */}
+                      {/* Step B: Per-Location Warehouse Freight Queue (15-Courier Multi-Location Calculator) */}
                       <div className="lg:col-span-7 min-w-0 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                            <Truck className="w-3.5 h-3.5 text-slate-600" />
-                            <span>Step B — Warehouse Shipping Calculation</span>
+                            <Truck className="w-3.5 h-3.5 text-blue-600" />
+                            <span>
+                              Step B — Warehouse Freight Queue
+                              {row.isWarehouse
+                                ? ` (${row.warehouseSplits.length} location${
+                                    row.warehouseSplits.length === 1 ? '' : 's'
+                                  })`
+                                : ''}
+                            </span>
                           </div>
                           {!isWarehouse ? (
                             <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-emerald-50 text-emerald-800 border-emerald-200">
                               Dropship / Non-Physical (Locked Rp 0)
                             </span>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => setCalculatorTargetItem(item)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 cursor-pointer whitespace-nowrap"
-                            >
-                              <Calculator className="w-3.5 h-3.5" />
-                              <span>Courier Calculator</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={loadingSplitRates}
+                                onClick={() => void loadBuilderRatesForSplits([item.id], true)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[11px] font-semibold text-blue-700 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                <span>Auto-Pick Cheapest</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={loadingSplitRates}
+                                onClick={() => void loadBuilderRatesForSplits([item.id], false)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${loadingSplitRates ? 'animate-spin' : ''}`} />
+                                <span>Refresh Rates</span>
+                              </button>
+                              <label className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 cursor-pointer ml-1">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.useManualShippingOverride}
+                                  onChange={(e) =>
+                                    handleToggleManualShippingOverride(
+                                      item.id,
+                                      e.target.checked,
+                                      row.rateCalculatedShipping,
+                                    )
+                                  }
+                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                />
+                                <span>Manual Override</span>
+                              </label>
+                            </div>
                           )}
                         </div>
 
@@ -1257,7 +1918,7 @@ export function SalesAdminPortal({
                             <span className="min-w-0">
                               {item.isNonPhysical || item.shippingType === 'NON_PHYSICAL'
                                 ? 'Software / Non-Physical item requires no warehouse freight.'
-                                : 'Direct Dropship item includes vendor delivery in Unit COGS.'}
+                                : 'All delivery locations for this SKU are Direct Dropship (vendor delivery included in Unit COGS).'}
                             </span>
                             <span className="font-sans font-semibold text-emerald-700 tabular-nums shrink-0">
                               {item.isNonPhysical || item.shippingType === 'NON_PHYSICAL'
@@ -1267,111 +1928,447 @@ export function SalesAdminPortal({
                           </div>
                         ) : (
                           <div className="space-y-3">
+                            {/* Synced Physical Dimensions, Weight & DG Level from rfq_sku_items */}
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                               <div className="min-w-0 bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
-                                <span className="text-xs text-slate-500 block truncate">
+                                <span className="text-[11px] text-slate-500 block truncate">
                                   Dimensions (L×W×H)
                                 </span>
-                                <span className="font-sans font-medium text-slate-800 tabular-nums">
-                                  {item.lengthCm}×{item.widthCm}×{item.heightCm} cm
+                                <span className="font-sans font-semibold text-slate-800 tabular-nums">
+                                  {row.effLengthCm}×{row.effWidthCm}×{row.effHeightCm} cm
                                 </span>
                               </div>
                               <div className="min-w-0 bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
-                                <span className="text-xs text-slate-500 block truncate">
-                                  Actual Weight (kg)
+                                <span className="text-[11px] text-slate-500 block truncate">
+                                  Actual Weight / Unit
                                 </span>
-                                <span className="font-sans font-medium text-slate-800 tabular-nums">
-                                  {item.weightKg.toFixed(2)} kg
+                                <span className="font-sans font-semibold text-slate-800 tabular-nums">
+                                  {row.effWeightKg.toFixed(2)} kg
                                 </span>
                               </div>
                               <div className="min-w-0 bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
-                                <span className="text-xs text-slate-500 block truncate">
-                                  Volumetric
+                                <span className="text-[11px] text-slate-500 block truncate">
+                                  Volumetric / Unit
                                 </span>
-                                <span className="font-sans font-medium text-slate-800 tabular-nums">
+                                <span className="font-sans font-semibold text-slate-800 tabular-nums">
                                   {row.volumetricWeightUnit.toFixed(2)} kg
                                 </span>
                               </div>
                               <div className="min-w-0 bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1.5">
-                                <span className="text-xs text-sky-700 block truncate">
-                                  Chargeable (×{item.quantity})
+                                <span className="text-[11px] text-sky-700 block truncate">
+                                  Warehouse Chargeable
                                 </span>
                                 <span className="font-sans font-bold text-sky-900 tabular-nums">
                                   {row.chargeableWeightTotal.toFixed(2)} kg
+                                  {row.effDgLevel > 0 ? ` · DG ${row.effDgLevel}` : ''}
                                 </span>
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                                  <label className="block text-xs font-medium text-slate-600">
-                                    Shipping Rate per kg (IDR)
-                                  </label>
-                                  <label className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={draft.useManualShippingOverride}
-                                      onChange={(e) =>
-                                        handleToggleManualShippingOverride(
-                                          item.id,
-                                          e.target.checked,
-                                          row.rateCalculatedShipping,
-                                        )
-                                      }
-                                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                                    />
-                                    <span>Lump-Sum Override</span>
-                                  </label>
-                                </div>
+                            {row.dropshipSplits.length > 0 && (
+                              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px] text-emerald-900">
+                                <span className="font-semibold">
+                                  Excluded Dropship ({row.dropshipSplits.length}):
+                                </span>
+                                {row.dropshipSplits.map((ds) => (
+                                  <span
+                                    key={ds.id}
+                                    className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-medium tabular-nums"
+                                  >
+                                    {ds.destination_city || 'Jakarta'} · {ds.split_qty} units (Rp 0)
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {draft.useManualShippingOverride ? (
+                              <div className="bg-white border border-blue-200 rounded-lg p-3 space-y-1.5">
+                                <label className="block text-xs font-semibold text-slate-700">
+                                  Manual Lump-Sum Warehouse Shipping Cost (IDR)
+                                </label>
                                 <input
                                   type="number"
                                   min={0}
-                                  step={1000}
-                                  disabled={draft.useManualShippingOverride}
-                                  value={draft.shippingRatePerKgIdr}
+                                  step={50000}
+                                  value={draft.manualShippingCostIdr}
                                   onChange={(e) =>
-                                    handleDraftShippingRateChange(
+                                    handleManualShippingCostChange(
                                       item.id,
                                       Number.parseFloat(e.target.value) || 0,
                                     )
                                   }
-                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-sans text-slate-900 tabular-nums disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                  className="w-full rounded-lg border border-blue-400 bg-white px-3 py-2 text-xs font-sans font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
                                 />
                               </div>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {row.warehouseSplits.map((sp) => {
+                                  const sDraft = splitDrafts[sp.id];
+                                  const sLogistics = splitLogisticsById[sp.id];
+                                  const options = evaluatedCouriersBySplit[sp.id] ?? [];
+                                  const isJabo = isJabodetabekLocation(
+                                    sp.destination_province,
+                                    sp.destination_city,
+                                  );
+                                  const isCompareOpen = openCompareSplitId === sp.id;
+                                  const fallbackChargeable = calculateChargeableWeightKg({
+                                    quantity: sp.split_qty,
+                                    weightKg: row.effWeightKg,
+                                    lengthCm: row.effLengthCm,
+                                    widthCm: row.effWidthCm,
+                                    heightCm: row.effHeightCm,
+                                  });
 
-                              <div className="min-w-0">
-                                <label className="block text-xs font-medium text-slate-600 mb-1">
-                                  {draft.useManualShippingOverride
-                                    ? 'Manual Lump-Sum Shipping Cost (IDR)'
-                                    : 'Item Shipping Cost (Weight × Rate)'}
-                                </label>
-                                {draft.useManualShippingOverride ? (
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step={50000}
-                                    value={draft.manualShippingCostIdr}
-                                    onChange={(e) =>
-                                      handleManualShippingCostChange(
-                                        item.id,
-                                        Number.parseFloat(e.target.value) || 0,
-                                      )
-                                    }
-                                    className="w-full rounded-lg border border-blue-400 bg-white px-2.5 py-1.5 text-xs font-sans font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
-                                  />
-                                ) : (
-                                  <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
-                                    <span className="text-xs text-slate-500 tabular-nums truncate">
-                                      {row.chargeableWeightTotal.toFixed(2)} kg ×{' '}
-                                      {formatIdr(draft.shippingRatePerKgIdr)}
-                                    </span>
-                                    <span className="font-sans font-bold text-slate-900 text-xs tabular-nums shrink-0">
-                                      {formatIdr(row.itemShippingCost)}
-                                    </span>
-                                  </div>
-                                )}
+                                  return (
+                                    <div
+                                      key={sp.id}
+                                      className="bg-white border border-slate-200 rounded-lg overflow-hidden"
+                                    >
+                                      {/* Split Location Header */}
+                                      <div className="px-3 py-2.5 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-start gap-2 min-w-0">
+                                          <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
+                                          <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                              <span className="font-bold text-slate-900">
+                                                {sp.destination_city || 'Jakarta'}
+                                                {sp.destination_province
+                                                  ? `, ${sp.destination_province}`
+                                                  : ''}
+                                              </span>
+                                              {sp.postal_code && (
+                                                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 tabular-nums">
+                                                  {sp.postal_code}
+                                                </span>
+                                              )}
+                                              <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                                                {isJabo ? 'Jabodetabek' : 'Outside Jabodetabek'}
+                                              </span>
+                                            </div>
+                                            {sp.delivery_address && (
+                                              <p className="text-[11px] text-slate-500 truncate max-w-md mt-0.5">
+                                                {sp.delivery_address}
+                                              </p>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        <div className="flex items-center gap-3 text-xs tabular-nums shrink-0">
+                                          <div className="text-right">
+                                            <span className="text-[10px] text-slate-500 block">
+                                              Split Qty · Chargeable
+                                            </span>
+                                            <span className="font-semibold text-slate-800">
+                                              {sp.split_qty} units ·{' '}
+                                              {(
+                                                sLogistics?.chargeableWeightKg ?? fallbackChargeable
+                                              ).toFixed(2)}{' '}
+                                              kg
+                                            </span>
+                                          </div>
+                                          <div className="text-right">
+                                            <span className="text-[10px] text-slate-500 block">
+                                              Net Logistics (incl. 1.1%)
+                                            </span>
+                                            <span className="font-bold text-blue-700">
+                                              {sLogistics?.eligible
+                                                ? formatIdr(Math.round(sLogistics.netLogisticsCost))
+                                                : 'Ineligible'}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      {/* Split Courier Controls */}
+                                      {sDraft && (
+                                        <div className="p-3 space-y-2.5">
+                                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                            <div className="sm:col-span-6 min-w-0">
+                                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                                Courier Service (15 Couriers)
+                                              </label>
+                                              <select
+                                                value={
+                                                  options.find(
+                                                    (o) =>
+                                                      o.rateRow.courier_service
+                                                        .trim()
+                                                        .toLowerCase() ===
+                                                      sDraft.courier_service.trim().toLowerCase(),
+                                                  )?.rateRow.courier_service ??
+                                                  options[0]?.rateRow.courier_service ??
+                                                  sDraft.courier_service
+                                                }
+                                                onChange={(e) => {
+                                                  const chosen = e.target.value;
+                                                  const matched = options.find(
+                                                    (o) =>
+                                                      o.rateRow.courier_service
+                                                        .trim()
+                                                        .toLowerCase() ===
+                                                      chosen.trim().toLowerCase(),
+                                                  );
+                                                  if (matched) {
+                                                    applySplitCourierOption(sp.id, matched.rateRow);
+                                                  } else {
+                                                    const preset = getSplitPresetFallback(chosen, sp);
+                                                    updateSplitDraft(sp.id, {
+                                                      courier_service:
+                                                        preset?.courier_service ?? chosen,
+                                                      base_rate_per_kg:
+                                                        preset?.rate_per_kg ??
+                                                        sDraft.base_rate_per_kg,
+                                                      min_weight_kg:
+                                                        preset?.min_weight_kg ?? sDraft.min_weight_kg,
+                                                      min_charge:
+                                                        preset?.min_charge ?? sDraft.min_charge,
+                                                      corporate_discount_pct:
+                                                        preset?.corporate_discount_pct ??
+                                                        getCorporateDiscountDefault(chosen),
+                                                      rateSource: 'lookup',
+                                                    });
+                                                  }
+                                                }}
+                                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                              >
+                                                {options.length === 0 && (
+                                                  <option value={sDraft.courier_service}>
+                                                    {sDraft.courier_service}
+                                                  </option>
+                                                )}
+                                                {options.map((opt) => (
+                                                  <option
+                                                    key={opt.rateRow.courier_service}
+                                                    value={opt.rateRow.courier_service}
+                                                  >
+                                                    {opt.rateRow.courier_service}
+                                                    {opt.logistics.eligible
+                                                      ? ` — ${formatIdr(
+                                                          Math.round(opt.logistics.netLogisticsCost),
+                                                        )}`
+                                                      : ` (${opt.logistics.ineligibleReason})`}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            </div>
+
+                                            <div className="sm:col-span-3 min-w-0">
+                                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                                Rate / kg (IDR)
+                                              </label>
+                                              <input
+                                                type="number"
+                                                min={0}
+                                                value={sDraft.base_rate_per_kg}
+                                                onChange={(e) =>
+                                                  updateSplitDraft(sp.id, {
+                                                    base_rate_per_kg: Math.max(
+                                                      0,
+                                                      Number(e.target.value) || 0,
+                                                    ),
+                                                    rateSource: 'manual',
+                                                  })
+                                                }
+                                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-right tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                              />
+                                            </div>
+
+                                            <div className="sm:col-span-3 min-w-0">
+                                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                                Corp. Disc (%)
+                                              </label>
+                                              <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                step="0.5"
+                                                value={sDraft.corporate_discount_pct}
+                                                onChange={(e) =>
+                                                  updateSplitDraft(sp.id, {
+                                                    corporate_discount_pct: Math.min(
+                                                      100,
+                                                      Math.max(0, Number(e.target.value) || 0),
+                                                    ),
+                                                  })
+                                                }
+                                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-right tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                              />
+                                            </div>
+                                          </div>
+
+                                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                                            <div className="flex flex-wrap items-center gap-3 text-slate-700">
+                                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={sDraft.use_insurance}
+                                                  onChange={(e) =>
+                                                    updateSplitDraft(sp.id, {
+                                                      use_insurance: e.target.checked,
+                                                    })
+                                                  }
+                                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                                />
+                                                <span>Insurance (0.2%)</span>
+                                              </label>
+                                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={sDraft.wooden_packing}
+                                                  onChange={(e) =>
+                                                    updateSplitDraft(sp.id, {
+                                                      wooden_packing: e.target.checked,
+                                                    })
+                                                  }
+                                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                                />
+                                                <span>Wooden Pack</span>
+                                              </label>
+                                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={sDraft.require_physical_pod}
+                                                  onChange={(e) =>
+                                                    updateSplitDraft(sp.id, {
+                                                      require_physical_pod: e.target.checked,
+                                                    })
+                                                  }
+                                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                                />
+                                                <span>Physical POD</span>
+                                              </label>
+                                            </div>
+
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setOpenCompareSplitId((prev) =>
+                                                  prev === sp.id ? null : sp.id,
+                                                )
+                                              }
+                                              className="inline-flex items-center gap-1 text-blue-700 hover:text-blue-800 font-semibold cursor-pointer"
+                                            >
+                                              <span>Compare {options.length} Couriers</span>
+                                              {isCompareOpen ? (
+                                                <ChevronUp className="w-3 h-3" />
+                                              ) : (
+                                                <ChevronDown className="w-3 h-3" />
+                                              )}
+                                            </button>
+                                          </div>
+
+                                          {sLogistics && !sLogistics.eligible && (
+                                            <div className="rounded bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-[11px] font-medium text-rose-700 flex items-center gap-1.5">
+                                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                              <span>{sLogistics.ineligibleReason}</span>
+                                            </div>
+                                          )}
+
+                                          {isCompareOpen && options.length > 0 && (
+                                            <div className="border border-slate-200 rounded-md overflow-x-auto mt-1">
+                                              <table className="w-full text-left border-collapse text-[11px]">
+                                                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                                                  <tr>
+                                                    <th className="py-1.5 px-2.5 font-semibold">Courier</th>
+                                                    <th className="py-1.5 px-2.5 font-semibold text-right">
+                                                      Rate/kg
+                                                    </th>
+                                                    <th className="py-1.5 px-2.5 font-semibold text-right">
+                                                      Disc %
+                                                    </th>
+                                                    <th className="py-1.5 px-2.5 font-semibold text-right">
+                                                      Billable kg
+                                                    </th>
+                                                    <th className="py-1.5 px-2.5 font-semibold text-right">
+                                                      Net Logistics
+                                                    </th>
+                                                    <th className="py-1.5 px-2.5 font-semibold text-right">
+                                                      Pick
+                                                    </th>
+                                                  </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 tabular-nums">
+                                                  {options.map((opt) => {
+                                                    const isSelected =
+                                                      opt.rateRow.courier_service.toLowerCase() ===
+                                                      sDraft.courier_service.toLowerCase();
+                                                    return (
+                                                      <tr
+                                                        key={opt.rateRow.courier_service}
+                                                        className={
+                                                          !opt.logistics.eligible
+                                                            ? 'bg-slate-50 text-slate-400'
+                                                            : isSelected
+                                                            ? 'bg-blue-50/70'
+                                                            : 'hover:bg-slate-50'
+                                                        }
+                                                      >
+                                                        <td className="py-1.5 px-2.5 font-medium text-slate-800">
+                                                          {opt.rateRow.courier_service}
+                                                          {!opt.logistics.eligible && (
+                                                            <span className="ml-1.5 text-[10px] text-rose-600">
+                                                              ({opt.logistics.ineligibleReason})
+                                                            </span>
+                                                          )}
+                                                        </td>
+                                                        <td className="py-1.5 px-2.5 text-right">
+                                                          {formatIdr(opt.rateRow.rate_per_kg)}
+                                                        </td>
+                                                        <td className="py-1.5 px-2.5 text-right">
+                                                          {opt.rateRow.corporate_discount_pct}%
+                                                        </td>
+                                                        <td className="py-1.5 px-2.5 text-right">
+                                                          {opt.logistics.eligible
+                                                            ? opt.logistics.billableWeightKg
+                                                            : '—'}
+                                                        </td>
+                                                        <td className="py-1.5 px-2.5 text-right font-semibold text-slate-900">
+                                                          {opt.logistics.eligible
+                                                            ? formatIdr(
+                                                                Math.round(
+                                                                  opt.logistics.netLogisticsCost,
+                                                                ),
+                                                              )
+                                                            : 'Ineligible'}
+                                                        </td>
+                                                        <td className="py-1.5 px-2.5 text-right">
+                                                          <button
+                                                            type="button"
+                                                            disabled={!opt.logistics.eligible}
+                                                            onClick={() =>
+                                                              applySplitCourierOption(
+                                                                sp.id,
+                                                                opt.rateRow,
+                                                              )
+                                                            }
+                                                            className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer disabled:bg-slate-200 disabled:text-slate-400"
+                                                          >
+                                                            Select
+                                                          </button>
+                                                        </td>
+                                                      </tr>
+                                                    );
+                                                  })}
+                                                </tbody>
+                                              </table>
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
+                            )}
+
+                            <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                              <span className="text-slate-600 font-medium">
+                                Total Warehouse Freight ({row.warehouseSplits.length} location
+                                {row.warehouseSplits.length === 1 ? '' : 's'})
+                              </span>
+                              <span className="font-sans font-bold text-slate-900 tabular-nums">
+                                {formatIdr(row.itemShippingCost)}
+                              </span>
                             </div>
                           </div>
                         )}

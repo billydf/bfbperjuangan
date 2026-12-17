@@ -100,6 +100,10 @@ export const RFQ_ITEM_SUMMARY_COLUMNS = [
   'sales_notes',
   'previous_quantity',
   'previous_cogs_idr',
+  'length_cm',
+  'width_cm',
+  'height_cm',
+  'weight_kg',
   'supplier_cbd',
   'margin_below_minimum',
   'margin_amount_idr',
@@ -931,6 +935,21 @@ function mapDbRfqToRfq(
   };
 }
 
+function sortDbRfqItems(rows: DbRfqItem[]): DbRfqItem[] {
+  return [...rows].sort((a, b) => {
+    const ma = /-(\d+)$/.exec(a.id);
+    const mb = /-(\d+)$/.exec(b.id);
+    if (ma && mb) {
+      const prefixA = a.id.slice(0, ma.index);
+      const prefixB = b.id.slice(0, mb.index);
+      if (prefixA === prefixB) {
+        return Number(ma[1]) - Number(mb[1]);
+      }
+    }
+    return a.id.localeCompare(b.id);
+  });
+}
+
 async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
   if (!isSupabaseConfigured || !supabase || rfqs.length === 0) return rfqs;
   try {
@@ -938,7 +957,7 @@ async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
     const [skuRes, splitRes] = await Promise.all([
       supabase
         .from('rfq_sku_items')
-        .select('id,rfq_id,sku_code,item_name,dg_level')
+        .select('id,rfq_id,sku_code,item_name,unit_cogs,actual_weight_kg,length_cm,width_cm,height_cm,dg_level')
         .in('rfq_id', rfqIds)
         .order('created_at', { ascending: true }),
       supabase
@@ -956,6 +975,11 @@ async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
       rfq_id: string;
       sku_code: string;
       item_name: string;
+      unit_cogs?: number;
+      actual_weight_kg?: number;
+      length_cm?: number;
+      width_cm?: number;
+      height_cm?: number;
       dg_level?: number;
     }>;
     const rawSplits = (splitRes.data ?? []) as Array<Record<string, unknown>>;
@@ -1008,11 +1032,19 @@ async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
         const titleNorm = item.title.trim().toLowerCase();
         const origNorm = (item.originalItemName || '').trim().toLowerCase();
 
+        // Priority: exact blibliSku -> item_name / originalItemName -> generated SKU code -> positional
         const matchedSku =
           rfqSkus.find((s) => !matchedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
+          rfqSkus.find(
+            (s) =>
+              !matchedSkuIds.has(s.id) &&
+              (s.item_name.trim().toLowerCase() === titleNorm ||
+                (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
+          ) ??
           rfqSkus.find((s) => !matchedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
-          rfqSkus.find((s) => !matchedSkuIds.has(s.id) && (s.item_name.trim().toLowerCase() === titleNorm || (origNorm && s.item_name.trim().toLowerCase() === origNorm))) ??
-          (rfqSkus.length === rfq.items.length ? rfqSkus[idx] : undefined);
+          (rfqSkus[idx] && !matchedSkuIds.has(rfqSkus[idx].id)
+            ? rfqSkus[idx]
+            : rfqSkus.find((s) => !matchedSkuIds.has(s.id)));
 
         if (!matchedSku) return item;
         matchedSkuIds.add(matchedSku.id);
@@ -1020,8 +1052,18 @@ async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
         const dg = ([0, 1, 2].includes(Number(matchedSku.dg_level))
           ? Number(matchedSku.dg_level)
           : item.dgLevel ?? 0) as DgLevel;
+        const dbWeight = Number(matchedSku.actual_weight_kg ?? 0);
+        const dbLen = Number(matchedSku.length_cm ?? 0);
+        const dbWid = Number(matchedSku.width_cm ?? 0);
+        const dbHei = Number(matchedSku.height_cm ?? 0);
+        const dbCogs = Number(matchedSku.unit_cogs ?? 0);
         return {
           ...item,
+          cogsIdr: item.cogsIdr > 0 ? item.cogsIdr : dbCogs,
+          weightKg: dbWeight > 0 ? dbWeight : item.weightKg,
+          lengthCm: dbLen > 0 ? dbLen : item.lengthCm,
+          widthCm: dbWid > 0 ? dbWid : item.widthCm,
+          heightCm: dbHei > 0 ? dbHei : item.heightCm,
           dgLevel: dg,
           hasMultipleLocations: itemSplits.length > 1 || Boolean(item.hasMultipleLocations),
           shipmentSplits: itemSplits.length > 0 ? itemSplits : item.shipmentSplits,
@@ -1135,22 +1177,25 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       let itemsRes = await supabase
         .from('rfq_items')
         .select(itemCols.join(','))
-        .in('rfq_id', rfqIds);
-      for (let attempt = 0; attempt < 10 && itemsRes.error; attempt += 1) {
+        .in('rfq_id', rfqIds)
+        .order('id', { ascending: true });
+      for (let attempt = 0; attempt < 12 && itemsRes.error; attempt += 1) {
         const missing = extractMissingColumn(itemsRes.error.message, itemCols);
         if (missing) {
           itemCols = itemCols.filter((c) => c !== missing);
           itemsRes = await supabase
             .from('rfq_items')
             .select(itemCols.join(','))
-            .in('rfq_id', rfqIds);
+            .in('rfq_id', rfqIds)
+            .order('id', { ascending: true });
           continue;
         }
-        if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(itemsRes.error.message)) {
+        if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_|length_cm|width_cm|height_cm|weight_kg/i.test(itemsRes.error.message)) {
           itemsRes = await supabase
             .from('rfq_items')
             .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
-            .in('rfq_id', rfqIds);
+            .in('rfq_id', rfqIds)
+            .order('id', { ascending: true });
         }
         break;
       }
@@ -1161,7 +1206,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
           error: itemsRes.error.message,
         };
       }
-      itemRows = (itemsRes.data ?? []) as unknown as DbRfqItem[];
+      itemRows = sortDbRfqItems((itemsRes.data ?? []) as unknown as DbRfqItem[]);
     }
 
     const profileById = new Map<string, DbProfile>();
@@ -1388,29 +1433,32 @@ export async function fetchPaginatedRfqsFromDb(
         let itemRes = await supabase!
           .from('rfq_items')
           .select(itemCols.join(','))
-          .in('rfq_id', rfqIds);
-        for (let attempt = 0; attempt < 10 && itemRes.error; attempt += 1) {
+          .in('rfq_id', rfqIds)
+          .order('id', { ascending: true });
+        for (let attempt = 0; attempt < 12 && itemRes.error; attempt += 1) {
           const missing = extractMissingColumn(itemRes.error.message, itemCols);
           if (missing) {
             itemCols = itemCols.filter((c) => c !== missing);
             itemRes = await supabase!
               .from('rfq_items')
               .select(itemCols.join(','))
-              .in('rfq_id', rfqIds);
+              .in('rfq_id', rfqIds)
+              .order('id', { ascending: true });
             continue;
           }
-          if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(itemRes.error.message)) {
+          if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_|length_cm|width_cm|height_cm|weight_kg/i.test(itemRes.error.message)) {
             itemRes = await supabase!
               .from('rfq_items')
               .select(LEGACY_RFQ_ITEM_SUMMARY_COLUMNS)
-              .in('rfq_id', rfqIds);
+              .in('rfq_id', rfqIds)
+              .order('id', { ascending: true });
           }
           break;
         }
         if (itemRes.error) {
           throw new Error(itemRes.error.message);
         }
-        for (const rawItem of (itemRes.data ?? []) as unknown as DbRfqItem[]) {
+        for (const rawItem of sortDbRfqItems((itemRes.data ?? []) as unknown as DbRfqItem[])) {
           const mapped = mapDbItemToRfqItem(rawItem);
           const list = itemsByRfqId.get(rawItem.rfq_id) ?? [];
           list.push(mapped);
@@ -1465,16 +1513,28 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
 
     const fetchItemRows = async () => {
       let cols = RFQ_ITEM_DETAIL_COLUMNS.split(',');
-      let res = await supabase!.from('rfq_items').select(cols.join(',')).eq('rfq_id', rfqId);
+      let res = await supabase!
+        .from('rfq_items')
+        .select(cols.join(','))
+        .eq('rfq_id', rfqId)
+        .order('id', { ascending: true });
       for (let attempt = 0; attempt < 10 && res.error; attempt += 1) {
         const missing = extractMissingColumn(res.error.message, cols);
         if (missing) {
           cols = cols.filter((c) => c !== missing);
-          res = await supabase!.from('rfq_items').select(cols.join(',')).eq('rfq_id', rfqId);
+          res = await supabase!
+            .from('rfq_items')
+            .select(cols.join(','))
+            .eq('rfq_id', rfqId)
+            .order('id', { ascending: true });
           continue;
         }
         if (/column|original_item_name|blibli_sku|sales_notes|previous_|supplier_cbd|margin_below|margin_amount|cof_/i.test(res.error.message)) {
-          res = await supabase!.from('rfq_items').select(LEGACY_RFQ_ITEM_DETAIL_COLUMNS).eq('rfq_id', rfqId);
+          res = await supabase!
+            .from('rfq_items')
+            .select(LEGACY_RFQ_ITEM_DETAIL_COLUMNS)
+            .eq('rfq_id', rfqId)
+            .order('id', { ascending: true });
         }
         break;
       }
@@ -1490,7 +1550,7 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
     if (rfqRes.error || !rfqRes.data) return null;
 
     const rawRfq = rfqRes.data as unknown as DbRfq;
-    const rawItems = (itemsRes.data ?? []) as unknown as DbRfqItem[];
+    const rawItems = sortDbRfqItems((itemsRes.data ?? []) as unknown as DbRfqItem[]);
     const mappedItems = rawItems.map(mapDbItemToRfqItem);
 
     const mapped = mapDbRfqToRfq(rawRfq, mappedItems, customerBundle.lookup, new Map());

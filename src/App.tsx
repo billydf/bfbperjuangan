@@ -629,7 +629,35 @@ export default function App() {
 
     setRfqs((prev) => [normalizedRfq, ...prev]);
     await upsertRfqAndItemsInDb(normalizedRfq, { includeTopDays: true });
-    await syncCreatedRfqToMultiLoc(normalizedRfq);
+    const syncedMultiLoc = await syncCreatedRfqToMultiLoc(normalizedRfq);
+    if (syncedMultiLoc.skus.length > 0 && syncedMultiLoc.splits.length > 0) {
+      const usedSkuIds = new Set<string>();
+      const hydratedItems = normalizedRfq.items.map((item, idx) => {
+        const expectedCode = `sku-${normalizedRfq.rfqNumber}-${idx + 1}`.toLowerCase();
+        const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+        const titleNorm = item.title.trim().toLowerCase();
+        const matchedSku =
+          syncedMultiLoc.skus.find(
+            (s) => !usedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode,
+          ) ??
+          syncedMultiLoc.skus.find(
+            (s) => !usedSkuIds.has(s.id) && s.item_name.trim().toLowerCase() === titleNorm,
+          ) ??
+          syncedMultiLoc.skus.find(
+            (s) => !usedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode,
+          ) ??
+          (syncedMultiLoc.skus[idx] && !usedSkuIds.has(syncedMultiLoc.skus[idx].id)
+            ? syncedMultiLoc.skus[idx]
+            : undefined);
+        if (!matchedSku) return item;
+        usedSkuIds.add(matchedSku.id);
+        const itemSplits = syncedMultiLoc.splits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id);
+        return itemSplits.length > 0 ? { ...item, shipmentSplits: itemSplits } : item;
+      });
+      setRfqs((prev) =>
+        prev.map((r) => (r.id === normalizedRfq.id ? { ...r, items: hydratedItems } : r)),
+      );
+    }
     setRfqDataVersion((v) => v + 1);
     await sendTeamsNotification({
       event: 'RFQ_CREATED',
@@ -833,7 +861,7 @@ export default function App() {
     ]);
   };
 
-  const handlePicSavePricing = (rfqId: string, updatedItems: RfqItem[]) => {
+  const handlePicSavePricing = async (rfqId: string, updatedItems: RfqItem[]) => {
     if (!currentUser) return;
     const target = rfqs.find((r) => r.id === rfqId);
     if (!target) return;
@@ -953,8 +981,11 @@ export default function App() {
     };
 
     setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
-    void upsertRfqAndItemsInDb(updatedRfq);
-    void syncProductPricingToMultiLoc(updatedRfq, finalItems);
+    await Promise.all([
+      upsertRfqAndItemsInDb(updatedRfq),
+      syncProductPricingToMultiLoc(updatedRfq, finalItems),
+    ]);
+    setRfqDataVersion((v) => v + 1);
     void notifyTeamsProductPriced({
       webhooks: webhookSettings,
       rfq: updatedRfq,
@@ -1141,6 +1172,112 @@ export default function App() {
     if (alerts.length > 0) {
       pushNotifications(alerts);
     }
+  };
+
+  const handleAssignSharedPoolRfq = (rfqId: string, salesAdminId: string) => {
+    const target = rfqs.find((r) => r.id === rfqId);
+    const targetAdmin = users.find((u) => u.id === salesAdminId);
+    if (!target || !targetAdmin) return;
+
+    const now = new Date().toISOString();
+    const existingReqs = target.quotationRequests ?? [];
+    const activePendingReq = existingReqs.find((q) => q.status !== 'Completed');
+    let nextReqs: QuotationRequest[];
+    let resolvedReqId: string;
+
+    if (activePendingReq) {
+      resolvedReqId = activePendingReq.id;
+      nextReqs = existingReqs.map((q) =>
+        q.id === activePendingReq.id
+          ? {
+              ...q,
+              status: 'Quotation In Progress' as const,
+              assignmentMode: 'DIRECT' as const,
+              assignedSalesAdminId: targetAdmin.id,
+              assignedSalesAdminName: targetAdmin.name,
+              claimedBySalesAdminId: targetAdmin.id,
+              claimedBySalesAdminName: targetAdmin.name,
+              acceptedAt: q.acceptedAt ?? now,
+            }
+          : q,
+      );
+    } else {
+      const nextBatchNum =
+        (target.quotations?.length ?? 0) +
+        existingReqs.filter((q) => q.status !== 'Completed').length +
+        1;
+      const quotationNumber = generateBatchQuotationNumber(target.rfqNumber, nextBatchNum);
+      const targetItems =
+        target.items.filter((i) => i.pricingStatus === 'Priced').length > 0
+          ? target.items.filter((i) => i.pricingStatus === 'Priced')
+          : target.items;
+      const createdReq: QuotationRequest = {
+        id: `qreq-${Date.now()}`,
+        rfqId: target.id,
+        quotationNumber,
+        batchNumber: nextBatchNum,
+        assignmentMode: 'DIRECT',
+        assignedSalesAdminId: targetAdmin.id,
+        assignedSalesAdminName: targetAdmin.name,
+        claimedBySalesAdminId: targetAdmin.id,
+        claimedBySalesAdminName: targetAdmin.name,
+        status: 'Quotation In Progress',
+        createdAt: now,
+        acceptedAt: now,
+        requestedBySalesId: target.salesId,
+        requestedBySalesName: target.salesName,
+        itemIds: targetItems.map((i) => i.id),
+        itemConfigs: targetItems.map((item) => {
+          const marginPct =
+            item.requestedMarginPercent ??
+            item.markupPercent ??
+            getMinMarginPercent(item.category);
+          return {
+            itemId: item.id,
+            requestedMarginPercent: marginPct,
+            targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
+            salesNote: item.salesNotes || item.salesAdminRequestNote || '',
+          };
+        }),
+        includeTaxPpn: target.includeTaxPpn ?? true,
+        needsShippingCalc: true,
+      };
+      resolvedReqId = createdReq.id;
+      nextReqs = [...existingReqs, createdReq];
+    }
+
+    const updatedRfq: RFQ = {
+      ...target,
+      status: 'Quotation In Progress',
+      quotationRequests: nextReqs,
+      updatedAt: now,
+    };
+
+    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    if (currentUser && targetAdmin.id === currentUser.id) {
+      setSelectedSalesAdminRequestId(resolvedReqId);
+    }
+    void upsertRfqAndItemsInDb(updatedRfq);
+  };
+
+  const handleOpenSharedPoolRfqInBuilder = (rfqId: string) => {
+    const target = rfqs.find((r) => r.id === rfqId);
+    if (target) {
+      const req =
+        (target.quotationRequests ?? []).find(
+          (q) =>
+            q.status === 'Quotation In Progress' &&
+            (q.claimedBySalesAdminId === currentUser?.id ||
+              q.assignedSalesAdminId === currentUser?.id),
+        ) ?? (target.quotationRequests ?? []).find((q) => q.status !== 'Completed');
+      if (req) {
+        setSelectedSalesAdminRequestId(req.id);
+      } else if (currentUser) {
+        handleAssignSharedPoolRfq(rfqId, currentUser.id);
+      }
+      handleEnsureRfqDetail(target.id, target);
+    }
+    setSalesAdminTab('builder');
   };
 
   const handleAcceptQuotationRequest = (rfqId: string, requestId: string) => {
@@ -2344,6 +2481,8 @@ export default function App() {
               onChangeTab={setSalesAdminTab}
               onAcceptRequest={handleAcceptQuotationRequest}
               onPublishQuotation={handlePublishQuotationFromAdmin}
+              onAssignSharedPoolRfq={handleAssignSharedPoolRfq}
+              onOpenBuilderForRfq={handleOpenSharedPoolRfqInBuilder}
               onOpenExport={() => setIsExportModalOpen(true)}
             />
           )}

@@ -74,6 +74,7 @@ export function ProductPricingModal({
   const [items, setItems] = useState<RfqItem[]>(() => {
     const localSkus = getLocalSkuItemsForRfq(rfq.id);
     const localSplits = getLocalSplitsForRfq(rfq.id);
+    const matchedLocalSkuIds = new Set<string>();
 
     return rfq.items.map((item, idx) => {
       const isCloud = item.category === 'Cloud';
@@ -82,12 +83,27 @@ export function ProductPricingModal({
         nonPhysical || item.shippingType === 'DIRECT_DROPSHIP' ? 'DROPSHIP' : 'WAREHOUSE';
 
       const skuIdGuess = `sku-${item.id}`;
-      const matchedSku = localSkus.find(
-        (s) =>
-          s.id === skuIdGuess ||
-          (item.blibliSku && s.sku_code.toLowerCase() === item.blibliSku.toLowerCase()) ||
-          s.item_name.trim().toLowerCase() === item.title.trim().toLowerCase(),
-      );
+      const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
+      const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+      const titleNorm = item.title.trim().toLowerCase();
+      const origNorm = (item.originalItemName || '').trim().toLowerCase();
+
+      const matchedSku =
+        localSkus.find((s) => !matchedLocalSkuIds.has(s.id) && s.id === skuIdGuess) ??
+        localSkus.find(
+          (s) => !matchedLocalSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode,
+        ) ??
+        localSkus.find(
+          (s) =>
+            !matchedLocalSkuIds.has(s.id) &&
+            (s.item_name.trim().toLowerCase() === titleNorm ||
+              (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
+        ) ??
+        localSkus.find((s) => !matchedLocalSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
+        (localSkus[idx] && !matchedLocalSkuIds.has(localSkus[idx].id) ? localSkus[idx] : undefined);
+
+      if (matchedSku) matchedLocalSkuIds.add(matchedSku.id);
+
       const matchedLocalSplits = matchedSku
         ? localSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id)
         : localSplits.filter((sp) => sp.rfq_sku_item_id === skuIdGuess);
@@ -142,10 +158,10 @@ export function ProductPricingModal({
         isDropship: Boolean(item.isDropship || derivedShippingType === 'DIRECT_DROPSHIP'),
         supplierCbd: Boolean(item.supplierCbd),
         shippingType: derivedShippingType,
-        lengthCm: nonPhysical ? 0 : item.lengthCm ?? 1,
-        widthCm: nonPhysical ? 0 : item.widthCm ?? 1,
-        heightCm: nonPhysical ? 0 : item.heightCm ?? 1,
-        weightKg: nonPhysical ? 0 : item.weightKg ?? 1,
+        lengthCm: nonPhysical ? 0 : item.lengthCm > 0 ? item.lengthCm : matchedSku?.length_cm || 1,
+        widthCm: nonPhysical ? 0 : item.widthCm > 0 ? item.widthCm : matchedSku?.width_cm || 1,
+        heightCm: nonPhysical ? 0 : item.heightCm > 0 ? item.heightCm : matchedSku?.height_cm || 1,
+        weightKg: nonPhysical ? 0 : item.weightKg > 0 ? item.weightKg : matchedSku?.actual_weight_kg || 1,
         dgLevel: item.dgLevel ?? matchedSku?.dg_level ?? 0,
         priceValidUntil: item.priceValidUntil || defaultValidity,
         shipmentSplits: resolvedSplits,
@@ -156,60 +172,93 @@ export function ProductPricingModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [isAccepting, setIsAccepting] = useState(false);
 
-  // Ensure multi-location splits from Supabase are always hydrated if modal opened before detail/workspace sync
+  // Ensure multi-location splits & dimensions from Supabase are always hydrated cleanly per SKU
   useEffect(() => {
     let active = true;
     void fetchSplitsForRfqFromDb(rfq.id).then(({ skuItems: dbSkus, splits: dbSplits }) => {
-      if (!active || dbSplits.length === 0) return;
-      setItems((prev) =>
-        prev.map((item, idx) => {
+      if (!active || (dbSkus.length === 0 && dbSplits.length === 0)) return;
+      setItems((prev) => {
+        const matchedSkuIds = new Set<string>();
+        return prev.map((item, idx) => {
           const nonPhysical = item.isNonPhysical || item.category === 'Cloud';
           const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
           const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
           const titleNorm = item.title.trim().toLowerCase();
           const origNorm = (item.originalItemName || '').trim().toLowerCase();
 
+          // Priority: exact blibliSku -> item_name / originalItemName -> generated SKU code -> positional
           const matchedSku =
-            dbSkus.find((s) => itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
-            dbSkus.find((s) => s.sku_code.toLowerCase() === expectedCode) ??
+            dbSkus.find((s) => !matchedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
             dbSkus.find(
               (s) =>
-                s.item_name.trim().toLowerCase() === titleNorm ||
-                (origNorm && s.item_name.trim().toLowerCase() === origNorm),
+                !matchedSkuIds.has(s.id) &&
+                (s.item_name.trim().toLowerCase() === titleNorm ||
+                  (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
             ) ??
-            (dbSkus.length === prev.length ? dbSkus[idx] : undefined);
+            dbSkus.find((s) => !matchedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
+            (dbSkus[idx] && !matchedSkuIds.has(dbSkus[idx].id)
+              ? dbSkus[idx]
+              : dbSkus.find((s) => !matchedSkuIds.has(s.id)));
 
           if (!matchedSku) return item;
+          matchedSkuIds.add(matchedSku.id);
           const matchedSplits = dbSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id);
-          if (matchedSplits.length === 0) return item;
 
           const currentSplits = item.shipmentSplits ?? [];
           const hasOnlySyntheticFallback =
             currentSplits.length <= 1 &&
             (currentSplits.length === 0 || currentSplits[0].id.startsWith('split-'));
-          const shouldReplace =
-            hasOnlySyntheticFallback || matchedSplits.length > currentSplits.length;
-          if (!shouldReplace) return item;
+          const shouldReplaceSplits =
+            matchedSplits.length > 0 &&
+            (hasOnlySyntheticFallback || matchedSplits.length !== currentSplits.length);
 
-          const normalizedSplits = matchedSplits.map((sp) => ({
-            ...sp,
-            fulfillment_method: (nonPhysical ? 'DROPSHIP' : sp.fulfillment_method) as FulfillmentMethod,
-          }));
-          const allDs = normalizedSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+          const nextSplits = shouldReplaceSplits
+            ? matchedSplits.map((sp) => ({
+                ...sp,
+                fulfillment_method: (nonPhysical ? 'DROPSHIP' : sp.fulfillment_method) as FulfillmentMethod,
+              }))
+            : currentSplits;
+          const allDs =
+            nextSplits.length > 0 && nextSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+
           return {
             ...item,
+            lengthCm:
+              nonPhysical
+                ? 0
+                : item.lengthCm > 1 || matchedSku.length_cm <= 0
+                ? item.lengthCm
+                : matchedSku.length_cm,
+            widthCm:
+              nonPhysical
+                ? 0
+                : item.widthCm > 1 || matchedSku.width_cm <= 0
+                ? item.widthCm
+                : matchedSku.width_cm,
+            heightCm:
+              nonPhysical
+                ? 0
+                : item.heightCm > 1 || matchedSku.height_cm <= 0
+                ? item.heightCm
+                : matchedSku.height_cm,
+            weightKg:
+              nonPhysical
+                ? 0
+                : item.weightKg > 1 || matchedSku.actual_weight_kg <= 0
+                ? item.weightKg
+                : matchedSku.actual_weight_kg,
             dgLevel: matchedSku.dg_level ?? item.dgLevel ?? 0,
-            hasMultipleLocations: normalizedSplits.length > 1 || Boolean(item.hasMultipleLocations),
+            hasMultipleLocations: nextSplits.length > 1 || Boolean(item.hasMultipleLocations),
             shippingType: nonPhysical
               ? 'NON_PHYSICAL'
               : allDs
               ? 'DIRECT_DROPSHIP'
               : 'VIA_WAREHOUSE',
             isDropship: allDs,
-            shipmentSplits: normalizedSplits,
+            shipmentSplits: nextSplits,
           };
-        }),
-      );
+        });
+      });
     });
     return () => {
       active = false;

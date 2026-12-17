@@ -2,15 +2,14 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Calculator,
   CheckCircle2,
-  Layers,
   MapPin,
   Package,
+  RefreshCw,
   Sparkles,
-  Truck,
   UserCheck,
 } from 'lucide-react';
-import { INITIAL_CUSTOMERS } from '../data/seedData';
 import {
   assignRfqToSalesAdmin,
   fetchMultiLocationSnapshot,
@@ -30,14 +29,15 @@ import {
   RfqSkuItem,
   SalesAdminWorkloadRow,
 } from '../types/rfq';
-import { formatIdr, formatNameWithInactive, isUserActive } from '../utils/formatters';
-import { SalesAdminLogisticsAndMarginPanel } from './SalesAdminLogisticsAndMarginPanel';
+import { formatNameWithInactive, isUserActive } from '../utils/formatters';
 
 interface MultiLocationRfqWorkspaceProps {
   currentUser: AppUser;
   users: AppUser[];
   seedRfqs?: RFQ[];
   customers?: Customer[];
+  onAssignRfq?: (rfqId: string, salesAdminId: string) => void;
+  onOpenInBuilder?: (rfqId: string) => void;
 }
 
 function getWorkloadBadgeStyle(activeSkuLoad: number): {
@@ -70,6 +70,8 @@ export function MultiLocationRfqWorkspace({
   currentUser,
   users,
   seedRfqs = [],
+  onAssignRfq,
+  onOpenInBuilder,
 }: MultiLocationRfqWorkspaceProps) {
   const isProduct = currentUser.role === 'PRODUCT_PIC';
   const isSalesAdmin = currentUser.role === 'SALES_ADMIN';
@@ -228,18 +230,20 @@ export function MultiLocationRfqWorkspace({
 
   const handleClaimRfq = async (rfqId: string) => {
     await assignRfqToSalesAdmin({ rfqId, salesAdminId: currentUser.id });
+    onAssignRfq?.(rfqId, currentUser.id);
     setSelectedRfqId(rfqId);
-    setBannerMsg(`Claimed RFQ into ${currentUser.name}'s active warehouse logistics queue.`);
+    setBannerMsg(`Claimed RFQ into ${currentUser.name}'s Active Quotation Builder.`);
     await refreshWorkspace();
   };
 
   const handleSmartAutoAssign = async (rfqId: string) => {
     const targetAdmin = pickLeastLoadedSalesAdmin(workloads);
     if (!targetAdmin) {
-      setBannerMsg('No Sales Admin users found for auto-assignment.');
+      setBannerMsg('No active Sales Admin users found for auto-assignment.');
       return;
     }
     await assignRfqToSalesAdmin({ rfqId, salesAdminId: targetAdmin.sales_admin_id });
+    onAssignRfq?.(rfqId, targetAdmin.sales_admin_id);
     setSelectedRfqId(rfqId);
     setBannerMsg(
       `Smart Auto-Assigned to ${targetAdmin.sales_admin_name} (lowest warehouse load: ${targetAdmin.active_sku_load} SKUs, ${targetAdmin.active_shipment_points} locations, ${targetAdmin.active_warehouse_qty} qty).`,
@@ -364,14 +368,23 @@ export function MultiLocationRfqWorkspace({
                 Unassigned Warehouse Freight Queue ({unassignedHeaders.length})
               </h2>
               <p className="text-xs text-slate-500">
-                Only RFQs with non-dropship (Via Warehouse) locations appear here. Claim manually or Smart Auto-Assign based on lowest Warehouse location/SKU/qty load.
+                RFQs with Via Warehouse locations appear here. Claim manually or Smart Auto-Assign based on lowest Warehouse SKU &amp; location load, then calculate couriers inside Active Quotation Builder.
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => void refreshWorkspace()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh Queue</span>
+            </button>
           </div>
 
           {unassignedHeaders.length === 0 ? (
             <div className="px-5 py-6 text-xs text-slate-500 text-center">
-              All Warehouse-routed RFQs are currently claimed or completed (Dropship-only RFQs are excluded).
+              All Warehouse-routed RFQs are currently assigned or completed (Dropship-only RFQs are excluded).
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -381,7 +394,7 @@ export function MultiLocationRfqWorkspace({
                     <th className="py-2.5 px-4 font-semibold">RFQ Number</th>
                     <th className="py-2.5 px-4 font-semibold">Customer & Title</th>
                     <th className="py-2.5 px-4 font-semibold">Sales Rep</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Warehouse SKUs</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">SKU Count</th>
                     <th className="py-2.5 px-4 font-semibold text-right">Warehouse Locations</th>
                     <th className="py-2.5 px-4 font-semibold text-right">Total Qty</th>
                     <th className="py-2.5 px-4 font-semibold">Product COGS</th>
@@ -464,7 +477,8 @@ export function MultiLocationRfqWorkspace({
         </section>
       )}
 
-      {/* RFQ Selector Bar */}
+      {/* PRODUCT PIC ONLY: RFQ Selector Bar */}
+      {isProduct && (
       <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
           <div className="min-w-[260px] flex-1 max-w-md">
@@ -472,7 +486,7 @@ export function MultiLocationRfqWorkspace({
               htmlFor="multiloc-rfq-selector"
               className="block text-[11px] font-semibold text-slate-500 mb-1"
             >
-              {isSalesAdmin ? 'Active Warehouse-Routed RFQ' : 'Active Multi-Location RFQ'}
+              Active Multi-Location RFQ
             </label>
             <select
               id="multiloc-rfq-selector"
@@ -566,6 +580,7 @@ export function MultiLocationRfqWorkspace({
           )}
         </div>
       </section>
+      )}
 
       {/* === PRODUCT PIC VIEW (1 Consolidated Row Per SKU + Per-Location Dropship Checklist) === */}
       {isProduct && activeRfq && (
@@ -895,90 +910,134 @@ export function MultiLocationRfqWorkspace({
         </section>
       )}
 
-      {/* === SALES ADMIN SKU SELECTOR & LOGISTICS / MARGIN PANEL === */}
-      {isSalesAdmin && activeRfq && (
-        <div className="space-y-4">
-          <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-blue-600" />
-                <span>
-                  Select Warehouse-Routed SKU in {activeRfq.rfq_number} ({rfqSkus.length} SKUs)
-                </span>
-              </h3>
-              {(!activeRfq.assigned_sales_admin_id ||
-                activeRfq.cost_calc_status === 'UNASSIGNED') && (
-                <button
-                  type="button"
-                  onClick={() => void handleClaimRfq(activeRfq.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  <span>Claim This RFQ</span>
-                </button>
-              )}
+      {/* === SALES ADMIN: ASSIGNED WAREHOUSE QUEUE SUMMARY (NO INLINE COURIER CALCULATOR) === */}
+      {isSalesAdmin && (
+        <section className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Assigned Warehouse Freight Queue ({assignedHeaders.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Open your assigned RFQs directly in Active Quotation Builder to calculate per-location 15-courier freight &amp; publish the quotation PDF.
+              </p>
             </div>
+          </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {rfqSkus.map((sku) => {
-                const isSelected = sku.id === selectedSkuId;
-                const skuSplits = splits.filter((s) => s.rfq_sku_item_id === sku.id);
-                const whSplits = skuSplits.filter((s) => s.fulfillment_method === 'WAREHOUSE');
-                const whQty = whSplits.reduce((sum, s) => sum + (s.split_qty || 0), 0);
-                return (
-                  <button
-                    key={sku.id}
-                    type="button"
-                    onClick={() => setSelectedSkuId(sku.id)}
-                    className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-blue-600 bg-blue-50/70'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-blue-700">
-                        {sku.sku_code}
-                      </span>
-                      <span
-                        className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
-                          sku.calc_status === 'DONE'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {sku.calc_status}
-                      </span>
-                    </div>
-                    <div className="text-xs font-bold text-slate-900 truncate mt-1">
-                      {sku.item_name}
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-1 flex items-center justify-between tabular-nums">
-                      <span>
-                        {whQty} Warehouse qty · {whSplits.length} loc
-                      </span>
-                      <span>HPP: {sku.unit_cogs > 0 ? formatIdr(sku.unit_cogs) : 'Pending'}</span>
-                    </div>
-                  </button>
-                );
-              })}
+          {assignedHeaders.length === 0 ? (
+            <div className="px-5 py-6 text-xs text-slate-500 text-center">
+              No assigned Warehouse-routed RFQs yet. Claim an RFQ or use Smart Auto-Assign above.
             </div>
-          </section>
-
-          {selectedSku && (
-            <SalesAdminLogisticsAndMarginPanel
-              skuItem={selectedSku}
-              splits={selectedSkuSplits}
-              onSaved={() => void refreshWorkspace()}
-            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="py-2.5 px-4 font-semibold">RFQ Number</th>
+                    <th className="py-2.5 px-4 font-semibold">Customer & Title</th>
+                    <th className="py-2.5 px-4 font-semibold">Assigned Sales Admin</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">SKU Count</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Warehouse Locations</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Total Qty</th>
+                    <th className="py-2.5 px-4 font-semibold">Status</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {assignedHeaders.map((hdr) => {
+                    const hdrWarehouseSplits = splits.filter(
+                      (sp) => sp.rfq_id === hdr.id && sp.fulfillment_method === 'WAREHOUSE',
+                    );
+                    const warehouseSkuIds = new Set(
+                      hdrWarehouseSplits.map((sp) => sp.rfq_sku_item_id),
+                    );
+                    const hdrSkus = skuItems.filter(
+                      (s) => s.rfq_id === hdr.id && warehouseSkuIds.has(s.id),
+                    );
+                    const totalWarehouseQty = hdrWarehouseSplits.reduce(
+                      (sum, sp) => sum + (sp.split_qty || 0),
+                      0,
+                    );
+                    const assignedAdmin = users.find(
+                      (u) => u.id === hdr.assigned_sales_admin_id,
+                    );
+                    const needsReassign =
+                      Boolean(assignedAdmin && !isUserActive(assignedAdmin)) &&
+                      hdr.cost_calc_status !== 'COMPLETED';
+                    const isAssignedToMe = hdr.assigned_sales_admin_id === currentUser.id;
+                    return (
+                      <tr key={hdr.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                          {hdr.rfq_number}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">{hdr.customer_name}</div>
+                          <div className="text-slate-500">{hdr.title}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-800">
+                            {hdr.assigned_sales_admin_id
+                              ? adminNameMap.get(hdr.assigned_sales_admin_id) ??
+                                hdr.assigned_sales_admin_id
+                              : 'Unassigned'}
+                          </div>
+                          {needsReassign && (
+                            <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium bg-amber-50 text-amber-800 border-amber-300">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>Needs Reassignment</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold tabular-nums text-slate-900">
+                          {hdrSkus.length} SKUs
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold tabular-nums text-blue-700">
+                          {hdrWarehouseSplits.length} Locations
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold tabular-nums text-slate-900">
+                          {totalWarehouseQty} units
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                              hdr.cost_calc_status === 'COMPLETED'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-blue-50 text-blue-700 border-blue-200'
+                            }`}
+                          >
+                            {hdr.cost_calc_status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          {needsReassign && (
+                            <button
+                              type="button"
+                              onClick={() => void handleClaimRfq(hdr.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Reassign to Me</span>
+                            </button>
+                          )}
+                          {onOpenInBuilder && isAssignedToMe && hdr.cost_calc_status !== 'COMPLETED' && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInBuilder(hdr.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                            >
+                              <Calculator className="w-3.5 h-3.5" />
+                              <span>Open in Quotation Builder</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
-        </div>
-      )}
-
-      {isSalesAdmin && !activeRfq && !loading && (
-        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
-          No Warehouse-routed RFQs pending freight calculation. Any RFQs marked 100% Dropship are excluded automatically.
-        </div>
+        </section>
       )}
 
       {loading && headers.length === 0 && (
@@ -990,6 +1049,4 @@ export function MultiLocationRfqWorkspace({
   );
 }
 
-void INITIAL_CUSTOMERS;
-void Truck;
 

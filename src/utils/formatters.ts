@@ -429,7 +429,10 @@ export function calculateVolumetricWeightKg(
   return (l * w * h) / 6000;
 }
 
-export function calculateChargeableWeightKg(item: RfqItem): number {
+export function calculateChargeableWeightKg(
+  item: Pick<RfqItem, 'quantity' | 'weightKg' | 'lengthCm' | 'widthCm' | 'heightCm'> &
+    Partial<Pick<RfqItem, 'isNonPhysical' | 'shippingType'>>,
+): number {
   if (item.isNonPhysical || item.shippingType === 'NON_PHYSICAL' || item.shippingType === 'DIRECT_DROPSHIP') {
     return 0;
   }
