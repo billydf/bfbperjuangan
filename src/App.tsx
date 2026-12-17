@@ -86,6 +86,8 @@ import {
   getOffsetIsoDate,
   getTodayIsoDate,
   isItemDropshipOrNonPhysical,
+  isItemPricedByProduct,
+  isItemPricedForCustomerQuote,
   isUserActive,
   rfqNeedsShippingCalculation,
   UnifiedStatusFilter,
@@ -1503,6 +1505,9 @@ export default function App() {
       (target.quotations?.length ?? 0) +
       (target.quotationRequests ?? []).filter((q) => q.status !== 'Completed').length +
       1;
+    const pricedUpdatedItems = payload.updatedItems.filter((i) =>
+      isItemPricedForCustomerQuote(i),
+    );
     const targetReq: QuotationRequest | undefined = existingReq
       ? existingReq
       : isSyntheticPoolReq
@@ -1521,8 +1526,8 @@ export default function App() {
           acceptedAt: target.assignedAt ?? now,
           requestedBySalesId: target.salesId,
           requestedBySalesName: target.salesName,
-          itemIds: payload.updatedItems.map((i) => i.id),
-          itemConfigs: payload.updatedItems.map((item) => {
+          itemIds: pricedUpdatedItems.map((i) => i.id),
+          itemConfigs: pricedUpdatedItems.map((item) => {
             const marginPct =
               item.requestedMarginPercent ??
               item.markupPercent ??
@@ -1541,7 +1546,10 @@ export default function App() {
 
     if (!targetReq) return null;
 
-    const batchItems = payload.updatedItems.filter((i) => targetReq.itemIds.includes(i.id));
+    const batchItems = payload.updatedItems.filter(
+      (i) => targetReq.itemIds.includes(i.id) && isItemPricedForCustomerQuote(i),
+    );
+    const validBatchItemIds = batchItems.map((i) => i.id);
     const validDates = batchItems
       .map((i) => i.priceValidUntil)
       .filter(Boolean)
@@ -1555,7 +1563,7 @@ export default function App() {
       validUntil: validDates[0] || undefined,
       includeTaxPpn: payload.includeTaxPpn,
       ppnRate: payload.ppnRate,
-      itemIds: targetReq.itemIds,
+      itemIds: validBatchItemIds,
       subtotalIdr: payload.subtotalIdr,
       shippingTotalIdr: payload.shippingTotalIdr,
       otherCostIdr: payload.otherCostIdr,
@@ -1597,9 +1605,17 @@ export default function App() {
           },
         ];
 
+    const nextStatus = deriveRfqStatusFromItems(
+      target.status,
+      payload.updatedItems,
+      true,
+      true,
+      nextReqs,
+    );
+
     const updatedRfq: RFQ = {
       ...target,
-      status: 'Quotation Ready / On-Going Negotiation',
+      status: nextStatus,
       includeTaxPpn: payload.includeTaxPpn,
       otherCostIdr: payload.otherCostIdr,
       otherCostDescription: payload.otherCostDescription,
@@ -1660,6 +1676,7 @@ export default function App() {
 
         const topDays = resolveRfqTopDays(r);
         const nextItems = updatedItems.map((item) => {
+          if (!selectedItemIds.includes(item.id) || !isItemPricedByProduct(item)) return item;
           const cofPct = calculateCofPercent(topDays, item.category);
           const marginPct =
             item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
@@ -1673,7 +1690,7 @@ export default function App() {
             cofPercent: cofPct,
             shippingCostIdr: ship,
           });
-          if (!selectedItemIds.includes(item.id)) return item;
+          if (breakdown.unitSellingPrice <= 0) return item;
           return {
             ...item,
             markupPercent: marginPct,
@@ -1689,7 +1706,10 @@ export default function App() {
           };
         });
 
-        const batchItems = nextItems.filter((i) => selectedItemIds.includes(i.id));
+        const batchItems = nextItems.filter(
+          (i) => selectedItemIds.includes(i.id) && isItemPricedForCustomerQuote(i),
+        );
+        const validBatchItemIds = batchItems.map((i) => i.id);
         const shippingTotalIdr = batchItems.reduce(
           (sum, i) => sum + (isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0),
           0,
@@ -1723,7 +1743,7 @@ export default function App() {
           createdAt: now,
           includeTaxPpn,
           ppnRate,
-          itemIds: selectedItemIds,
+          itemIds: validBatchItemIds,
           subtotalIdr,
           shippingTotalIdr,
           otherCostIdr,
@@ -1778,7 +1798,9 @@ export default function App() {
 
         const nextQuotations = r.quotations.map((b) => {
           if (b.id !== batchId) return b;
-          const batchItems = updatedItems.filter((i) => b.itemIds.includes(i.id));
+          const batchItems = updatedItems.filter(
+            (i) => b.itemIds.includes(i.id) && isItemPricedForCustomerQuote(i),
+          );
           const shippingTotalIdr = batchItems.reduce(
             (sum, i) => sum + (isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0),
             0,
@@ -1806,6 +1828,7 @@ export default function App() {
           const totalIdr = subtotalIdr + ppnIdr + shippingTotalIdr + otherCostIdr;
           return {
             ...b,
+            itemIds: batchItems.map((i) => i.id),
             includeTaxPpn,
             ppnRate,
             shippingTotalIdr,
@@ -1849,6 +1872,7 @@ export default function App() {
     const now = new Date().toISOString();
     const topDays = resolveRfqTopDays(target);
     const recalculatedItems = updatedItems.map((item) => {
+      if (!isItemPricedByProduct(item)) return item;
       const marginPct =
         item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
       const cofPct = calculateCofPercent(topDays, item.category);
@@ -1882,7 +1906,9 @@ export default function App() {
 
     const nextQuotations = target.quotations.map((b) => {
       if (b.id !== latestBatchId) return b;
-      const batchItems = recalculatedItems.filter((i) => b.itemIds.includes(i.id));
+      const batchItems = recalculatedItems.filter(
+        (i) => b.itemIds.includes(i.id) && isItemPricedForCustomerQuote(i),
+      );
       const shippingTotalIdr = batchItems.reduce(
         (sum, i) => sum + (isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0),
         0,
@@ -1901,6 +1927,7 @@ export default function App() {
       const totalIdr = subtotalIdr + ppnIdr + shippingTotalIdr + otherCostIdr;
       return {
         ...b,
+        itemIds: batchItems.map((i) => i.id),
         shippingTotalIdr,
         cofTotalIdr,
         marginTotalIdr,

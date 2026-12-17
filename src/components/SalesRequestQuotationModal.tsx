@@ -7,6 +7,7 @@ import {
   formatIdr,
   generateBatchQuotationNumber,
   getMinMarginPercent,
+  isItemPricedByProduct,
   isUserActive,
   roundMarginPercent,
   stepMarginPercent,
@@ -60,7 +61,12 @@ export function SalesRequestQuotationModal({
 
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     rfq.items
-      .filter((i) => i.pricingStatus === 'Priced' && !activeRequestedItemIds.has(i.id))
+      .filter(
+        (i) =>
+          i.pricingStatus === 'Priced' &&
+          isItemPricedByProduct(i) &&
+          !activeRequestedItemIds.has(i.id),
+      )
       .map((i) => i.id),
   );
 

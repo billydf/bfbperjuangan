@@ -39,6 +39,7 @@ import {
   getEditWindowInfo,
   getMinMarginPercent,
   isItemDropshipOrNonPhysical,
+  isItemPricedByProduct,
   rfqNeedsReassignment,
   rfqNeedsShippingCalculation,
   roundMarginPercent,
@@ -170,7 +171,10 @@ export function SalesRfqModal({
   const activeRequests = (rfq.quotationRequests ?? []).filter((q) => q.status !== 'Completed');
   const activeRequestedItemIds = new Set(activeRequests.flatMap((q) => q.itemIds));
   const hasReadyUnquotedItem = rfq.items.some(
-    (i) => i.pricingStatus === 'Priced' && !activeRequestedItemIds.has(i.id),
+    (i) =>
+      i.pricingStatus === 'Priced' &&
+      isItemPricedByProduct(i) &&
+      !activeRequestedItemIds.has(i.id),
   );
   const hasUnquotedItems = rfq.items.some((i) => i.pricingStatus !== 'Quoted');
   const hasQuotedItems = rfq.items.some((i) => i.pricingStatus === 'Quoted');
@@ -225,6 +229,7 @@ export function SalesRfqModal({
     let totalCof = 0;
 
     for (const item of editableItems) {
+      if (!isItemPricedByProduct(item)) continue;
       const marginPct =
         item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
       const cofPct = calculateCofPercent(effectiveTopDays, item.category);

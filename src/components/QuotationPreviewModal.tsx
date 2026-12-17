@@ -11,6 +11,8 @@ import {
   getMinMarginPercent,
   getTodayIsoDate,
   isItemDropshipOrNonPhysical,
+  isItemPricedByProduct,
+  isItemPricedForCustomerQuote,
   roundMarginPercent,
   stepMarginPercent,
 } from '../utils/formatters';
@@ -112,9 +114,14 @@ export function QuotationPreviewModal({
   // Pending Pricing, Unable to Quote / Delayed, and already Quoted items are unchecked and disabled.
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
     if (existingBatch) {
-      return existingBatch.itemIds ?? [];
+      const batchIdSet = new Set(existingBatch.itemIds ?? []);
+      return (rfq.items ?? [])
+        .filter((i) => batchIdSet.has(i.id) && isItemPricedForCustomerQuote(i))
+        .map((i) => i.id);
     }
-    return (rfq.items ?? []).filter((i) => i?.pricingStatus === 'Priced').map((i) => i.id);
+    return (rfq.items ?? [])
+      .filter((i) => i?.pricingStatus === 'Priced' && isItemPricedByProduct(i))
+      .map((i) => i.id);
   });
 
   const [includePpn, setIncludePpn] = useState<boolean>(
@@ -198,8 +205,34 @@ export function QuotationPreviewModal({
   };
 
   const selectedItems = useMemo(
-    () => items.filter((item) => selectedIds.includes(item.id)),
-    [items, selectedIds],
+    () =>
+      items.filter((item) => {
+        if (!selectedIds.includes(item.id)) return false;
+        const qty = Math.max(1, item.quantity || 1);
+        const cofPct = calculateCofPercent(effectiveTopDays, item.category);
+        const marginPct = item.markupPercent ?? item.requestedMarginPercent ?? 0;
+        const isDropship = isItemDropshipOrNonPhysical(item);
+        const shipCost = isDropship ? 0 : item.shippingCostTotalIdr ?? item.shipping_cost ?? 0;
+        const breakdown = computeLinePricing({
+          cogsIdr: item.cogsIdr || 0,
+          quantity: qty,
+          marginPercent: marginPct,
+          cofPercent: cofPct,
+          shippingCostIdr: shipCost,
+        });
+        const unitSell =
+          item.sellingPriceIdr && item.sellingPriceIdr > 0
+            ? item.sellingPriceIdr
+            : breakdown.unitSellingPrice;
+        const lineExclPpn = unitSell * qty;
+        return isItemPricedForCustomerQuote(item, unitSell, lineExclPpn);
+      }),
+    [items, selectedIds, effectiveTopDays],
+  );
+
+  const effectiveSelectedIds = useMemo(
+    () => selectedItems.map((item) => item.id),
+    [selectedItems],
   );
 
   const isPartialBatch = selectedItems.length > 0 && selectedItems.length < items.length;
@@ -285,7 +318,7 @@ export function QuotationPreviewModal({
   };
 
   const handleGenerateAndSave = () => {
-    if (selectedIds.length === 0) return;
+    if (effectiveSelectedIds.length === 0) return;
     if (!validateOtherCost()) return;
 
     if (existingBatch && onUpdateExistingBatch) {
@@ -295,7 +328,7 @@ export function QuotationPreviewModal({
     }
     if (!generatedBatchInSession) {
       onGenerateBatchQuotation(
-        selectedIds,
+        effectiveSelectedIds,
         items,
         includePpn,
         quotationNumber,
@@ -308,7 +341,7 @@ export function QuotationPreviewModal({
   };
 
   const handleDownloadOfficialPdf = async () => {
-    if (selectedIds.length === 0) return;
+    if (effectiveSelectedIds.length === 0) return;
     if (!validateOtherCost()) return;
 
     setIsDownloadingPdf(true);
@@ -317,7 +350,7 @@ export function QuotationPreviewModal({
         onUpdateExistingBatch(existingBatch.id, items, includePpn, extraMeta);
       } else if (isBuilderMode && !generatedBatchInSession) {
         onGenerateBatchQuotation(
-          selectedIds,
+          effectiveSelectedIds,
           items,
           includePpn,
           quotationNumber,
@@ -341,7 +374,7 @@ export function QuotationPreviewModal({
             ...existingBatch,
             includeTaxPpn: includePpn,
             ppnRate: activePpnRate,
-            itemIds: selectedIds,
+            itemIds: effectiveSelectedIds,
             subtotalIdr: financials.subtotalExclPpn,
             shippingTotalIdr: financials.totalShipping,
             otherCostIdr: financials.normalizedOtherCost,
@@ -363,7 +396,7 @@ export function QuotationPreviewModal({
             validUntil: earliestValidity || undefined,
             includeTaxPpn: includePpn,
             ppnRate: activePpnRate,
-            itemIds: selectedIds,
+            itemIds: effectiveSelectedIds,
             subtotalIdr: financials.subtotalExclPpn,
             shippingTotalIdr: financials.totalShipping,
             otherCostIdr: financials.normalizedOtherCost,
@@ -433,20 +466,20 @@ export function QuotationPreviewModal({
             <button
               type="button"
               onClick={handleGenerateAndSave}
-              disabled={selectedIds.length === 0}
+              disabled={effectiveSelectedIds.length === 0}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-medium cursor-pointer whitespace-nowrap"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>
                 {isBuilderMode
-                  ? `Generate Quotation (${selectedIds.length} Item${selectedIds.length === 1 ? '' : 's'})`
+                  ? `Generate Quotation (${effectiveSelectedIds.length} Item${effectiveSelectedIds.length === 1 ? '' : 's'})`
                   : 'Save Changes'}
               </span>
             </button>
             <button
               type="button"
               onClick={() => void handleDownloadOfficialPdf()}
-              disabled={selectedIds.length === 0 || isDownloadingPdf}
+              disabled={effectiveSelectedIds.length === 0 || isDownloadingPdf}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 text-blue-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               {isDownloadingPdf ? (
@@ -489,17 +522,16 @@ export function QuotationPreviewModal({
                   </p>
                 </div>
                 <span className="text-xs font-medium text-slate-700 tabular-nums shrink-0">
-                  {selectedIds.length} of {items.length} selected
+                  {effectiveSelectedIds.length} of {items.length} selected
                 </span>
               </div>
 
               <div className="divide-y divide-slate-200">
                 {items.map((item) => {
-                  const isReady = item.pricingStatus === 'Priced';
-                  const isAlreadyQuoted = item.pricingStatus === 'Quoted';
-                  const isExcludedNotReady =
-                    item.pricingStatus === 'Pending Pricing' ||
-                    item.pricingStatus === 'Unable to Quote / Delayed';
+                  const hasProductPrice = isItemPricedByProduct(item);
+                  const isReady = item.pricingStatus === 'Priced' && hasProductPrice;
+                  const isAlreadyQuoted = item.pricingStatus === 'Quoted' && hasProductPrice;
+                  const isExcludedNotReady = !isReady && !isAlreadyQuoted;
                   const isChecked = selectedIds.includes(item.id);
                   const cofPct = calculateCofPercent(effectiveTopDays, item.category);
                   const minMargin = getMinMarginPercent(item.category);

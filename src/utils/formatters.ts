@@ -578,6 +578,35 @@ export function rfqNeedsShippingCalculation(items: RfqItem[]): boolean {
   return items.some((item) => !isItemDropshipOrNonPhysical(item) && item.shippingType === 'VIA_WAREHOUSE');
 }
 
+export function isItemPricedByProduct(item?: RfqItem | null): boolean {
+  if (!item) return false;
+  if (
+    item.pricingStatus === 'Pending Pricing' ||
+    item.pricingStatus === 'Unable to Quote / Delayed'
+  ) {
+    return false;
+  }
+  return (
+    Number(item.cogsIdr || 0) > 0 ||
+    Number(item.sellingPriceIdr || 0) > 0 ||
+    Number(item.finalLineTotalIdr || 0) > 0
+  );
+}
+
+export function isItemPricedForCustomerQuote(
+  item?: RfqItem | null,
+  unitSellExclPpn?: number,
+  lineTotal?: number,
+): boolean {
+  if (!isItemPricedByProduct(item) || !item) return false;
+  const qty = Math.max(1, Number(item.quantity || 1));
+  const resolvedUnitSell = Number(unitSellExclPpn ?? item.sellingPriceIdr ?? 0);
+  const resolvedLineTotal = Number(
+    lineTotal ?? item.finalLineTotalIdr ?? resolvedUnitSell * qty,
+  );
+  return resolvedUnitSell > 0 && resolvedLineTotal > 0;
+}
+
 export function getItemProjectValue(item: RfqItem): number {
   if (item.finalLineTotalIdr && item.finalLineTotalIdr > 0) {
     return item.finalLineTotalIdr;

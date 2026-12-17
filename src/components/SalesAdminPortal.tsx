@@ -49,6 +49,8 @@ import {
   formatNameWithInactive,
   getMinMarginPercent,
   isItemDropshipOrNonPhysical,
+  isItemPricedByProduct,
+  isItemPricedForCustomerQuote,
   rfqNeedsReassignment,
   roundMarginPercent,
   stepMarginPercent,
@@ -391,7 +393,7 @@ export function SalesAdminPortal({
     const seenRfqIds = new Set(base.map((b) => b.rfq.id));
 
     const makeSyntheticRequest = (rfq: RFQ): QuotationRequest => {
-      const safeItems = rfq.items ?? [];
+      const safeItems = (rfq.items ?? []).filter((i) => isItemPricedByProduct(i));
       const safeRfNumber = rfq.rfqNumber || rfq.id || 'RFQ';
       return {
         id: `pool-req-${rfq.id}`,
@@ -540,6 +542,8 @@ export function SalesAdminPortal({
               (sp) => sp.rfq_sku_item_id === sku.id,
             );
             const hasWh = skuSplits.some((sp) => (sp.fulfillment_method ?? 'WAREHOUSE') === 'WAREHOUSE');
+            const skuCogs = Number(sku.unit_cogs ?? 0);
+            const isSkuPriced = skuCogs > 0;
             return {
               id: sku.id || `sku-item-${idx + 1}`,
               category: 'IT & Peripherals',
@@ -549,8 +553,8 @@ export function SalesAdminPortal({
               blibliSku: sku.sku_code || undefined,
               quantity: Math.max(1, Number(sku.total_qty ?? 1)),
               estimatedQuotationDate: '',
-              pricingStatus: 'Priced',
-              cogsIdr: Number(sku.unit_cogs ?? 0),
+              pricingStatus: isSkuPriced ? 'Priced' : 'Pending Pricing',
+              cogsIdr: skuCogs,
               weightKg: Number(sku.actual_weight_kg ?? 0),
               lengthCm: Number(sku.length_cm ?? 0),
               widthCm: Number(sku.width_cm ?? 0),
@@ -562,7 +566,7 @@ export function SalesAdminPortal({
               priceValidUntil: '',
               productNotes: '',
               attachments: [],
-              isPriced: true,
+              isPriced: isSkuPriced,
               isNonPhysical: false,
               revisionRequested: false,
               revisionNote: '',
@@ -781,7 +785,15 @@ export function SalesAdminPortal({
     if (!activeBuilderTarget?.rfq) return [];
     const items = (activeBuilderTarget.rfq.items ?? []).filter(Boolean);
     const reqIds = activeBuilderTarget.request?.itemIds ?? [];
-    return reqIds.length > 0 ? items.filter((i) => reqIds.includes(i.id)) : items;
+    const scoped = reqIds.length > 0 ? items.filter((i) => reqIds.includes(i.id)) : items;
+    return scoped.filter((i) => isItemPricedByProduct(i));
+  }, [activeBuilderTarget]);
+
+  const unpricedPendingItems = useMemo(() => {
+    if (!activeBuilderTarget?.rfq) return [];
+    return (activeBuilderTarget.rfq.items ?? []).filter(
+      (i) => Boolean(i) && !isItemPricedByProduct(i),
+    );
   }, [activeBuilderTarget]);
 
   // Match each builder item to its DB rfq_sku_items + rfq_shipment_splits
@@ -1820,6 +1832,9 @@ export function SalesAdminPortal({
       const row = computedRows.find((r) => r.item.id === item.id);
       if (!row && !override) return item;
       const effectiveItem = override ?? item;
+      if (!isItemPricedByProduct(effectiveItem) || (!row && Number(effectiveItem.cogsIdr || 0) <= 0)) {
+        return item;
+      }
       const fallbackPct =
         effectiveItem.requestedMarginPercent ??
         effectiveItem.markupPercent ??
@@ -1841,6 +1856,7 @@ export function SalesAdminPortal({
         cofPercent: cofPct,
         shippingCostIdr: isWare ? shipCost : 0,
       });
+      if (calc.unitSellingPrice <= 0) return item;
 
       const updatedSplits = (row?.allSplits ?? effectiveItem.shipmentSplits ?? []).map((sp) => {
         if (!isWare || sp.fulfillment_method === 'DROPSHIP') {
@@ -1951,7 +1967,9 @@ export function SalesAdminPortal({
 
     const updatedItems = buildUpdatedItemsFromDraft(overrideItems);
     const reqIds = request?.itemIds ?? [];
-    const reqItems = updatedItems.filter((i) => reqIds.includes(i.id));
+    const reqItems = updatedItems.filter(
+      (i) => reqIds.includes(i.id) && isItemPricedForCustomerQuote(i),
+    );
     const itemsSellSum = reqItems.reduce((sum, i) => {
       const ship = isItemDropshipOrNonPhysical(i) ? 0 : i.shippingCostTotalIdr || 0;
       const line = i.finalLineTotalIdr ?? (i.sellingPriceIdr || 0) * i.quantity + ship;
@@ -1997,10 +2015,15 @@ export function SalesAdminPortal({
     });
 
     if (result) {
-      // Persist per-split courier logistics & mark SKUs DONE in Supabase
+      // Persist per-split courier logistics & mark priced SKUs DONE in Supabase
       for (const row of computedRows) {
         const savedItem = updatedItems.find((i) => i.id === row.item.id);
-        if (row.skuItem && savedItem?.shipmentSplits) {
+        if (
+          row.skuItem &&
+          savedItem?.shipmentSplits &&
+          savedItem.pricingStatus === 'Quoted' &&
+          isItemPricedForCustomerQuote(savedItem)
+        ) {
           void saveSplitLogisticsAndMarkSkuDone({
             rfqId: rfq.id,
             skuItemId: row.skuItem.id,
@@ -2033,7 +2056,9 @@ export function SalesAdminPortal({
           normalizedOtherCostIdr > 0 ? otherCostDescription.trim() : '',
         items: (activeBuilderTarget.rfq.items ?? []).map((item) => {
           const row = computedRows.find((r) => r.item.id === item.id);
-          if (!row) return item;
+          if (!row || !isItemPricedByProduct(item) || row.unitSellingPriceExclPpn <= 0) {
+            return item;
+          }
           return {
             ...item,
             weightKg: row.effWeightKg,
@@ -2248,6 +2273,19 @@ export function SalesAdminPortal({
                 >
                   Retry
                 </button>
+              </div>
+            )}
+
+            {unpricedPendingItems.length > 0 && (
+              <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">
+                    {unpricedPendingItems.length} unpriced item
+                    {unpricedPendingItems.length === 1 ? '' : 's'} hidden from customer quotation:
+                  </span>{' '}
+                  {unpricedPendingItems.map((i) => i.title).join(', ')}. Preserved in the database so Product can finish pricing them for a subsequent quotation batch.
+                </div>
               </div>
             )}
 

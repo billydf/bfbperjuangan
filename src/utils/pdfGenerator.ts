@@ -7,6 +7,7 @@ import {
   getMinMarginPercent,
   getTodayIsoDate,
   isItemDropshipOrNonPhysical,
+  isItemPricedForCustomerQuote,
 } from './formatters';
 
 const BRANDING_CACHE_KEY = 'bfbperjuangan_branding_v1';
@@ -404,56 +405,64 @@ export async function downloadQuotationPdf(
 
   let computedItemsSubtotalExclPpn = 0;
   let computedShippingTotal = 0;
+  const pricedBatchItems: typeof batchItems = [];
 
-  const tableBody = batchItems.map((item) => {
-    const qty = Math.max(1, Number(item.quantity || 1));
-    const cofPct =
-      item.cofPercent !== null && item.cofPercent !== undefined
-        ? Number(item.cofPercent)
-        : calculateCofPercent(effectiveTopDays, item.category);
-    const marginPct =
-      item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
-    const isDropship = isItemDropshipOrNonPhysical(item);
-    const shipCost = isDropship
-      ? 0
-      : Number(item.shippingCostTotalIdr ?? item.shipping_cost ?? 0);
+  const tableBody = batchItems
+    .map((item) => {
+      const qty = Math.max(1, Number(item.quantity || 1));
+      const cofPct =
+        item.cofPercent !== null && item.cofPercent !== undefined
+          ? Number(item.cofPercent)
+          : calculateCofPercent(effectiveTopDays, item.category);
+      const marginPct =
+        item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
+      const isDropship = isItemDropshipOrNonPhysical(item);
+      const shipCost = isDropship
+        ? 0
+        : Number(item.shippingCostTotalIdr ?? item.shipping_cost ?? 0);
 
-    const breakdown = computeLinePricing({
-      cogsIdr: Number(item.cogsIdr || 0),
-      quantity: qty,
-      marginPercent: marginPct,
-      cofPercent: cofPct,
-      shippingCostIdr: shipCost,
-    });
+      const breakdown = computeLinePricing({
+        cogsIdr: Number(item.cogsIdr || 0),
+        quantity: qty,
+        marginPercent: marginPct,
+        cofPercent: cofPct,
+        shippingCostIdr: shipCost,
+      });
 
-    const unitSellExclPpn =
-      item.sellingPriceIdr && item.sellingPriceIdr > 0
-        ? Math.round(item.sellingPriceIdr)
-        : breakdown.unitSellingPrice;
+      const unitSellExclPpn =
+        item.sellingPriceIdr && item.sellingPriceIdr > 0
+          ? Math.round(item.sellingPriceIdr)
+          : breakdown.unitSellingPrice;
 
-    const lineExclPpn = unitSellExclPpn * qty;
-    const lineInclPpn = Math.round(lineExclPpn * (1 + activePpnRate / 100));
+      const lineExclPpn = unitSellExclPpn * qty;
+      if (!isItemPricedForCustomerQuote(item, unitSellExclPpn, lineExclPpn)) {
+        return null;
+      }
 
-    computedItemsSubtotalExclPpn += lineExclPpn;
-    computedShippingTotal += shipCost;
+      const lineInclPpn = Math.round(lineExclPpn * (1 + activePpnRate / 100));
 
-    const titleText = item.blibliSku
-      ? `${item.title}\nSKU: ${item.blibliSku}`
-      : item.title;
-    const keteranganText = item.productNotes?.trim()
-      ? `${item.productNotes.trim()} · ready berjalan, harga tidak mengikat, mohon konfirmasi sebelum PO`
-      : 'ready berjalan, harga tidak mengikat, mohon konfirmasi sebelum PO';
+      pricedBatchItems.push(item);
+      computedItemsSubtotalExclPpn += lineExclPpn;
+      computedShippingTotal += shipCost;
 
-    return [
-      titleText,
-      String(qty),
-      'Unit',
-      keteranganText,
-      formatDotsIdr(unitSellExclPpn),
-      formatDotsIdr(lineExclPpn),
-      formatDotsIdr(lineInclPpn),
-    ];
-  });
+      const titleText = item.blibliSku
+        ? `${item.title}\nSKU: ${item.blibliSku}`
+        : item.title;
+      const keteranganText = item.productNotes?.trim()
+        ? `${item.productNotes.trim()} · ready berjalan, harga tidak mengikat, mohon konfirmasi sebelum PO`
+        : 'ready berjalan, harga tidak mengikat, mohon konfirmasi sebelum PO';
+
+      return [
+        titleText,
+        String(qty),
+        'Unit',
+        keteranganText,
+        formatDotsIdr(unitSellExclPpn),
+        formatDotsIdr(lineExclPpn),
+        formatDotsIdr(lineInclPpn),
+      ];
+    })
+    .filter((row): row is string[] => row !== null);
 
   autoTable(doc, {
     startY: y,
@@ -518,12 +527,15 @@ export async function downloadQuotationPdf(
     rfq.otherCostDescription ??
     ''
   ).trim();
-  const effectiveShipping = Math.max(
-    0,
-    Math.round(batch.shippingTotalIdr ?? computedShippingTotal),
-  );
+  const hasWarehousePricedItem = pricedBatchItems.some((i) => !isItemDropshipOrNonPhysical(i));
+  const effectiveShipping =
+    computedShippingTotal > 0
+      ? Math.round(computedShippingTotal)
+      : hasWarehousePricedItem
+      ? Math.max(0, Math.round(batch.shippingTotalIdr ?? 0))
+      : 0;
   const effectiveSubtotal =
-    computedItemsSubtotalExclPpn > 0
+    tableBody.length > 0
       ? computedItemsSubtotalExclPpn
       : Math.max(0, Math.round(batch.subtotal_excl_ppn ?? batch.subtotalIdr ?? 0));
   const effectivePpn =
