@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BarChart3,
   Calculator,
@@ -41,6 +41,7 @@ interface SidebarProps {
   onSelectExecutiveTab: (tab: ExecutiveTab) => void;
   onSelectSuperAdminTab: (tab: SuperAdminTab) => void;
   onSwitchUser: (user: AppUser) => void;
+  onRefreshProfiles?: () => Promise<unknown> | void;
   onLogout: () => void;
   onResetData: () => void;
   mobileOpen: boolean;
@@ -73,6 +74,7 @@ export function Sidebar({
   onSelectExecutiveTab,
   onSelectSuperAdminTab,
   onSwitchUser,
+  onRefreshProfiles,
   onLogout,
   onResetData,
   mobileOpen,
@@ -84,6 +86,18 @@ export function Sidebar({
   const [tooltip, setTooltip] = useState<FloatingTooltipState | null>(null);
 
   const isDesktopExpanded = isPinned || isHovered || isClickedOpen;
+
+  useEffect(() => {
+    if (onRefreshProfiles) {
+      void onRefreshProfiles();
+    }
+  }, [onRefreshProfiles]);
+
+  useEffect(() => {
+    if ((isDesktopExpanded || mobileOpen) && onRefreshProfiles) {
+      void onRefreshProfiles();
+    }
+  }, [isDesktopExpanded, mobileOpen, onRefreshProfiles]);
 
   const isSales = currentUser.role === 'SALES';
   const isSalesAdmin = currentUser.role === 'SALES_ADMIN';
@@ -398,6 +412,9 @@ export function Sidebar({
             <select
               id="sidebar-user-switcher"
               value={currentUser.id}
+              onFocus={() => {
+                if (onRefreshProfiles) void onRefreshProfiles();
+              }}
               onChange={(e) => {
                 const found = users.find((u) => u.id === e.target.value);
                 if (found && isUserActive(found)) onSwitchUser(found);

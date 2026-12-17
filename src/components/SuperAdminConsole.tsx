@@ -87,8 +87,11 @@ interface SuperAdminConsoleProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onSelectRfq: (rfq: RFQ) => void;
   onSaveUser: (user: AppUser, isNew: boolean) => void;
-  onToggleUserActive?: (user: AppUser, isActive: boolean) => Promise<void> | void;
-  onRefreshProfiles?: () => Promise<void>;
+  onToggleUserActive?: (
+    user: AppUser,
+    isActive: boolean,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onRefreshProfiles?: () => Promise<{ ok: boolean; error?: string } | void>;
   onSaveCategory: (
     category: ProductCategoryConfig,
     assignedPicIds: string[],
@@ -166,6 +169,11 @@ export function SuperAdminConsole({
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<AppUser | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
+  const [deactivateModalError, setDeactivateModalError] = useState('');
+  const [userActionToast, setUserActionToast] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [inviteBanner, setInviteBanner] = useState<{
     email: string;
     activationUrl: string;
@@ -232,7 +240,14 @@ export function SuperAdminConsole({
 
   useEffect(() => {
     if (activeTab === 'users' && onRefreshProfiles) {
-      void onRefreshProfiles();
+      void Promise.resolve(onRefreshProfiles()).then((res) => {
+        if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+          setUserActionToast({
+            ok: false,
+            message: res.error || 'Failed to hydrate live user statuses from public.profiles.',
+          });
+        }
+      });
     }
   }, [activeTab, onRefreshProfiles]);
 
@@ -1460,6 +1475,43 @@ export function SuperAdminConsole({
   if (activeTab === 'users') {
     return (
       <div className="space-y-6">
+        {userActionToast && (
+          <div
+            role="alert"
+            className={`rounded-xl border px-4 py-3 flex items-start justify-between gap-3 text-xs ${
+              userActionToast.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              {userActionToast.ok ? (
+                <UserCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <div className="font-semibold">
+                  {userActionToast.ok ? 'User Status Updated' : 'Supabase Update Error'}
+                </div>
+                <p className="mt-0.5">{userActionToast.message}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUserActionToast(null)}
+              aria-label="Dismiss notification"
+              className={`p-1 rounded-lg cursor-pointer ${
+                userActionToast.ok
+                  ? 'text-emerald-600 hover:bg-emerald-100'
+                  : 'text-rose-600 hover:bg-rose-100'
+              }`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {inviteBanner && (
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 text-xs text-blue-950">
@@ -1701,7 +1753,10 @@ export function SuperAdminConsole({
                                     ? 'You cannot deactivate your own active session'
                                     : 'Deactivate user account'
                                 }
-                                onClick={() => setConfirmDeactivateUser(user)}
+                                onClick={() => {
+                                  setDeactivateModalError('');
+                                  setConfirmDeactivateUser(user);
+                                }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-rose-700 cursor-pointer"
                               >
                                 <UserX className="w-3.5 h-3.5" />
@@ -1711,11 +1766,28 @@ export function SuperAdminConsole({
                               <button
                                 type="button"
                                 disabled={isToggling}
-                                onClick={() => {
+                                onClick={async () => {
                                   setTogglingUserId(user.id);
-                                  void Promise.resolve(onToggleUserActive(user, true)).finally(() =>
-                                    setTogglingUserId(null),
-                                  );
+                                  setUserActionToast(null);
+                                  try {
+                                    const res = await onToggleUserActive(user, true);
+                                    if (!res.ok) {
+                                      setUserActionToast({
+                                        ok: false,
+                                        message:
+                                          res.error ||
+                                          `Failed to reactivate ${user.name} in public.profiles.`,
+                                      });
+                                    } else {
+                                      setUserActionToast({
+                                        ok: true,
+                                        message: `${user.name} has been reactivated in public.profiles.`,
+                                      });
+                                      if (onRefreshProfiles) void onRefreshProfiles();
+                                    }
+                                  } finally {
+                                    setTogglingUserId(null);
+                                  }
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-xs font-medium text-emerald-700 cursor-pointer"
                               >
@@ -1756,7 +1828,10 @@ export function SuperAdminConsole({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setConfirmDeactivateUser(null)}
+                  onClick={() => {
+                    setDeactivateModalError('');
+                    setConfirmDeactivateUser(null);
+                  }}
                   aria-label="Close confirmation modal"
                   className="p-1.5 rounded-lg text-rose-500 hover:text-rose-800 hover:bg-rose-100 cursor-pointer"
                 >
@@ -1779,11 +1854,23 @@ export function SuperAdminConsole({
                     </li>
                   </ul>
                 </div>
+                {deactivateModalError && (
+                  <div
+                    role="alert"
+                    className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-xs text-rose-800 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{deactivateModalError}</span>
+                  </div>
+                )}
               </div>
               <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setConfirmDeactivateUser(null)}
+                  onClick={() => {
+                    setDeactivateModalError('');
+                    setConfirmDeactivateUser(null);
+                  }}
                   className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
                 >
                   Cancel
@@ -1791,13 +1878,31 @@ export function SuperAdminConsole({
                 <button
                   type="button"
                   disabled={togglingUserId === confirmDeactivateUser.id}
-                  onClick={() => {
+                  onClick={async () => {
                     const target = confirmDeactivateUser;
+                    if (!onToggleUserActive) return;
                     setTogglingUserId(target.id);
-                    void Promise.resolve(onToggleUserActive?.(target, false)).finally(() => {
+                    setDeactivateModalError('');
+                    setUserActionToast(null);
+                    try {
+                      const res = await onToggleUserActive(target, false);
+                      if (!res.ok) {
+                        const msg =
+                          res.error ||
+                          `Failed to deactivate ${target.name} in public.profiles.`;
+                        setDeactivateModalError(msg);
+                        setUserActionToast({ ok: false, message: msg });
+                      } else {
+                        setConfirmDeactivateUser(null);
+                        setUserActionToast({
+                          ok: true,
+                          message: `${target.name} has been deactivated in public.profiles.`,
+                        });
+                        if (onRefreshProfiles) void onRefreshProfiles();
+                      }
+                    } finally {
                       setTogglingUserId(null);
-                      setConfirmDeactivateUser(null);
-                    });
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-rose-400 text-white text-xs font-medium cursor-pointer"
                 >

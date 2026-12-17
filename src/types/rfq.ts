@@ -271,6 +271,10 @@ export interface RFQ {
   includeTaxPpn?: boolean;
   quotationRequests?: QuotationRequest[];
   quotations: QuotationBatch[];
+  assignedSalesAdminId?: string | null;
+  costCalcStatus?: CostCalcStatus;
+  assignedAt?: string | null;
+  costCompletedAt?: string | null;
   referenceImageName?: string;
   referenceImageUrl?: string;
   items: RfqItem[];

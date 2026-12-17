@@ -20,10 +20,11 @@ import {
 import { INITIAL_CUSTOMERS } from '../data/seedData';
 import { useClientPagination } from '../hooks/usePaginatedRfqs';
 import {
-  fetchSplitsForRfqFromDb,
+  fetchActiveBuilderDataFromDb,
   lookupShippingRatesFromJakarta,
   saveSplitLogisticsAndMarkSkuDone,
 } from '../lib/multiLocationRfq';
+import { fetchRfqDetailFromDb } from '../lib/supabaseData';
 import {
   AppUser,
   Customer,
@@ -75,7 +76,9 @@ interface SalesAdminPortalProps {
   customers?: Customer[];
   activeTab: SalesAdminTab;
   selectedRequestId: string | null;
+  selectedRfqId?: string | null;
   onSelectRequestId: (reqId: string | null) => void;
+  onSelectRfqId?: (rfqId: string | null) => void;
   onChangeTab: (tab: SalesAdminTab) => void;
   onAcceptRequest: (rfqId: string, requestId: string) => void;
   onPublishQuotation: (payload: {
@@ -149,7 +152,9 @@ export function SalesAdminPortal({
   customers = INITIAL_CUSTOMERS,
   activeTab,
   selectedRequestId,
+  selectedRfqId = null,
   onSelectRequestId,
+  onSelectRfqId,
   onChangeTab,
   onAcceptRequest,
   onPublishQuotation,
@@ -263,16 +268,6 @@ export function SalesAdminPortal({
 
   const completedPagination = useClientPagination(completedBatches, [activeTab], 20);
 
-  // Active Request for Builder Tab
-  const activeBuilderTarget: RequestWithRfq | null = useMemo(() => {
-    if (myInProgressRows.length === 0) return null;
-    if (selectedRequestId) {
-      const found = myInProgressRows.find((r) => r.request.id === selectedRequestId);
-      if (found) return found;
-    }
-    return myInProgressRows[0];
-  }, [myInProgressRows, selectedRequestId]);
-
   const [itemDrafts, setItemDrafts] = useState<Record<string, BuilderItemDraft>>({});
   const [ppnRate, setPpnRate] = useState<number>(11);
   const [otherCostIdr, setOtherCostIdr] = useState<number>(0);
@@ -283,6 +278,12 @@ export function SalesAdminPortal({
   const [calculatorTargetItem, setCalculatorTargetItem] = useState<RfqItem | null>(null);
 
   // Per-location rfq_sku_items + rfq_shipment_splits state for Active Quotation Builder
+  const [directBuilderRfq, setDirectBuilderRfq] = useState<RFQ | null>(null);
+  const [builderLoadState, setBuilderLoadState] = useState<'idle' | 'loading' | 'loaded' | 'error'>(
+    'idle',
+  );
+  const [builderLoadError, setBuilderLoadError] = useState<string>('');
+  const [builderReloadTick, setBuilderReloadTick] = useState<number>(0);
   const [dbSkuItems, setDbSkuItems] = useState<RfqSkuItem[]>([]);
   const [dbSplits, setDbSplits] = useState<RfqShipmentSplit[]>([]);
   const [splitDrafts, setSplitDrafts] = useState<Record<string, BuilderSplitDraft>>({});
@@ -290,73 +291,266 @@ export function SalesAdminPortal({
   const [loadingSplitRates, setLoadingSplitRates] = useState<boolean>(false);
   const [openCompareSplitId, setOpenCompareSplitId] = useState<string | null>(null);
   const prevBuilderReqIdRef = useRef<string | null>(null);
+  const prevDraftRfqIdRef = useRef<string | null>(null);
 
-  // Initialize drafts whenever activeBuilderTarget changes
-  useEffect(() => {
-    if (!activeBuilderTarget) return;
-    const { rfq, request } = activeBuilderTarget;
-    const nextDrafts: Record<string, BuilderItemDraft> = {};
+  const allBuilderTargets: RequestWithRfq[] = useMemo(() => {
+    const base = [...myInProgressRows];
+    const seenRfqIds = new Set(base.map((b) => b.rfq.id));
 
-    for (const item of rfq.items) {
-      if (!request.itemIds.includes(item.id)) continue;
-      const cfg = request.itemConfigs.find((c) => c.itemId === item.id);
-      const cogs = item.cogsIdr || 0;
-      const marginPct =
-        cfg?.requestedMarginPercent ??
-        item.requestedMarginPercent ??
-        item.markupPercent ??
-        getMinMarginPercent(item.category);
-      const rfqTopDays = resolveEffectiveTopDays(rfq);
-      const cofPct = calculateCofPercent(rfqTopDays, item.category);
-      const breakdown = computeLinePricing({
-        cogsIdr: cogs,
-        quantity: item.quantity || 1,
-        marginPercent: marginPct,
-        cofPercent: cofPct,
-      });
-      const unitMargin = Math.round(cogs * (marginPct / 100));
-      const needsShipping =
-        !isItemDropshipOrNonPhysical(item) && item.shippingType === 'VIA_WAREHOUSE';
+    const makeSyntheticRequest = (rfq: RFQ): QuotationRequest => ({
+      id: `pool-req-${rfq.id}`,
+      rfqId: rfq.id,
+      quotationNumber: `${rfq.rfqNumber.replace(/^RFQ-/i, 'QUO-')}-B${(rfq.quotations?.length ?? 0) + 1}`,
+      batchNumber: (rfq.quotations?.length ?? 0) + 1,
+      assignmentMode: 'DIRECT',
+      assignedSalesAdminId: currentUser.id,
+      assignedSalesAdminName: currentUser.name,
+      claimedBySalesAdminId: currentUser.id,
+      claimedBySalesAdminName: currentUser.name,
+      status: 'Quotation In Progress',
+      createdAt: rfq.updatedAt || rfq.createdAt,
+      acceptedAt: rfq.assignedAt || rfq.updatedAt,
+      requestedBySalesId: rfq.salesId,
+      requestedBySalesName: rfq.salesName,
+      itemIds: rfq.items.map((i) => i.id),
+      itemConfigs: rfq.items.map((item) => {
+        const marginPct =
+          item.requestedMarginPercent ??
+          item.markupPercent ??
+          getMinMarginPercent(item.category);
+        return {
+          itemId: item.id,
+          requestedMarginPercent: marginPct,
+          targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
+          salesNote: item.salesNotes || item.salesAdminRequestNote || '',
+        };
+      }),
+      includeTaxPpn: rfq.includeTaxPpn ?? true,
+      needsShippingCalc: true,
+    });
 
-      nextDrafts[item.id] = {
-        marginPercent: marginPct,
-        unitMarginIdr: unitMargin,
-        unitSellingPriceIdr: breakdown.unitSellingPrice,
-        shippingRatePerKgIdr: needsShipping ? item.shippingRatePerKgIdr ?? 15000 : 0,
-        useManualShippingOverride: Boolean(item.shippingManualOverride),
-        manualShippingCostIdr: needsShipping ? item.shippingCostTotalIdr ?? 0 : 0,
-      };
+    const candidates: RFQ[] = [];
+    if (directBuilderRfq) candidates.push(directBuilderRfq);
+    for (const rfq of allRfqs) {
+      if (
+        rfq.id === selectedRfqId ||
+        (rfq.assignedSalesAdminId === currentUser.id && rfq.costCalcStatus !== 'COMPLETED')
+      ) {
+        candidates.push(rfq);
+      }
     }
 
-    setItemDrafts(nextDrafts);
-    setPpnRate(request.includeTaxPpn ? 11 : 0);
-    setOtherCostIdr(request.otherCostIdr ?? rfq.otherCostIdr ?? 0);
-    setOtherCostDescription(request.otherCostDescription ?? rfq.otherCostDescription ?? '');
-    setOtherCostError('');
-    setShowPreviewModal(false);
-    setPublishNotice('');
-    setCalculatorTargetItem(null);
-    setDbSkuItems([]);
-    setDbSplits([]);
-    setSplitDrafts({});
-    setRatesBySplit({});
-    setOpenCompareSplitId(null);
-  }, [activeBuilderTarget?.request.id]);
+    for (const rfq of candidates) {
+      if (seenRfqIds.has(rfq.id)) continue;
+      seenRfqIds.add(rfq.id);
+      const existingReq =
+        (rfq.quotationRequests ?? []).find((q) => q.status === 'Quotation In Progress') ??
+        (rfq.quotationRequests ?? []).find((q) => q.status !== 'Completed');
+      base.push({
+        rfq,
+        request: existingReq ?? makeSyntheticRequest(rfq),
+      });
+    }
 
-  // Fetch synced rfq_sku_items (weight, dimensions, DG level) and rfq_shipment_splits for the active RFQ
+    return base;
+  }, [myInProgressRows, allRfqs, directBuilderRfq, selectedRfqId, currentUser.id, currentUser.name]);
+
+  // Active Request for Builder Tab (supports both Incoming requests and claimed Shared-Pool RFQs)
+  const activeBuilderTarget: RequestWithRfq | null = useMemo(() => {
+    let chosen: RequestWithRfq | null = null;
+    if (selectedRfqId) {
+      chosen = allBuilderTargets.find((r) => r.rfq.id === selectedRfqId) ?? null;
+    }
+    if (!chosen && selectedRequestId) {
+      chosen = allBuilderTargets.find((r) => r.request.id === selectedRequestId) ?? null;
+    }
+    if (!chosen) {
+      chosen = allBuilderTargets[0] ?? null;
+    }
+    if (!chosen) return null;
+
+    const rfqToUse =
+      directBuilderRfq && directBuilderRfq.id === chosen.rfq.id ? directBuilderRfq : chosen.rfq;
+    const itemIds =
+      chosen.request.itemIds.length > 0
+        ? chosen.request.itemIds
+        : rfqToUse.items.map((i) => i.id);
+    return {
+      rfq: rfqToUse,
+      request: {
+        ...chosen.request,
+        itemIds,
+      },
+    };
+  }, [allBuilderTargets, selectedRfqId, selectedRequestId, directBuilderRfq]);
+
+  const targetBuilderRfqId = selectedRfqId ?? activeBuilderTarget?.rfq.id ?? null;
+
+  // Directly hydrate RFQ header, rfq_sku_items (COGS, dims, weight, DG), and WAREHOUSE splits from Supabase
   useEffect(() => {
-    const rfqId = activeBuilderTarget?.rfq.id;
-    if (!rfqId) return;
+    if (activeTab !== 'builder' || !targetBuilderRfqId) {
+      setBuilderLoadState('idle');
+      setBuilderLoadError('');
+      return;
+    }
     let active = true;
-    void fetchSplitsForRfqFromDb(rfqId).then(({ skuItems, splits }) => {
+    setBuilderLoadState('loading');
+    setBuilderLoadError('');
+
+    void Promise.all([
+      fetchRfqDetailFromDb(targetBuilderRfqId),
+      fetchActiveBuilderDataFromDb(targetBuilderRfqId),
+    ]).then(([detailRfq, builderData]) => {
       if (!active) return;
-      setDbSkuItems(skuItems);
-      setDbSplits(splits);
+
+      if (!builderData.ok && !detailRfq) {
+        setBuilderLoadState('error');
+        setBuilderLoadError(
+          builderData.error || `Unable to load RFQ (${targetBuilderRfqId}) from Supabase.`,
+        );
+        return;
+      }
+
+      const baseRfq = detailRfq ?? allRfqs.find((r) => r.id === targetBuilderRfqId) ?? null;
+      if (baseRfq) {
+        const usedSkuIds = new Set<string>();
+        const enrichedItems = baseRfq.items.map((item, idx) => {
+          const expectedCode = `sku-${baseRfq.rfqNumber}-${idx + 1}`.toLowerCase();
+          const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+          const titleNorm = item.title.trim().toLowerCase();
+          const origNorm = (item.originalItemName || '').trim().toLowerCase();
+
+          const matchedSku =
+            builderData.skuItems.find(
+              (s) => !usedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode,
+            ) ??
+            builderData.skuItems.find(
+              (s) =>
+                !usedSkuIds.has(s.id) &&
+                (s.item_name.trim().toLowerCase() === titleNorm ||
+                  (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
+            ) ??
+            builderData.skuItems.find(
+              (s) => !usedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode,
+            ) ??
+            (builderData.skuItems[idx] && !usedSkuIds.has(builderData.skuItems[idx].id)
+              ? builderData.skuItems[idx]
+              : undefined);
+
+          if (!matchedSku) return item;
+          usedSkuIds.add(matchedSku.id);
+          const itemSplits = builderData.allSplits.filter(
+            (sp) => sp.rfq_sku_item_id === matchedSku.id,
+          );
+          const hasWarehouseSplit = itemSplits.some((sp) => sp.fulfillment_method === 'WAREHOUSE');
+
+          return {
+            ...item,
+            cogsIdr: item.cogsIdr > 0 ? item.cogsIdr : matchedSku.unit_cogs || 0,
+            weightKg: matchedSku.actual_weight_kg > 0 ? matchedSku.actual_weight_kg : item.weightKg,
+            lengthCm: matchedSku.length_cm > 0 ? matchedSku.length_cm : item.lengthCm,
+            widthCm: matchedSku.width_cm > 0 ? matchedSku.width_cm : item.widthCm,
+            heightCm: matchedSku.height_cm > 0 ? matchedSku.height_cm : item.heightCm,
+            dgLevel: matchedSku.dg_level ?? item.dgLevel ?? 0,
+            shippingType: item.isNonPhysical
+              ? ('NON_PHYSICAL' as const)
+              : hasWarehouseSplit
+              ? ('VIA_WAREHOUSE' as const)
+              : item.shippingType,
+            shipmentSplits: itemSplits.length > 0 ? itemSplits : item.shipmentSplits,
+          };
+        });
+
+        setDirectBuilderRfq({
+          ...baseRfq,
+          topDays:
+            builderData.header?.top_days !== undefined
+              ? builderData.header.top_days
+              : baseRfq.topDays,
+          assignedSalesAdminId:
+            builderData.header?.assigned_sales_admin_id ?? baseRfq.assignedSalesAdminId,
+          costCalcStatus: builderData.header?.cost_calc_status ?? baseRfq.costCalcStatus,
+          items: enrichedItems,
+        });
+      }
+
+      setDbSkuItems(builderData.skuItems);
+      setDbSplits(builderData.allSplits);
+      setBuilderLoadState('loaded');
     });
+
     return () => {
       active = false;
     };
-  }, [activeBuilderTarget?.rfq.id, activeBuilderTarget?.request.id]);
+  }, [activeTab, targetBuilderRfqId, builderReloadTick, allRfqs]);
+
+  // Initialize / update item drafts whenever activeBuilderTarget or freshly loaded DB SKU COGS change
+  const dbSkuCogsKey = useMemo(
+    () => dbSkuItems.map((s) => `${s.id}:${s.unit_cogs}`).join('|'),
+    [dbSkuItems],
+  );
+
+  useEffect(() => {
+    if (!activeBuilderTarget) return;
+    const { rfq, request } = activeBuilderTarget;
+    const isNewRfq = prevDraftRfqIdRef.current !== rfq.id;
+    prevDraftRfqIdRef.current = rfq.id;
+
+    setItemDrafts((prev) => {
+      const nextDrafts: Record<string, BuilderItemDraft> = isNewRfq ? {} : { ...prev };
+
+      for (const item of rfq.items) {
+        if (!request.itemIds.includes(item.id)) continue;
+        if (!isNewRfq && nextDrafts[item.id] && nextDrafts[item.id].unitSellingPriceIdr > 0) {
+          continue;
+        }
+        const cfg = request.itemConfigs.find((c) => c.itemId === item.id);
+        const cogs = item.cogsIdr || 0;
+        const marginPct =
+          cfg?.requestedMarginPercent ??
+          item.requestedMarginPercent ??
+          item.markupPercent ??
+          getMinMarginPercent(item.category);
+        const rfqTopDays = resolveEffectiveTopDays(rfq);
+        const cofPct = calculateCofPercent(rfqTopDays, item.category);
+        const breakdown = computeLinePricing({
+          cogsIdr: cogs,
+          quantity: item.quantity || 1,
+          marginPercent: marginPct,
+          cofPercent: cofPct,
+        });
+        const unitMargin = Math.round(cogs * (marginPct / 100));
+        const hasWarehouseSplits = (item.shipmentSplits ?? []).some(
+          (sp) => sp.fulfillment_method === 'WAREHOUSE',
+        );
+        const needsShipping =
+          !item.isNonPhysical && (item.shippingType === 'VIA_WAREHOUSE' || hasWarehouseSplits);
+
+        nextDrafts[item.id] = {
+          marginPercent: marginPct,
+          unitMarginIdr: unitMargin,
+          unitSellingPriceIdr: breakdown.unitSellingPrice,
+          shippingRatePerKgIdr: needsShipping ? item.shippingRatePerKgIdr ?? 15000 : 0,
+          useManualShippingOverride: Boolean(item.shippingManualOverride),
+          manualShippingCostIdr: needsShipping ? item.shippingCostTotalIdr ?? 0 : 0,
+        };
+      }
+      return nextDrafts;
+    });
+
+    if (isNewRfq) {
+      setPpnRate(request.includeTaxPpn ? 11 : 0);
+      setOtherCostIdr(request.otherCostIdr ?? rfq.otherCostIdr ?? 0);
+      setOtherCostDescription(request.otherCostDescription ?? rfq.otherCostDescription ?? '');
+      setOtherCostError('');
+      setShowPreviewModal(false);
+      setPublishNotice('');
+      setCalculatorTargetItem(null);
+      setSplitDrafts({});
+      setRatesBySplit({});
+      setOpenCompareSplitId(null);
+    }
+  }, [activeBuilderTarget?.rfq.id, activeBuilderTarget?.request.id, dbSkuCogsKey]);
 
   const handleAcceptAndOpen = (rfqId: string, requestId: string) => {
     onAcceptRequest(rfqId, requestId);
@@ -913,9 +1107,9 @@ export function SalesAdminPortal({
       dgLevel: DgLevel;
     }> = [];
     for (const item of builderItems) {
-      if (isItemDropshipOrNonPhysical(item) || item.shippingType !== 'VIA_WAREHOUSE') continue;
+      if (item.isNonPhysical || item.shippingType === 'NON_PHYSICAL') continue;
       const meta = matchedSkuAndSplitsByItemId.get(item.id);
-      if (!meta) continue;
+      if (!meta || meta.warehouseSplits.length === 0) continue;
       for (const sp of meta.warehouseSplits) {
         list.push({
           item,
@@ -1232,8 +1426,8 @@ export function SalesAdminPortal({
     const dropshipSplits = skuMeta?.dropshipSplits ?? [];
 
     const isWarehouse =
-      !isItemDropshipOrNonPhysical(item) &&
-      item.shippingType === 'VIA_WAREHOUSE' &&
+      !item.isNonPhysical &&
+      item.shippingType !== 'NON_PHYSICAL' &&
       warehouseSplits.length > 0;
     if (isWarehouse) hasAnyWarehouseItem = true;
 
@@ -1534,6 +1728,7 @@ export function SalesAdminPortal({
       );
       setShowPreviewModal(false);
       onSelectRequestId(null);
+      onSelectRfqId?.(null);
     }
   };
 
@@ -1588,38 +1783,94 @@ export function SalesAdminPortal({
       )}
 
       {!activeBuilderTarget ? (
-        <section className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-          <Calculator className="w-9 h-9 text-slate-300 mx-auto" />
-          <h2 className="text-base font-semibold text-slate-800">
-            No Active Quotation Selected
-          </h2>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Accept a broadcast request or open a direct assignment from your Incoming Quotation Requests queue to calculate margins and shipping costs.
-          </p>
-          <button
-            type="button"
-            onClick={() => onChangeTab('incoming')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
-          >
-            <Inbox className="w-3.5 h-3.5" />
-            <span>Go to Incoming Requests ({incomingRows.length})</span>
-          </button>
+        <section className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
+          {builderLoadState === 'loading' ? (
+            <>
+              <RefreshCw className="w-8 h-8 text-blue-600 animate-spin mx-auto" />
+              <h2 className="text-base font-semibold text-slate-800">
+                Loading Active Quotation Builder from Supabase...
+              </h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Fetching RFQ header, SKU unit COGS/dimensions, and Via Warehouse delivery locations for{' '}
+                <span className="font-mono font-semibold text-slate-700">{targetBuilderRfqId}</span>.
+              </p>
+            </>
+          ) : builderLoadState === 'error' ? (
+            <>
+              <AlertTriangle className="w-9 h-9 text-rose-500 mx-auto" />
+              <h2 className="text-base font-semibold text-slate-800">
+                Failed to Load Quotation Builder Data
+              </h2>
+              <p className="text-xs text-rose-700 max-w-md mx-auto bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {builderLoadError}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setBuilderReloadTick((t) => t + 1)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry Supabase Load</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('multiloc')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>Back to Shared-Pool</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <Calculator className="w-9 h-9 text-slate-300 mx-auto" />
+              <h2 className="text-base font-semibold text-slate-800">
+                No Active Quotation Claimed or Selected
+              </h2>
+              <p className="text-xs text-slate-500 max-w-lg mx-auto leading-relaxed">
+                Your Active Quotation Builder is empty because no RFQ has been claimed or opened yet. Claim an unassigned warehouse RFQ from the Shared-Pool or accept a request from Incoming Requests to begin calculating courier rates and margins.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('multiloc')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>Go to Shared-Pool Multi-Loc</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('incoming')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                  <span>Go to Incoming Requests ({incomingRows.length})</span>
+                </button>
+              </div>
+            </>
+          )}
         </section>
       ) : (
         <div className="space-y-5">
           {/* Active Request Selector Strip */}
-          {myInProgressRows.length > 1 && (
+          {allBuilderTargets.length > 1 && (
             <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-slate-600 mr-1">
-                My Active Requests ({myInProgressRows.length}):
+                My Active RFQs ({allBuilderTargets.length}):
               </span>
-              {myInProgressRows.map(({ rfq, request }) => (
+              {allBuilderTargets.map(({ rfq, request }) => (
                 <button
-                  key={request.id}
+                  key={rfq.id}
                   type="button"
-                  onClick={() => onSelectRequestId(request.id)}
+                  onClick={() => {
+                    onSelectRfqId?.(rfq.id);
+                    onSelectRequestId(request.id);
+                  }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-sans font-medium cursor-pointer transition-colors ${
-                    request.id === activeBuilderTarget.request.id
+                    rfq.id === activeBuilderTarget.rfq.id
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}

@@ -79,7 +79,16 @@ export function LoginPage({
 
           if (matchedUser) {
             setSigningIn(false);
-            onLogin({ ...matchedUser, status: 'Active', isActive: true });
+            const liveActive = dbActive !== null ? dbActive : isUserActive(matchedUser);
+            onLogin({
+              ...matchedUser,
+              status: liveActive
+                ? matchedUser.status === 'Pending Activation'
+                  ? 'Pending Activation'
+                  : 'Active'
+                : 'Deactivated',
+              isActive: liveActive,
+            });
             return;
           }
         }

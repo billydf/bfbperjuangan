@@ -20,6 +20,7 @@ import {
 } from '../utils/shipmentCalculator';
 import { isUserActive } from '../utils/formatters';
 import { isSupabaseConfigured, supabase } from './supabase';
+import { toast } from './toast';
 
 const MULTI_LOC_STORAGE_KEY = 'bfbperjuangan_multiloc_store_v1';
 
@@ -594,6 +595,8 @@ function buildSkuAndSplitsFromRfq(rfq: RFQ): {
           fulfillment_method:
             item.isNonPhysical || sp.fulfillment_method === 'DROPSHIP' ? 'DROPSHIP' : 'WAREHOUSE',
         }))
+      : item.hasMultipleLocations
+      ? []
       : [
           {
             id: `split-${item.id}-1`,
@@ -678,6 +681,9 @@ export async function fetchMultiLocationSnapshot(seedRfqs?: RFQ[]): Promise<Loca
     ]);
 
     if (rfqRes.error || skuRes.error || splitRes.error) {
+      const err = rfqRes.error ?? skuRes.error ?? splitRes.error;
+      console.error('[multiLocationRfq] fetchMultiLocationSnapshot Supabase error:', err);
+      if (err?.message) toast.error(`Shared-Pool sync error: ${err.message}`);
       return local;
     }
 
@@ -803,7 +809,10 @@ export async function fetchMultiLocationSnapshot(seedRfqs?: RFQ[]): Promise<Loca
     });
     saveLocalStore(synced);
     return synced;
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to load Shared-Pool snapshot.';
+    console.error('[multiLocationRfq] fetchMultiLocationSnapshot exception:', err);
+    toast.error(msg);
     return local;
   }
 }
@@ -858,6 +867,7 @@ export async function fetchWarehouseSplitsForSku(skuItemId: string): Promise<Rfq
 export async function fetchSplitsForRfqFromDb(rfqId: string): Promise<{
   skuItems: RfqSkuItem[];
   splits: RfqShipmentSplit[];
+  error?: string;
 }> {
   const localStore = loadLocalStore();
   const localSkus = localStore.skuItems.filter((s) => s.rfq_id === rfqId);
@@ -867,25 +877,18 @@ export async function fetchSplitsForRfqFromDb(rfqId: string): Promise<{
   }
 
   try {
-    const [skuRes, splitRes] = await Promise.all([
-      supabase
-        .from('rfq_sku_items')
-        .select(
-          'id,rfq_id,sku_code,item_name,total_qty,actual_weight_kg,length_cm,width_cm,height_cm,dg_level,unit_cogs,target_margin_pct,include_ppn,pricing_mode,assigned_sales_admin_id,calc_status,created_at,updated_at',
-        )
-        .eq('rfq_id', rfqId)
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('rfq_shipment_splits')
-        .select(
-          'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
-        )
-        .eq('rfq_id', rfqId)
-        .order('created_at', { ascending: true }),
-    ]);
+    const skuRes = await supabase
+      .from('rfq_sku_items')
+      .select(
+        'id,rfq_id,sku_code,item_name,total_qty,actual_weight_kg,length_cm,width_cm,height_cm,dg_level,unit_cogs,target_margin_pct,include_ppn,pricing_mode,assigned_sales_admin_id,calc_status,created_at,updated_at',
+      )
+      .eq('rfq_id', rfqId)
+      .order('created_at', { ascending: true });
 
-    if (skuRes.error || splitRes.error) {
-      return { skuItems: localSkus, splits: localSplits };
+    if (skuRes.error) {
+      console.error('[multiLocationRfq] fetchSplitsForRfqFromDb rfq_sku_items error:', skuRes.error);
+      toast.error(`Failed loading SKU items: ${skuRes.error.message}`);
+      return { skuItems: localSkus, splits: localSplits, error: skuRes.error.message };
     }
 
     const dbSkus: RfqSkuItem[] = (skuRes.data ?? []).map((s) => ({
@@ -912,17 +915,48 @@ export async function fetchSplitsForRfqFromDb(rfqId: string): Promise<{
       updated_at: s.updated_at ? String(s.updated_at) : undefined,
     }));
 
+    if (dbSkus.length === 0) {
+      return { skuItems: localSkus, splits: localSplits };
+    }
+
+    // Strictly query rfq_shipment_splits by rfq_sku_item_id (always returning ALL rows)
+    const skuIds = dbSkus.map((s) => s.id);
+    const splitRes = await supabase
+      .from('rfq_shipment_splits')
+      .select(
+        'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+      )
+      .in('rfq_sku_item_id', skuIds)
+      .order('created_at', { ascending: true });
+
+    if (splitRes.error) {
+      console.error('[multiLocationRfq] fetchSplitsForRfqFromDb rfq_shipment_splits error:', splitRes.error);
+      toast.error(`Failed loading delivery splits: ${splitRes.error.message}`);
+      return { skuItems: dbSkus, splits: localSplits, error: splitRes.error.message };
+    }
+
     const dbSplits: RfqShipmentSplit[] = (
       (splitRes.data ?? []) as Array<Record<string, unknown>>
     ).map(mapDbSplitRow);
 
-    if (dbSkus.length === 0 && dbSplits.length === 0) {
-      return { skuItems: localSkus, splits: localSplits };
-    }
+    // Keep local cache in sync with fresh DB rows for this RFQ
+    const updatedStore = loadLocalStore();
+    updatedStore.skuItems = [
+      ...updatedStore.skuItems.filter((s) => s.rfq_id !== rfqId),
+      ...dbSkus,
+    ];
+    updatedStore.splits = [
+      ...updatedStore.splits.filter((sp) => sp.rfq_id !== rfqId),
+      ...dbSplits,
+    ];
+    saveLocalStore(recalculateLocalTotals(updatedStore));
 
     return { skuItems: dbSkus, splits: dbSplits };
-  } catch {
-    return { skuItems: localSkus, splits: localSplits };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unexpected error fetching RFQ splits.';
+    console.error('[multiLocationRfq] fetchSplitsForRfqFromDb exception:', err);
+    toast.error(msg);
+    return { skuItems: localSkus, splits: localSplits, error: msg };
   }
 }
 
@@ -1231,50 +1265,67 @@ async function ensureDbSkuRow(sku: RfqSkuItem, now: string): Promise<string | nu
   };
 
   // 1. Check if already in DB by rfq_id + sku_code
-  const { data: existing } = await supabase
+  const { data: existing, error: existingErr } = await supabase
     .from('rfq_sku_items')
     .select('id')
     .eq('rfq_id', sku.rfq_id)
     .eq('sku_code', sku.sku_code)
     .limit(1);
 
+  if (existingErr) {
+    console.error('[multiLocationRfq] ensureDbSkuRow lookup error:', existingErr);
+  }
+
   if (existing && existing.length > 0 && existing[0]?.id) {
     const existingId = String(existing[0].id);
-    await supabase.from('rfq_sku_items').update(basePayload).eq('id', existingId);
+    const { error: updErr } = await supabase
+      .from('rfq_sku_items')
+      .update(basePayload)
+      .eq('id', existingId);
+    if (updErr) {
+      console.error('[multiLocationRfq] ensureDbSkuRow update error:', updErr);
+      toast.error(`Failed updating SKU ${sku.sku_code}: ${updErr.message}`);
+    }
     return existingId;
   }
 
-  // 2. Try upsert with total_qty
-  const { data: upSku, error: upErr } = await supabase
+  // 2. Try upsert with total_qty (avoid .single() so empty/multi never throws)
+  const { data: upSkus, error: upErr } = await supabase
     .from('rfq_sku_items')
     .upsert({ ...basePayload, total_qty: sku.total_qty }, { onConflict: 'rfq_id,sku_code' })
-    .select('id')
-    .single();
-  if (!upErr && upSku?.id) {
-    return String(upSku.id);
+    .select('id');
+  if (!upErr && Array.isArray(upSkus) && upSkus[0]?.id) {
+    return String(upSkus[0].id);
+  }
+  if (upErr) {
+    console.error('[multiLocationRfq] ensureDbSkuRow upsert error:', upErr);
   }
 
   // 3. Fallback plain insert with total_qty, then without total_qty
   const { data: ins1, error: ins1Err } = await supabase
     .from('rfq_sku_items')
     .insert({ ...basePayload, total_qty: sku.total_qty })
-    .select('id')
-    .single();
-  if (!ins1Err && ins1?.id) {
-    return String(ins1.id);
+    .select('id');
+  if (!ins1Err && Array.isArray(ins1) && ins1[0]?.id) {
+    return String(ins1[0].id);
+  }
+  if (ins1Err) {
+    console.error('[multiLocationRfq] ensureDbSkuRow insert1 error:', ins1Err);
   }
 
   const { data: ins2, error: ins2Err } = await supabase
     .from('rfq_sku_items')
     .insert(basePayload)
-    .select('id')
-    .single();
-  if (!ins2Err && ins2?.id) {
-    return String(ins2.id);
+    .select('id');
+  if (!ins2Err && Array.isArray(ins2) && ins2[0]?.id) {
+    return String(ins2[0].id);
+  }
+  if (ins2Err) {
+    console.error('[multiLocationRfq] ensureDbSkuRow insert2 error:', ins2Err);
   }
 
   // 4. Final select check in case concurrent insert succeeded
-  const { data: retryExisting } = await supabase
+  const { data: retryExisting, error: retryErr } = await supabase
     .from('rfq_sku_items')
     .select('id')
     .eq('rfq_id', sku.rfq_id)
@@ -1284,12 +1335,16 @@ async function ensureDbSkuRow(sku: RfqSkuItem, now: string): Promise<string | nu
     return String(retryExisting[0].id);
   }
 
+  const finalErrMsg =
+    ins2Err?.message || ins1Err?.message || upErr?.message || retryErr?.message || `Failed to save SKU ${sku.sku_code}`;
+  console.error('[multiLocationRfq] ensureDbSkuRow failed completely:', finalErrMsg);
+  toast.error(finalErrMsg);
   return null;
 }
 
 export async function syncCreatedRfqToMultiLoc(
   rfq: RFQ,
-): Promise<{ skus: RfqSkuItem[]; splits: RfqShipmentSplit[] }> {
+): Promise<{ ok: boolean; skus: RfqSkuItem[]; splits: RfqShipmentSplit[]; error?: string }> {
   const now = new Date().toISOString();
   const { header, skus: newSkus, splits: newSplits } = buildSkuAndSplitsFromRfq(rfq);
   const store = loadLocalStore();
@@ -1303,12 +1358,14 @@ export async function syncCreatedRfqToMultiLoc(
     try {
       const persistedSkus: RfqSkuItem[] = [];
       const persistedSplits: RfqShipmentSplit[] = [];
+      let lastError: string | undefined;
 
       for (const sku of newSkus) {
         const relatedSplits = newSplits.filter((sp) => sp.rfq_sku_item_id === sku.id);
         const resolvedSkuId = await ensureDbSkuRow(sku, now);
 
         if (!resolvedSkuId) {
+          lastError = `Failed creating rfq_sku_items row for ${sku.item_name}`;
           persistedSkus.push(sku);
           persistedSplits.push(...relatedSplits);
           continue;
@@ -1317,7 +1374,15 @@ export async function syncCreatedRfqToMultiLoc(
         persistedSkus.push({ ...sku, id: resolvedSkuId });
 
         // Replace existing splits for this SKU sequentially so retries never duplicate or drop splits
-        await supabase.from('rfq_shipment_splits').delete().eq('rfq_sku_item_id', resolvedSkuId);
+        const { error: delErr } = await supabase
+          .from('rfq_shipment_splits')
+          .delete()
+          .eq('rfq_sku_item_id', resolvedSkuId);
+        if (delErr) {
+          console.error('[multiLocationRfq] syncCreatedRfqToMultiLoc delete splits error:', delErr);
+          toast.error(`Failed clearing stale splits: ${delErr.message}`);
+          lastError = delErr.message;
+        }
 
         if (relatedSplits.length > 0) {
           const splitPayloads = relatedSplits.map((sp) => ({
@@ -1343,17 +1408,25 @@ export async function syncCreatedRfqToMultiLoc(
               ...(insertedRows as Array<Record<string, unknown>>).map(mapDbSplitRow),
             );
           } else {
-            // Sequential fallback per split row if batch insert hit any partial issue
+            if (insertErr) {
+              console.error('[multiLocationRfq] syncCreatedRfqToMultiLoc batch split insert error:', insertErr);
+              toast.error(`Failed saving delivery splits: ${insertErr.message}`);
+              lastError = insertErr.message;
+            }
+            // Sequential fallback per split row (never .single())
             for (const payload of splitPayloads) {
-              const { data: singleRow } = await supabase
+              const { data: insertedSingleList, error: rowErr } = await supabase
                 .from('rfq_shipment_splits')
                 .insert(payload)
                 .select(
                   'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
-                )
-                .single();
-              if (singleRow) {
-                persistedSplits.push(mapDbSplitRow(singleRow as Record<string, unknown>));
+                );
+              if (rowErr) {
+                console.error('[multiLocationRfq] syncCreatedRfqToMultiLoc row split insert error:', rowErr);
+                toast.error(`Failed saving location ${payload.destination_city}: ${rowErr.message}`);
+                lastError = rowErr.message;
+              } else if (Array.isArray(insertedSingleList) && insertedSingleList[0]) {
+                persistedSplits.push(mapDbSplitRow(insertedSingleList[0] as Record<string, unknown>));
               }
             }
           }
@@ -1371,13 +1444,16 @@ export async function syncCreatedRfqToMultiLoc(
       ];
       const finalStore = recalculateLocalTotals(refreshed);
       saveLocalStore(finalStore);
-      return { skus: persistedSkus, splits: persistedSplits };
-    } catch {
-      // local state already persisted
+      return { ok: !lastError, skus: persistedSkus, splits: persistedSplits, error: lastError };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unexpected error saving multi-location splits.';
+      console.error('[multiLocationRfq] syncCreatedRfqToMultiLoc exception:', err);
+      toast.error(msg);
+      return { ok: false, skus: newSkus, splits: newSplits, error: msg };
     }
   }
 
-  return { skus: newSkus, splits: newSplits };
+  return { ok: true, skus: newSkus, splits: newSplits };
 }
 
 export async function syncProductPricingToMultiLoc(
@@ -1596,7 +1672,7 @@ export async function syncProductPricingToMultiLoc(
         let resolvedSkuId: string | null = UUID_RE.test(sku.id) ? sku.id : null;
 
         if (resolvedSkuId) {
-          await supabase
+          const { error: skuUpdErr } = await supabase
             .from('rfq_sku_items')
             .update({
               item_name: sku.item_name,
@@ -1610,6 +1686,10 @@ export async function syncProductPricingToMultiLoc(
               updated_at: now,
             })
             .eq('id', resolvedSkuId);
+          if (skuUpdErr) {
+            console.error('[multiLocationRfq] syncProductPricingToMultiLoc update rfq_sku_items error:', skuUpdErr);
+            toast.error(`Failed saving SKU dimensions/COGS: ${skuUpdErr.message}`);
+          }
         } else {
           resolvedSkuId = await ensureDbSkuRow(sku, now);
         }
@@ -1629,18 +1709,55 @@ export async function syncProductPricingToMultiLoc(
               split_qty: sp.split_qty,
               fulfillment_method: sp.fulfillment_method,
             }));
-            await supabase.from('rfq_shipment_splits').insert(payloads);
+            const { data: insSplits, error: insSplitErr } = await supabase
+              .from('rfq_shipment_splits')
+              .insert(payloads)
+              .select(
+                'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+              );
+            if (insSplitErr) {
+              console.error('[multiLocationRfq] syncProductPricingToMultiLoc insert splits error:', insSplitErr);
+              toast.error(`Failed saving delivery locations: ${insSplitErr.message}`);
+            } else if (Array.isArray(insSplits) && insSplits.length > 0) {
+              const mappedInserted = (insSplits as Array<Record<string, unknown>>).map(mapDbSplitRow);
+              const refreshStore = loadLocalStore();
+              refreshStore.splits = [
+                ...refreshStore.splits.filter((sp) => sp.rfq_sku_item_id !== resolvedSkuId),
+                ...mappedInserted,
+              ];
+              saveLocalStore(recalculateLocalTotals(refreshStore));
+            }
           } else {
             for (const sp of skuSplits) {
               const isDs = sp.fulfillment_method === 'DROPSHIP';
-              if (UUID_RE.test(sp.id)) {
-                await supabase
+              const targetSplitId = UUID_RE.test(sp.id)
+                ? sp.id
+                : existingDbSplitsForSku.find(
+                    (cand) =>
+                      cand.destination_city.trim().toLowerCase() ===
+                        sp.destination_city.trim().toLowerCase() &&
+                      cand.postal_code.trim() === sp.postal_code.trim() &&
+                      cand.split_qty === sp.split_qty,
+                  )?.id ??
+                  existingDbSplitsForSku.find(
+                    (cand) =>
+                      cand.destination_city.trim().toLowerCase() ===
+                        sp.destination_city.trim().toLowerCase() &&
+                      cand.split_qty === sp.split_qty,
+                  )?.id;
+
+              if (targetSplitId && UUID_RE.test(targetSplitId)) {
+                const { error: spUpdErr } = await supabase
                   .from('rfq_shipment_splits')
                   .update({
                     fulfillment_method: sp.fulfillment_method,
                     ...(isDs ? { courier_service: null, net_logistics_cost: 0 } : {}),
                   })
-                  .eq('id', sp.id);
+                  .eq('id', targetSplitId);
+                if (spUpdErr) {
+                  console.error('[multiLocationRfq] syncProductPricingToMultiLoc split update error:', spUpdErr);
+                  toast.error(`Failed updating fulfillment method: ${spUpdErr.message}`);
+                }
               }
             }
           }
@@ -1648,7 +1765,7 @@ export async function syncProductPricingToMultiLoc(
       }
 
       if (!hasAnyWarehouseSplit) {
-        await supabase
+        const { error: rfqCompErr } = await supabase
           .from('rfqs')
           .update({
             cost_calc_status: 'COMPLETED',
@@ -1656,24 +1773,39 @@ export async function syncProductPricingToMultiLoc(
             updated_at: now,
           })
           .eq('id', rfq.id);
+        if (rfqCompErr) {
+          console.error('[multiLocationRfq] syncProductPricingToMultiLoc mark COMPLETED error:', rfqCompErr);
+          toast.error(`Failed updating RFQ pool status: ${rfqCompErr.message}`);
+        }
       } else {
-        const { data: hdrRow } = await supabase
+        const { data: hdrRows, error: hdrFetchErr } = await supabase
           .from('rfqs')
           .select('assigned_sales_admin_id,cost_calc_status')
           .eq('id', rfq.id)
-          .single();
-        const nextCostStatus = hdrRow?.assigned_sales_admin_id ? 'IN_PROGRESS' : 'UNASSIGNED';
-        await supabase
+          .limit(1);
+        if (hdrFetchErr) {
+          console.error('[multiLocationRfq] syncProductPricingToMultiLoc fetch rfqs header error:', hdrFetchErr);
+        }
+        const existingAdminId = hdrRows?.[0]?.assigned_sales_admin_id ?? null;
+        const nextCostStatus = existingAdminId ? 'IN_PROGRESS' : 'UNASSIGNED';
+        const { error: rfqPoolErr } = await supabase
           .from('rfqs')
           .update({
             cost_calc_status: nextCostStatus,
+            assigned_sales_admin_id: existingAdminId,
             cost_completed_at: null,
             updated_at: now,
           })
           .eq('id', rfq.id);
+        if (rfqPoolErr) {
+          console.error('[multiLocationRfq] syncProductPricingToMultiLoc set UNASSIGNED error:', rfqPoolErr);
+          toast.error(`Failed routing RFQ to Shared-Pool: ${rfqPoolErr.message}`);
+        }
       }
-    } catch {
-      // local store already synced
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed syncing Product pricing to Shared-Pool.';
+      console.error('[multiLocationRfq] syncProductPricingToMultiLoc exception:', err);
+      toast.error(msg);
     }
   }
 }
@@ -1743,27 +1875,34 @@ export async function updateSplitFulfillmentMethods(params: {
     try {
       for (const [splitId, method] of Object.entries(params.splitMethods)) {
         if (!UUID_RE.test(splitId)) continue;
-        await supabase
+        const { error: spErr } = await supabase
           .from('rfq_shipment_splits')
           .update({
             fulfillment_method: method,
             ...(method === 'DROPSHIP' ? { net_logistics_cost: 0, courier_service: null } : {}),
           })
           .eq('id', splitId);
+        if (spErr) {
+          console.error('[multiLocationRfq] updateSplitFulfillmentMethods split error:', spErr);
+          toast.error(`Failed saving split fulfillment: ${spErr.message}`);
+        }
       }
 
       if (UUID_RE.test(params.skuItemId)) {
-        await supabase
+        const { error: skuErr } = await supabase
           .from('rfq_sku_items')
           .update({
             calc_status: nextSkuCalcStatus,
             updated_at: now,
           })
           .eq('id', params.skuItemId);
+        if (skuErr) {
+          console.error('[multiLocationRfq] updateSplitFulfillmentMethods sku error:', skuErr);
+        }
       }
 
       if (!rfqHasWarehouse && rfqSplits.length > 0) {
-        await supabase
+        const { error: rfqErr } = await supabase
           .from('rfqs')
           .update({
             cost_calc_status: 'COMPLETED',
@@ -1771,9 +1910,35 @@ export async function updateSplitFulfillmentMethods(params: {
             updated_at: now,
           })
           .eq('id', params.rfqId);
+        if (rfqErr) {
+          console.error('[multiLocationRfq] updateSplitFulfillmentMethods rfq COMPLETED error:', rfqErr);
+          toast.error(`Failed updating RFQ status: ${rfqErr.message}`);
+        }
+      } else if (rfqHasWarehouse) {
+        const { data: hdrRows } = await supabase
+          .from('rfqs')
+          .select('assigned_sales_admin_id')
+          .eq('id', params.rfqId)
+          .limit(1);
+        const existingAdminId = hdrRows?.[0]?.assigned_sales_admin_id ?? null;
+        const { error: rfqErr } = await supabase
+          .from('rfqs')
+          .update({
+            cost_calc_status: existingAdminId ? 'IN_PROGRESS' : 'UNASSIGNED',
+            assigned_sales_admin_id: existingAdminId,
+            cost_completed_at: null,
+            updated_at: now,
+          })
+          .eq('id', params.rfqId);
+        if (rfqErr) {
+          console.error('[multiLocationRfq] updateSplitFulfillmentMethods rfq UNASSIGNED error:', rfqErr);
+          toast.error(`Failed routing RFQ to Shared-Pool: ${rfqErr.message}`);
+        }
       }
-    } catch {
-      // local store updated
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed updating fulfillment method.';
+      console.error('[multiLocationRfq] updateSplitFulfillmentMethods exception:', err);
+      toast.error(msg);
     }
   }
 }
@@ -1918,7 +2083,7 @@ export async function fetchSalesAdminWorkloads(
 export async function assignRfqToSalesAdmin(params: {
   rfqId: string;
   salesAdminId: string;
-}): Promise<void> {
+}): Promise<{ ok: boolean; error?: string }> {
   const now = new Date().toISOString();
   const store = loadLocalStore();
   store.headers = store.headers.map((h) =>
@@ -1945,7 +2110,7 @@ export async function assignRfqToSalesAdmin(params: {
 
   if (isSupabaseConfigured && supabase) {
     try {
-      await supabase
+      const { error: rfqErr } = await supabase
         .from('rfqs')
         .update({
           assigned_sales_admin_id: params.salesAdminId,
@@ -1955,7 +2120,13 @@ export async function assignRfqToSalesAdmin(params: {
         })
         .eq('id', params.rfqId);
 
-      await supabase
+      if (rfqErr) {
+        console.error('[multiLocationRfq] assignRfqToSalesAdmin rfqs update error:', rfqErr);
+        toast.error(`Failed claiming RFQ: ${rfqErr.message}`);
+        return { ok: false, error: rfqErr.message };
+      }
+
+      const { error: skuErr } = await supabase
         .from('rfq_sku_items')
         .update({
           assigned_sales_admin_id: params.salesAdminId,
@@ -1964,9 +2135,207 @@ export async function assignRfqToSalesAdmin(params: {
         })
         .eq('rfq_id', params.rfqId)
         .neq('calc_status', 'DONE');
-    } catch {
-      // local store updated
+
+      if (skuErr) {
+        console.error('[multiLocationRfq] assignRfqToSalesAdmin rfq_sku_items update error:', skuErr);
+        toast.error(`Failed assigning SKUs: ${skuErr.message}`);
+        return { ok: false, error: skuErr.message };
+      }
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unexpected error assigning RFQ.';
+      console.error('[multiLocationRfq] assignRfqToSalesAdmin exception:', err);
+      toast.error(msg);
+      return { ok: false, error: msg };
     }
+  }
+  return { ok: true };
+}
+
+// === DIRECT SUPABASE LOADER FOR ACTIVE QUOTATION BUILDER ===
+export interface ActiveBuilderDbData {
+  ok: boolean;
+  header?: MultiLocationRfqHeader;
+  skuItems: RfqSkuItem[];
+  warehouseSplits: RfqShipmentSplit[];
+  allSplits: RfqShipmentSplit[];
+  error?: string;
+}
+
+export async function fetchActiveBuilderDataFromDb(rfqId: string): Promise<ActiveBuilderDbData> {
+  const store = loadLocalStore();
+  const localHeader = store.headers.find((h) => h.id === rfqId);
+  const localSkus = store.skuItems.filter((s) => s.rfq_id === rfqId);
+  const localAllSplits = store.splits.filter((sp) => sp.rfq_id === rfqId);
+  const localWarehouseSplits = localAllSplits.filter((sp) => sp.fulfillment_method === 'WAREHOUSE');
+
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      ok: true,
+      header: localHeader,
+      skuItems: localSkus,
+      warehouseSplits: localWarehouseSplits,
+      allSplits: localAllSplits,
+    };
+  }
+
+  try {
+    const [hdrRes, skuRes] = await Promise.all([
+      supabase
+        .from('rfqs')
+        .select(
+          'id,rfq_number,title,customer_name,sales_id,sales_name,assigned_sales_admin_id,cost_calc_status,assigned_at,cost_completed_at,top_days,created_at',
+        )
+        .eq('id', rfqId)
+        .limit(1),
+      supabase
+        .from('rfq_sku_items')
+        .select(
+          'id,rfq_id,sku_code,item_name,total_qty,actual_weight_kg,length_cm,width_cm,height_cm,dg_level,unit_cogs,target_margin_pct,include_ppn,pricing_mode,assigned_sales_admin_id,calc_status,created_at,updated_at',
+        )
+        .eq('rfq_id', rfqId)
+        .order('created_at', { ascending: true }),
+    ]);
+
+    if (hdrRes.error) {
+      console.error('[multiLocationRfq] fetchActiveBuilderDataFromDb rfqs error:', hdrRes.error);
+      toast.error(`Failed loading RFQ header: ${hdrRes.error.message}`);
+      return {
+        ok: false,
+        header: localHeader,
+        skuItems: localSkus,
+        warehouseSplits: localWarehouseSplits,
+        allSplits: localAllSplits,
+        error: hdrRes.error.message,
+      };
+    }
+
+    if (skuRes.error) {
+      console.error('[multiLocationRfq] fetchActiveBuilderDataFromDb rfq_sku_items error:', skuRes.error);
+      toast.error(`Failed loading SKU costs & dimensions: ${skuRes.error.message}`);
+      return {
+        ok: false,
+        header: localHeader,
+        skuItems: localSkus,
+        warehouseSplits: localWarehouseSplits,
+        allSplits: localAllSplits,
+        error: skuRes.error.message,
+      };
+    }
+
+    const r = hdrRes.data?.[0];
+    const header: MultiLocationRfqHeader | undefined = r
+      ? {
+          id: String(r.id),
+          rfq_number: String(r.rfq_number ?? r.id),
+          title: String(r.title ?? 'RFQ'),
+          customer_name: String(r.customer_name ?? ''),
+          sales_id: String(r.sales_id ?? ''),
+          sales_name: String(r.sales_name ?? ''),
+          assigned_sales_admin_id: r.assigned_sales_admin_id
+            ? String(r.assigned_sales_admin_id)
+            : null,
+          cost_calc_status:
+            r.cost_calc_status === 'IN_PROGRESS' || r.cost_calc_status === 'COMPLETED'
+              ? r.cost_calc_status
+              : 'UNASSIGNED',
+          assigned_at: r.assigned_at ? String(r.assigned_at) : null,
+          cost_completed_at: r.cost_completed_at ? String(r.cost_completed_at) : null,
+          top_days: r.top_days !== null && r.top_days !== undefined ? Number(r.top_days) : 0,
+          created_at: String(r.created_at ?? new Date().toISOString()),
+        }
+      : localHeader;
+
+    const skuItems: RfqSkuItem[] = (skuRes.data ?? []).map((s) => ({
+      id: String(s.id),
+      rfq_id: String(s.rfq_id),
+      sku_code: String(s.sku_code ?? ''),
+      item_name: String(s.item_name ?? ''),
+      total_qty: Number(s.total_qty ?? 0),
+      actual_weight_kg: Number(s.actual_weight_kg ?? 0),
+      length_cm: Number(s.length_cm ?? 0),
+      width_cm: Number(s.width_cm ?? 0),
+      height_cm: Number(s.height_cm ?? 0),
+      dg_level: ([0, 1, 2].includes(Number(s.dg_level)) ? Number(s.dg_level) : 0) as DgLevel,
+      unit_cogs: Number(s.unit_cogs ?? 0),
+      target_margin_pct: Number(s.target_margin_pct ?? 8),
+      include_ppn: s.include_ppn !== false,
+      pricing_mode: s.pricing_mode === 'BLENDED' ? 'BLENDED' : 'ITEMIZED',
+      assigned_sales_admin_id: s.assigned_sales_admin_id
+        ? String(s.assigned_sales_admin_id)
+        : null,
+      calc_status:
+        s.calc_status === 'IN_PROGRESS' || s.calc_status === 'DONE' ? s.calc_status : 'PENDING',
+      created_at: s.created_at ? String(s.created_at) : undefined,
+      updated_at: s.updated_at ? String(s.updated_at) : undefined,
+    }));
+
+    const skuIds = skuItems.map((s) => s.id);
+    let allSplits: RfqShipmentSplit[] = [];
+
+    if (skuIds.length > 0) {
+      const splitRes = await supabase
+        .from('rfq_shipment_splits')
+        .select(
+          'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+        )
+        .in('rfq_sku_item_id', skuIds)
+        .order('created_at', { ascending: true });
+
+      if (splitRes.error) {
+        console.error('[multiLocationRfq] fetchActiveBuilderDataFromDb splits error:', splitRes.error);
+        toast.error(`Failed loading warehouse splits: ${splitRes.error.message}`);
+        return {
+          ok: false,
+          header,
+          skuItems,
+          warehouseSplits: localWarehouseSplits,
+          allSplits: localAllSplits,
+          error: splitRes.error.message,
+        };
+      }
+
+      allSplits = ((splitRes.data ?? []) as Array<Record<string, unknown>>).map(mapDbSplitRow);
+    }
+
+    const warehouseSplits = allSplits.filter((sp) => sp.fulfillment_method === 'WAREHOUSE');
+
+    // Sync local store cache
+    const nextStore = loadLocalStore();
+    if (header) {
+      nextStore.headers = [header, ...nextStore.headers.filter((h) => h.id !== rfqId)];
+    }
+    if (skuItems.length > 0) {
+      nextStore.skuItems = [
+        ...nextStore.skuItems.filter((s) => s.rfq_id !== rfqId),
+        ...skuItems,
+      ];
+      nextStore.splits = [
+        ...nextStore.splits.filter((sp) => sp.rfq_id !== rfqId),
+        ...allSplits,
+      ];
+    }
+    saveLocalStore(recalculateLocalTotals(nextStore));
+
+    return {
+      ok: true,
+      header,
+      skuItems: skuItems.length > 0 ? skuItems : localSkus,
+      warehouseSplits: allSplits.length > 0 ? warehouseSplits : localWarehouseSplits,
+      allSplits: allSplits.length > 0 ? allSplits : localAllSplits,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed loading Active Quotation Builder data.';
+    console.error('[multiLocationRfq] fetchActiveBuilderDataFromDb exception:', err);
+    toast.error(msg);
+    return {
+      ok: false,
+      header: localHeader,
+      skuItems: localSkus,
+      warehouseSplits: localWarehouseSplits,
+      allSplits: localAllSplits,
+      error: msg,
+    };
   }
 }
 
@@ -2154,7 +2523,7 @@ export async function saveSplitLogisticsAndMarkSkuDone(params: {
     try {
       for (const sp of params.splits) {
         if (!UUID_RE.test(sp.id)) continue;
-        await supabase
+        const { error: spErr } = await supabase
           .from('rfq_shipment_splits')
           .update({
             courier_service: sp.courier_service,
@@ -2168,10 +2537,14 @@ export async function saveSplitLogisticsAndMarkSkuDone(params: {
             final_selling_price_total: sp.final_selling_price_total,
           })
           .eq('id', sp.id);
+        if (spErr) {
+          console.error('[multiLocationRfq] saveSplitLogisticsAndMarkSkuDone split error:', spErr);
+          toast.error(`Failed saving split courier rate: ${spErr.message}`);
+        }
       }
 
       if (UUID_RE.test(params.skuItemId)) {
-        await supabase
+        const { error: skuErr } = await supabase
           .from('rfq_sku_items')
           .update({
             target_margin_pct: params.targetMarginPct,
@@ -2181,10 +2554,14 @@ export async function saveSplitLogisticsAndMarkSkuDone(params: {
             updated_at: now,
           })
           .eq('id', params.skuItemId);
+        if (skuErr) {
+          console.error('[multiLocationRfq] saveSplitLogisticsAndMarkSkuDone sku error:', skuErr);
+          toast.error(`Failed updating SKU status: ${skuErr.message}`);
+        }
       }
 
       if (allSkusCompleted) {
-        await supabase
+        const { error: rfqErr } = await supabase
           .from('rfqs')
           .update({
             cost_calc_status: 'COMPLETED',
@@ -2192,9 +2569,15 @@ export async function saveSplitLogisticsAndMarkSkuDone(params: {
             updated_at: now,
           })
           .eq('id', params.rfqId);
+        if (rfqErr) {
+          console.error('[multiLocationRfq] saveSplitLogisticsAndMarkSkuDone rfq error:', rfqErr);
+          toast.error(`Failed completing RFQ logistics status: ${rfqErr.message}`);
+        }
       }
-    } catch {
-      // local state persisted cleanly
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed saving split logistics calculation.';
+      console.error('[multiLocationRfq] saveSplitLogisticsAndMarkSkuDone exception:', err);
+      toast.error(msg);
     }
   }
 

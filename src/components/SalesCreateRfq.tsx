@@ -60,7 +60,7 @@ interface SalesCreateRfqProps {
   existingRfqs: RFQ[];
   users: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
-  onCreateRfq: (rfq: RFQ) => Promise<void> | void;
+  onCreateRfq: (rfq: RFQ) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 const INDONESIAN_PROVINCES = [
@@ -631,7 +631,11 @@ export function SalesCreateRfq({
 
     setIsSubmitting(true);
     try {
-      await onCreateRfq(newRfq);
+      const res = await onCreateRfq(newRfq);
+      if (res && typeof res === 'object' && res.ok === false) {
+        setFormError(res.error || 'Failed to save RFQ and delivery splits to Supabase.');
+        return;
+      }
       setSuccessBanner(
         `${newRfq.rfqNumber} created and submitted (TOP ${activeTopDays} Days). Assigned Product PICs have been notified.`,
       );

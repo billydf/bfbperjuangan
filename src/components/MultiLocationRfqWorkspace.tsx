@@ -141,7 +141,8 @@ export function MultiLocationRfqWorkspace({
     setProductDrafts(next);
   }, [skuItems]);
 
-  // For Sales Admin, only consider RFQs that have at least one WAREHOUSE split (exclude all-DROPSHIP RFQs)
+  // For Sales Admin Shared-Pool: show every UNASSIGNED / IN_PROGRESS RFQ and any RFQ with pending WAREHOUSE splits.
+  // Exclude only RFQs explicitly marked COMPLETED with zero WAREHOUSE splits (e.g., all-Dropship RFQs).
   const warehouseHeaderIds = useMemo(() => {
     const ids = new Set<string>();
     for (const sp of splits) {
@@ -154,7 +155,14 @@ export function MultiLocationRfqWorkspace({
 
   const visibleHeaders = useMemo(
     () =>
-      isSalesAdmin ? headers.filter((h) => warehouseHeaderIds.has(h.id)) : headers,
+      isSalesAdmin
+        ? headers.filter(
+            (h) =>
+              h.cost_calc_status === 'UNASSIGNED' ||
+              h.cost_calc_status === 'IN_PROGRESS' ||
+              warehouseHeaderIds.has(h.id),
+          )
+        : headers,
     [headers, isSalesAdmin, warehouseHeaderIds],
   );
 
@@ -228,12 +236,19 @@ export function MultiLocationRfqWorkspace({
     await refreshWorkspace();
   };
 
-  const handleClaimRfq = async (rfqId: string) => {
-    await assignRfqToSalesAdmin({ rfqId, salesAdminId: currentUser.id });
+  const handleClaimRfq = async (rfqId: string, openBuilderAfter = true) => {
+    const res = await assignRfqToSalesAdmin({ rfqId, salesAdminId: currentUser.id });
+    if (!res.ok) {
+      setBannerMsg(res.error || 'Failed to claim RFQ in Supabase.');
+      return;
+    }
     onAssignRfq?.(rfqId, currentUser.id);
     setSelectedRfqId(rfqId);
     setBannerMsg(`Claimed RFQ into ${currentUser.name}'s Active Quotation Builder.`);
     await refreshWorkspace();
+    if (openBuilderAfter) {
+      onOpenInBuilder?.(rfqId);
+    }
   };
 
   const handleSmartAutoAssign = async (rfqId: string) => {
@@ -242,13 +257,20 @@ export function MultiLocationRfqWorkspace({
       setBannerMsg('No active Sales Admin users found for auto-assignment.');
       return;
     }
-    await assignRfqToSalesAdmin({ rfqId, salesAdminId: targetAdmin.sales_admin_id });
+    const res = await assignRfqToSalesAdmin({ rfqId, salesAdminId: targetAdmin.sales_admin_id });
+    if (!res.ok) {
+      setBannerMsg(res.error || 'Failed to auto-assign RFQ in Supabase.');
+      return;
+    }
     onAssignRfq?.(rfqId, targetAdmin.sales_admin_id);
     setSelectedRfqId(rfqId);
     setBannerMsg(
       `Smart Auto-Assigned to ${targetAdmin.sales_admin_name} (lowest warehouse load: ${targetAdmin.active_sku_load} SKUs, ${targetAdmin.active_shipment_points} locations, ${targetAdmin.active_warehouse_qty} qty).`,
     );
     await refreshWorkspace();
+    if (targetAdmin.sales_admin_id === currentUser.id) {
+      onOpenInBuilder?.(rfqId);
+    }
   };
 
   // Unassigned vs Assigned headers for Sales Admin Shared Pool (WAREHOUSE splits only)
@@ -418,8 +440,12 @@ export function MultiLocationRfqWorkspace({
                     );
                     const pricedSkus = hdrSkus.filter((s) => s.unit_cogs > 0).length;
                     return (
-                      <tr key={hdr.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                      <tr
+                        key={hdr.id}
+                        onClick={() => onOpenInBuilder?.(hdr.id)}
+                        className="hover:bg-slate-50 cursor-pointer"
+                      >
+                        <td className="py-3 px-4 font-mono font-semibold text-blue-700 tabular-nums whitespace-nowrap">
                           {hdr.rfq_number}
                         </td>
                         <td className="py-3 px-4">
@@ -449,10 +475,13 @@ export function MultiLocationRfqWorkspace({
                             {pricedSkus}/{hdrSkus.length} Ready
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                        <td
+                          className="py-3 px-4 text-right whitespace-nowrap space-x-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <button
                             type="button"
-                            onClick={() => void handleClaimRfq(hdr.id)}
+                            onClick={() => void handleClaimRfq(hdr.id, true)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                           >
                             <UserCheck className="w-3.5 h-3.5" />
@@ -966,8 +995,12 @@ export function MultiLocationRfqWorkspace({
                       hdr.cost_calc_status !== 'COMPLETED';
                     const isAssignedToMe = hdr.assigned_sales_admin_id === currentUser.id;
                     return (
-                      <tr key={hdr.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                      <tr
+                        key={hdr.id}
+                        onClick={() => onOpenInBuilder?.(hdr.id)}
+                        className="hover:bg-slate-50 cursor-pointer"
+                      >
+                        <td className="py-3 px-4 font-mono font-semibold text-blue-700 tabular-nums whitespace-nowrap">
                           {hdr.rfq_number}
                         </td>
                         <td className="py-3 px-4">
@@ -1008,11 +1041,14 @@ export function MultiLocationRfqWorkspace({
                             {hdr.cost_calc_status}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                        <td
+                          className="py-3 px-4 text-right whitespace-nowrap space-x-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           {needsReassign && (
                             <button
                               type="button"
-                              onClick={() => void handleClaimRfq(hdr.id)}
+                              onClick={() => void handleClaimRfq(hdr.id, true)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                             >
                               <UserCheck className="w-3.5 h-3.5" />

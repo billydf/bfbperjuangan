@@ -119,6 +119,8 @@ export function ProductPricingModal({
               ...sp,
               fulfillment_method: nonPhysical ? 'DROPSHIP' : sp.fulfillment_method ?? defaultMethod,
             }))
+          : item.hasMultipleLocations
+          ? []
           : [
               {
                 id: `split-${item.id}-${idx + 1}`,
@@ -142,7 +144,9 @@ export function ProductPricingModal({
               },
             ];
 
-      const allDropship = resolvedSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+      const allDropship =
+        resolvedSplits.length > 0 &&
+        resolvedSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
       const derivedShippingType: ShippingType | undefined = nonPhysical
         ? 'NON_PHYSICAL'
         : item.shippingType
@@ -171,95 +175,99 @@ export function ProductPricingModal({
 
   const [errorMsg, setErrorMsg] = useState('');
   const [isAccepting, setIsAccepting] = useState(false);
+  const [isLoadingSplits, setIsLoadingSplits] = useState(true);
 
-  // Ensure multi-location splits & dimensions from Supabase are always hydrated cleanly per SKU
+  // Ensure multi-location splits & dimensions from Supabase are always hydrated strictly by rfq_sku_item_id
   useEffect(() => {
     let active = true;
-    void fetchSplitsForRfqFromDb(rfq.id).then(({ skuItems: dbSkus, splits: dbSplits }) => {
-      if (!active || (dbSkus.length === 0 && dbSplits.length === 0)) return;
-      setItems((prev) => {
-        const matchedSkuIds = new Set<string>();
-        return prev.map((item, idx) => {
-          const nonPhysical = item.isNonPhysical || item.category === 'Cloud';
-          const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
-          const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
-          const titleNorm = item.title.trim().toLowerCase();
-          const origNorm = (item.originalItemName || '').trim().toLowerCase();
+    setIsLoadingSplits(true);
+    void fetchSplitsForRfqFromDb(rfq.id)
+      .then(({ skuItems: dbSkus, splits: dbSplits, error }) => {
+        if (!active) return;
+        if (error) {
+          setErrorMsg((prev) => prev || `Failed loading delivery splits from database: ${error}`);
+        }
+        if (dbSkus.length === 0 && dbSplits.length === 0) return;
 
-          // Priority: exact blibliSku -> item_name / originalItemName -> generated SKU code -> positional
-          const matchedSku =
-            dbSkus.find((s) => !matchedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
-            dbSkus.find(
-              (s) =>
-                !matchedSkuIds.has(s.id) &&
-                (s.item_name.trim().toLowerCase() === titleNorm ||
-                  (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
-            ) ??
-            dbSkus.find((s) => !matchedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
-            (dbSkus[idx] && !matchedSkuIds.has(dbSkus[idx].id)
-              ? dbSkus[idx]
-              : dbSkus.find((s) => !matchedSkuIds.has(s.id)));
+        setItems((prev) => {
+          const matchedSkuIds = new Set<string>();
+          return prev.map((item, idx) => {
+            const nonPhysical = item.isNonPhysical || item.category === 'Cloud';
+            const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
+            const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+            const titleNorm = item.title.trim().toLowerCase();
+            const origNorm = (item.originalItemName || '').trim().toLowerCase();
 
-          if (!matchedSku) return item;
-          matchedSkuIds.add(matchedSku.id);
-          const matchedSplits = dbSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id);
+            // Priority: exact blibliSku -> item_name / originalItemName -> generated SKU code -> positional
+            const matchedSku =
+              dbSkus.find((s) => !matchedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
+              dbSkus.find(
+                (s) =>
+                  !matchedSkuIds.has(s.id) &&
+                  (s.item_name.trim().toLowerCase() === titleNorm ||
+                    (origNorm && s.item_name.trim().toLowerCase() === origNorm)),
+              ) ??
+              dbSkus.find((s) => !matchedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
+              (dbSkus[idx] && !matchedSkuIds.has(dbSkus[idx].id)
+                ? dbSkus[idx]
+                : dbSkus.find((s) => !matchedSkuIds.has(s.id)));
 
-          const currentSplits = item.shipmentSplits ?? [];
-          const hasOnlySyntheticFallback =
-            currentSplits.length <= 1 &&
-            (currentSplits.length === 0 || currentSplits[0].id.startsWith('split-'));
-          const shouldReplaceSplits =
-            matchedSplits.length > 0 &&
-            (hasOnlySyntheticFallback || matchedSplits.length !== currentSplits.length);
+            if (!matchedSku) return item;
+            matchedSkuIds.add(matchedSku.id);
+            const matchedSplits = dbSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id);
 
-          const nextSplits = shouldReplaceSplits
-            ? matchedSplits.map((sp) => ({
-                ...sp,
-                fulfillment_method: (nonPhysical ? 'DROPSHIP' : sp.fulfillment_method) as FulfillmentMethod,
-              }))
-            : currentSplits;
-          const allDs =
-            nextSplits.length > 0 && nextSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+            const nextSplits =
+              matchedSplits.length > 0
+                ? matchedSplits.map((sp) => ({
+                    ...sp,
+                    fulfillment_method: (nonPhysical ? 'DROPSHIP' : sp.fulfillment_method) as FulfillmentMethod,
+                  }))
+                : item.shipmentSplits ?? [];
+            const allDs =
+              nextSplits.length > 0 && nextSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
 
-          return {
-            ...item,
-            lengthCm:
-              nonPhysical
-                ? 0
-                : item.lengthCm > 1 || matchedSku.length_cm <= 0
-                ? item.lengthCm
-                : matchedSku.length_cm,
-            widthCm:
-              nonPhysical
-                ? 0
-                : item.widthCm > 1 || matchedSku.width_cm <= 0
-                ? item.widthCm
-                : matchedSku.width_cm,
-            heightCm:
-              nonPhysical
-                ? 0
-                : item.heightCm > 1 || matchedSku.height_cm <= 0
-                ? item.heightCm
-                : matchedSku.height_cm,
-            weightKg:
-              nonPhysical
-                ? 0
-                : item.weightKg > 1 || matchedSku.actual_weight_kg <= 0
-                ? item.weightKg
-                : matchedSku.actual_weight_kg,
-            dgLevel: matchedSku.dg_level ?? item.dgLevel ?? 0,
-            hasMultipleLocations: nextSplits.length > 1 || Boolean(item.hasMultipleLocations),
-            shippingType: nonPhysical
-              ? 'NON_PHYSICAL'
-              : allDs
-              ? 'DIRECT_DROPSHIP'
-              : 'VIA_WAREHOUSE',
-            isDropship: allDs,
-            shipmentSplits: nextSplits,
-          };
+            return {
+              ...item,
+              lengthCm:
+                nonPhysical
+                  ? 0
+                  : item.lengthCm > 1 || matchedSku.length_cm <= 0
+                  ? item.lengthCm
+                  : matchedSku.length_cm,
+              widthCm:
+                nonPhysical
+                  ? 0
+                  : item.widthCm > 1 || matchedSku.width_cm <= 0
+                  ? item.widthCm
+                  : matchedSku.width_cm,
+              heightCm:
+                nonPhysical
+                  ? 0
+                  : item.heightCm > 1 || matchedSku.height_cm <= 0
+                  ? item.heightCm
+                  : matchedSku.height_cm,
+              weightKg:
+                nonPhysical
+                  ? 0
+                  : item.weightKg > 1 || matchedSku.actual_weight_kg <= 0
+                  ? item.weightKg
+                  : matchedSku.actual_weight_kg,
+              dgLevel: matchedSku.dg_level ?? item.dgLevel ?? 0,
+              hasMultipleLocations: nextSplits.length > 1 || Boolean(item.hasMultipleLocations),
+              shippingType: nonPhysical
+                ? 'NON_PHYSICAL'
+                : allDs
+                ? 'DIRECT_DROPSHIP'
+                : 'VIA_WAREHOUSE',
+              isDropship: allDs,
+              shipmentSplits: nextSplits,
+            };
+          });
         });
+      })
+      .finally(() => {
+        if (active) setIsLoadingSplits(false);
       });
-    });
     return () => {
       active = false;
     };
@@ -969,6 +977,16 @@ export function ProductPricingModal({
                                     )}
                                   </div>
 
+                                  {!item.isNonPhysical && isLoadingSplits && itemSplits.length === 0 && (
+                                    <div className="px-3 py-2 text-xs text-slate-500 bg-white border border-slate-200 rounded-lg">
+                                      Loading delivery split locations from Supabase...
+                                    </div>
+                                  )}
+                                  {!item.isNonPhysical && !isLoadingSplits && itemSplits.length === 0 && (
+                                    <div className="px-3 py-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg">
+                                      No delivery split locations found in database for this SKU.
+                                    </div>
+                                  )}
                                   {!item.isNonPhysical && itemSplits.length > 0 && (
                                     <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white">
                                       <table className="w-full text-left border-collapse text-xs">
@@ -990,7 +1008,7 @@ export function ProductPricingModal({
                                             return (
                                               <tr key={sp.id}>
                                                 <td className="py-2 px-3 font-medium text-slate-900 whitespace-nowrap">
-                                                  {sp.destination_city || 'Jakarta'}
+                                                  {sp.destination_city || '—'}
                                                   {sp.destination_province
                                                     ? `, ${sp.destination_province}`
                                                     : ''}

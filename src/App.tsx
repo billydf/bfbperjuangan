@@ -15,6 +15,7 @@ import { SalesRfqModal } from './components/SalesRfqModal';
 import { ExecutiveTab, ProductTab, SalesTab, Sidebar } from './components/Sidebar';
 import { SummaryMetric, SummaryWidgets } from './components/SummaryWidgets';
 import { SuperAdminConsole, SuperAdminTab } from './components/SuperAdminConsole';
+import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
 import {
   ALL_USERS,
@@ -37,7 +38,9 @@ import {
   EMPTY_WEBHOOK_SETTINGS,
   fetchAllAppData,
   fetchLatestCustomerTopDays,
+  fetchLiveUsersWithProfilesFromDb,
   fetchRfqDetailFromDb,
+  mergeProfilesIntoUsers,
   saveBrandingSettingsInDb,
   saveWebhookSettingsInDb,
   seedDatabaseWithInitialData,
@@ -145,6 +148,7 @@ export default function App() {
   const [selectedSalesAdminRequestId, setSelectedSalesAdminRequestId] = useState<string | null>(
     null,
   );
+  const [selectedBuilderRfqId, setSelectedBuilderRfqId] = useState<string | null>(null);
   const [productTab, setProductTab] = useState<ProductTab>('queue');
   const [executiveTab, setExecutiveTab] = useState<ExecutiveTab>('overview');
   const [superAdminTab, setSuperAdminTab] = useState<SuperAdminTab>('overview');
@@ -155,6 +159,26 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rfqDataVersion, setRfqDataVersion] = useState(0);
   const [sessionErrorMsg, setSessionErrorMsg] = useState('');
+
+  const refreshProfilesFromSupabase = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    if (!isSupabaseConfigured) return { ok: true };
+    const res = await fetchLiveUsersWithProfilesFromDb();
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'Failed to load live user status from public.profiles.',
+      };
+    }
+    if (res.users) {
+      setUsers(res.users);
+    } else if (res.profiles) {
+      setUsers((prev) => mergeProfilesIntoUsers(prev, res.profiles!));
+    }
+    return { ok: true };
+  }, []);
 
   const hydrateFromSupabase = useCallback(async () => {
     if (!isSupabaseConfigured) return;
@@ -186,12 +210,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void refreshProfilesFromSupabase();
     void hydrateFromSupabase();
     const unsubscribe = subscribeToDatabaseChanges(() => {
+      void refreshProfilesFromSupabase();
       void hydrateFromSupabase();
     });
     return unsubscribe;
-  }, [hydrateFromSupabase]);
+  }, [hydrateFromSupabase, refreshProfilesFromSupabase]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -451,6 +477,7 @@ export default function App() {
     setCurrentUserId(user.id);
     setSelectedRfqId(null);
     setSelectedSalesAdminRequestId(null);
+    setSelectedBuilderRfqId(null);
     setIsExportModalOpen(false);
     setSalesStatusFilter('All');
     setProductStatusFilter('All');
@@ -484,6 +511,8 @@ export default function App() {
     }
     setCurrentUserId(null);
     setSelectedRfqId(null);
+    setSelectedSalesAdminRequestId(null);
+    setSelectedBuilderRfqId(null);
     setIsExportModalOpen(false);
   };
 
@@ -516,11 +545,22 @@ export default function App() {
     setUsers((prev) =>
       isNew ? [...prev, savedUser] : prev.map((u) => (u.id === savedUser.id ? savedUser : u)),
     );
-    void upsertUserInDb(savedUser);
+    void upsertUserInDb(savedUser, { isNew });
   };
 
-  const handleToggleUserActive = async (targetUser: AppUser, nextIsActive: boolean) => {
+  const handleToggleUserActive = async (
+    targetUser: AppUser,
+    nextIsActive: boolean,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const result = await updateUserProfileActiveStatusInDb(targetUser, nextIsActive);
+    if (!result.ok) {
+      return {
+        ok: false,
+        error:
+          result.error ||
+          'Failed to update user active status in Supabase (public.profiles).',
+      };
+    }
     setUsers((prev) =>
       prev.map((u) =>
         u.id === targetUser.id || u.email.toLowerCase() === targetUser.email.toLowerCase()
@@ -533,6 +573,7 @@ export default function App() {
           : u,
       ),
     );
+    return { ok: true };
   };
 
   const handleSaveWebhookSettings = async (
@@ -576,7 +617,7 @@ export default function App() {
         ...u,
         assignedCategories: nextCats,
       };
-      void upsertUserInDb(nextUser);
+      void upsertUserInDb(nextUser, { isNew: false });
       return nextUser;
     });
     setUsers(updatedUsersList);
@@ -616,7 +657,9 @@ export default function App() {
     [customers],
   );
 
-  const handleCreateRfq = async (newRfq: RFQ): Promise<void> => {
+  const handleCreateRfq = async (
+    newRfq: RFQ,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const authoritativeTopDays = resolveRfqTopDays(newRfq);
     const normalizedRfq: RFQ = {
       ...newRfq,
@@ -627,9 +670,17 @@ export default function App() {
       })),
     };
 
-    setRfqs((prev) => [normalizedRfq, ...prev]);
-    await upsertRfqAndItemsInDb(normalizedRfq, { includeTopDays: true });
+    const dbRes = await upsertRfqAndItemsInDb(normalizedRfq, { includeTopDays: true });
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error: dbRes.error || 'Failed to save RFQ to database.',
+      };
+    }
+
     const syncedMultiLoc = await syncCreatedRfqToMultiLoc(normalizedRfq);
+    let finalRfqToStore = normalizedRfq;
+
     if (syncedMultiLoc.skus.length > 0 && syncedMultiLoc.splits.length > 0) {
       const usedSkuIds = new Set<string>();
       const hydratedItems = normalizedRfq.items.map((item, idx) => {
@@ -654,21 +705,32 @@ export default function App() {
         const itemSplits = syncedMultiLoc.splits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id);
         return itemSplits.length > 0 ? { ...item, shipmentSplits: itemSplits } : item;
       });
-      setRfqs((prev) =>
-        prev.map((r) => (r.id === normalizedRfq.id ? { ...r, items: hydratedItems } : r)),
-      );
+      finalRfqToStore = { ...normalizedRfq, items: hydratedItems };
     }
+
+    setRfqs((prev) => [
+      finalRfqToStore,
+      ...prev.filter((r) => r.id !== finalRfqToStore.id),
+    ]);
+
+    if (!syncedMultiLoc.ok) {
+      return {
+        ok: false,
+        error: syncedMultiLoc.error || 'Failed to save multi-location delivery splits to database.',
+      };
+    }
+
     setRfqDataVersion((v) => v + 1);
     await sendTeamsNotification({
       event: 'RFQ_CREATED',
       webhooks: webhookSettings,
-      rfq: normalizedRfq,
+      rfq: finalRfqToStore,
       users,
       categoryConfigs,
     });
 
     const recipientIds = new Set<string>();
-    for (const item of normalizedRfq.items) {
+    for (const item of finalRfqToStore.items) {
       for (const pic of getPicRecipientsForCategory(item.category, users)) {
         recipientIds.add(pic.id);
       }
@@ -678,10 +740,10 @@ export default function App() {
     const alerts: AppNotification[] = Array.from(recipientIds).map((uid, idx) => ({
       id: `notif-${Date.now()}-${idx}`,
       recipientUserId: uid,
-      rfqId: normalizedRfq.id,
-      rfqNumber: normalizedRfq.rfqNumber,
+      rfqId: finalRfqToStore.id,
+      rfqNumber: finalRfqToStore.rfqNumber,
       title: 'New Incoming RFQ',
-      message: `${normalizedRfq.salesName} (${normalizedRfq.salesSector}) submitted "${normalizedRfq.title}" for ${normalizedRfq.customerName}.`,
+      message: `${finalRfqToStore.salesName} (${finalRfqToStore.salesSector}) submitted "${finalRfqToStore.title}" for ${finalRfqToStore.customerName}.`,
       createdAt: now,
       read: false,
       type: 'new_rfq',
@@ -689,6 +751,7 @@ export default function App() {
 
     pushNotifications(alerts);
     setSalesTab('ongoing');
+    return { ok: true };
   };
 
   // 24-Hour Post-Creation Edit Sync & Re-routing Handler
@@ -967,10 +1030,23 @@ export default function App() {
         ? 'Priced / On Process'
         : derivedStatus;
 
+    const hasWarehouseSplit = finalItems.some(
+      (item) =>
+        !item.isNonPhysical &&
+        (item.shipmentSplits ?? []).some((sp) => sp.fulfillment_method !== 'DROPSHIP'),
+    );
+    const nextCostCalcStatus =
+      hasWarehouseSplit || needsShippingCalc
+        ? target.assignedSalesAdminId
+          ? ('IN_PROGRESS' as const)
+          : ('UNASSIGNED' as const)
+        : ('COMPLETED' as const);
+
     const updatedRfq: RFQ = {
       ...target,
       status: nextStatus,
       needsShippingCalc,
+      costCalcStatus: nextCostCalcStatus,
       acceptedAt: target.acceptedAt ?? now,
       acceptedBy: target.acceptedBy ?? currentUser.name,
       acceptedByPicIds: nextAccepted,
@@ -981,10 +1057,8 @@ export default function App() {
     };
 
     setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
-    await Promise.all([
-      upsertRfqAndItemsInDb(updatedRfq),
-      syncProductPricingToMultiLoc(updatedRfq, finalItems),
-    ]);
+    await upsertRfqAndItemsInDb(updatedRfq);
+    await syncProductPricingToMultiLoc(updatedRfq, finalItems);
     setRfqDataVersion((v) => v + 1);
     void notifyTeamsProductPriced({
       webhooks: webhookSettings,
@@ -1174,8 +1248,8 @@ export default function App() {
     }
   };
 
-  const handleAssignSharedPoolRfq = (rfqId: string, salesAdminId: string) => {
-    const target = rfqs.find((r) => r.id === rfqId);
+  const handleAssignSharedPoolRfq = async (rfqId: string, salesAdminId: string) => {
+    const target = rfqs.find((r) => r.id === rfqId) ?? (await fetchRfqDetailFromDb(rfqId));
     const targetAdmin = users.find((u) => u.id === salesAdminId);
     if (!target || !targetAdmin) return;
 
@@ -1249,18 +1323,28 @@ export default function App() {
     const updatedRfq: RFQ = {
       ...target,
       status: 'Quotation In Progress',
+      assignedSalesAdminId: targetAdmin.id,
+      costCalcStatus: 'IN_PROGRESS',
+      assignedAt: target.assignedAt ?? now,
       quotationRequests: nextReqs,
       updatedAt: now,
     };
 
-    setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
+    setRfqs((prev) =>
+      prev.some((r) => r.id === rfqId)
+        ? prev.map((r) => (r.id === rfqId ? updatedRfq : r))
+        : [updatedRfq, ...prev],
+    );
     if (currentUser && targetAdmin.id === currentUser.id) {
+      setSelectedBuilderRfqId(rfqId);
       setSelectedSalesAdminRequestId(resolvedReqId);
     }
-    void upsertRfqAndItemsInDb(updatedRfq);
+    await upsertRfqAndItemsInDb(updatedRfq);
   };
 
   const handleOpenSharedPoolRfqInBuilder = (rfqId: string) => {
+    setSelectedBuilderRfqId(rfqId);
+    setSalesAdminTab('builder');
     const target = rfqs.find((r) => r.id === rfqId);
     if (target) {
       const req =
@@ -1272,12 +1356,14 @@ export default function App() {
         ) ?? (target.quotationRequests ?? []).find((q) => q.status !== 'Completed');
       if (req) {
         setSelectedSalesAdminRequestId(req.id);
-      } else if (currentUser) {
-        handleAssignSharedPoolRfq(rfqId, currentUser.id);
+      } else {
+        setSelectedSalesAdminRequestId(`pool-req-${rfqId}`);
       }
       handleEnsureRfqDetail(target.id, target);
+    } else {
+      setSelectedSalesAdminRequestId(`pool-req-${rfqId}`);
+      handleEnsureRfqDetail(rfqId);
     }
-    setSalesAdminTab('builder');
   };
 
   const handleAcceptQuotationRequest = (rfqId: string, requestId: string) => {
@@ -1340,10 +1426,54 @@ export default function App() {
   }): { rfq: RFQ; batch: QuotationBatch } | null => {
     if (!currentUser) return null;
     const target = rfqs.find((r) => r.id === payload.rfqId);
-    const targetReq = target?.quotationRequests?.find((q) => q.id === payload.requestId);
-    if (!target || !targetReq) return null;
+    if (!target) return null;
 
     const now = new Date().toISOString();
+    const existingReq = target.quotationRequests?.find((q) => q.id === payload.requestId);
+    const isSyntheticPoolReq = !existingReq && payload.requestId.startsWith('pool-req-');
+
+    const fallbackBatchNum =
+      (target.quotations?.length ?? 0) +
+      (target.quotationRequests ?? []).filter((q) => q.status !== 'Completed').length +
+      1;
+    const targetReq: QuotationRequest | undefined = existingReq
+      ? existingReq
+      : isSyntheticPoolReq
+      ? {
+          id: payload.requestId,
+          rfqId: target.id,
+          quotationNumber: generateBatchQuotationNumber(target.rfqNumber, fallbackBatchNum),
+          batchNumber: fallbackBatchNum,
+          assignmentMode: 'DIRECT',
+          assignedSalesAdminId: currentUser.id,
+          assignedSalesAdminName: currentUser.name,
+          claimedBySalesAdminId: currentUser.id,
+          claimedBySalesAdminName: currentUser.name,
+          status: 'Quotation In Progress',
+          createdAt: target.assignedAt ?? now,
+          acceptedAt: target.assignedAt ?? now,
+          requestedBySalesId: target.salesId,
+          requestedBySalesName: target.salesName,
+          itemIds: payload.updatedItems.map((i) => i.id),
+          itemConfigs: payload.updatedItems.map((item) => {
+            const marginPct =
+              item.requestedMarginPercent ??
+              item.markupPercent ??
+              getMinMarginPercent(item.category);
+            return {
+              itemId: item.id,
+              requestedMarginPercent: marginPct,
+              targetMarginAmountIdr: Math.round((item.cogsIdr || 0) * (marginPct / 100)),
+              salesNote: item.salesNotes || item.salesAdminRequestNote || '',
+            };
+          }),
+          includeTaxPpn: payload.includeTaxPpn,
+          needsShippingCalc: true,
+        }
+      : undefined;
+
+    if (!targetReq) return null;
+
     const batchItems = payload.updatedItems.filter((i) => targetReq.itemIds.includes(i.id));
     const validDates = batchItems
       .map((i) => i.priceValidUntil)
@@ -1377,17 +1507,28 @@ export default function App() {
       requestId: targetReq.id,
     };
 
-    const nextReqs = (target.quotationRequests ?? []).map((q) =>
-      q.id === payload.requestId
-        ? {
-            ...q,
+    const nextReqs = existingReq
+      ? (target.quotationRequests ?? []).map((q) =>
+          q.id === payload.requestId
+            ? {
+                ...q,
+                status: 'Completed' as const,
+                claimedBySalesAdminId: currentUser.id,
+                claimedBySalesAdminName: currentUser.name,
+                completedAt: now,
+              }
+            : q,
+        )
+      : [
+          ...(target.quotationRequests ?? []),
+          {
+            ...targetReq,
             status: 'Completed' as const,
             claimedBySalesAdminId: currentUser.id,
             claimedBySalesAdminName: currentUser.name,
             completedAt: now,
-          }
-        : q,
-    );
+          },
+        ];
 
     const updatedRfq: RFQ = {
       ...target,
@@ -1396,6 +1537,8 @@ export default function App() {
       otherCostIdr: payload.otherCostIdr,
       otherCostDescription: payload.otherCostDescription,
       needsShippingCalc: false,
+      costCalcStatus: 'COMPLETED',
+      costCompletedAt: now,
       quotationGeneratedAt: target.quotationGeneratedAt ?? now,
       quotationRequests: nextReqs,
       quotations: [...target.quotations, newBatch],
@@ -1404,6 +1547,9 @@ export default function App() {
     };
 
     setRfqs((prev) => prev.map((r) => (r.id === payload.rfqId ? updatedRfq : r)));
+    if (selectedBuilderRfqId === payload.rfqId) {
+      setSelectedBuilderRfqId(null);
+    }
     void upsertRfqAndItemsInDb(updatedRfq);
     void notifyTeamsQuotationPublished({
       webhooks: webhookSettings,
@@ -2072,35 +2218,41 @@ export default function App() {
 
   if (isActivationRoute) {
     return (
-      <ActivateAccountPage
-        users={users}
-        onActivatedLogin={(activatedUser) => {
-          setUsers((prev) => {
-            const exists = prev.some((u) => u.id === activatedUser.id);
-            return exists
-              ? prev.map((u) => (u.id === activatedUser.id ? activatedUser : u))
-              : [...prev, activatedUser];
-          });
-          window.history.replaceState({}, '', '/');
-          setIsActivationRoute(false);
-          handleLogin(activatedUser);
-        }}
-        onBackToLogin={() => {
-          window.history.replaceState({}, '', '/');
-          setIsActivationRoute(false);
-        }}
-      />
+      <>
+        <ActivateAccountPage
+          users={users}
+          onActivatedLogin={(activatedUser) => {
+            setUsers((prev) => {
+              const exists = prev.some((u) => u.id === activatedUser.id);
+              return exists
+                ? prev.map((u) => (u.id === activatedUser.id ? activatedUser : u))
+                : [...prev, activatedUser];
+            });
+            window.history.replaceState({}, '', '/');
+            setIsActivationRoute(false);
+            handleLogin(activatedUser);
+          }}
+          onBackToLogin={() => {
+            window.history.replaceState({}, '', '/');
+            setIsActivationRoute(false);
+          }}
+        />
+        <ToastContainer />
+      </>
     );
   }
 
   if (!currentUser) {
     return (
-      <LoginPage
-        users={users}
-        externalError={sessionErrorMsg}
-        onClearExternalError={() => setSessionErrorMsg('')}
-        onLogin={handleLogin}
-      />
+      <>
+        <LoginPage
+          users={users}
+          externalError={sessionErrorMsg}
+          onClearExternalError={() => setSessionErrorMsg('')}
+          onLogin={handleLogin}
+        />
+        <ToastContainer />
+      </>
     );
   }
 
@@ -2343,6 +2495,7 @@ export default function App() {
         onSelectExecutiveTab={setExecutiveTab}
         onSelectSuperAdminTab={setSuperAdminTab}
         onSwitchUser={handleLogin}
+        onRefreshProfiles={refreshProfilesFromSupabase}
         onLogout={handleLogout}
         onResetData={handleResetDemoData}
         mobileOpen={mobileSidebarOpen}
@@ -2469,15 +2622,20 @@ export default function App() {
               customers={customers}
               activeTab={salesAdminTab}
               selectedRequestId={selectedSalesAdminRequestId}
+              selectedRfqId={selectedBuilderRfqId}
               onSelectRequestId={(reqId) => {
                 setSelectedSalesAdminRequestId(reqId);
                 if (reqId) {
                   const matched = rfqs.find((r) =>
                     (r.quotationRequests ?? []).some((q) => q.id === reqId),
                   );
-                  if (matched) handleEnsureRfqDetail(matched.id, matched);
+                  if (matched) {
+                    setSelectedBuilderRfqId(matched.id);
+                    handleEnsureRfqDetail(matched.id, matched);
+                  }
                 }
               }}
+              onSelectRfqId={setSelectedBuilderRfqId}
               onChangeTab={setSalesAdminTab}
               onAcceptRequest={handleAcceptQuotationRequest}
               onPublishQuotation={handlePublishQuotationFromAdmin}
@@ -2600,7 +2758,7 @@ export default function App() {
               onSelectRfq={handleOpenRfqDetail}
               onSaveUser={handleSaveUser}
               onToggleUserActive={handleToggleUserActive}
-              onRefreshProfiles={hydrateFromSupabase}
+              onRefreshProfiles={refreshProfilesFromSupabase}
               onSaveCategory={handleSaveCategory}
               onOpenExport={() => setIsExportModalOpen(true)}
             />
@@ -2660,6 +2818,7 @@ export default function App() {
           onClose={() => setIsExportModalOpen(false)}
         />
       )}
+      <ToastContainer />
     </div>
   );
 }

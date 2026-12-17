@@ -3,6 +3,7 @@ import {
   AppUser,
   BrandingSettingKey,
   BrandingSettings,
+  CostCalcStatus,
   Customer,
   DgLevel,
   ItemPricingStatus,
@@ -23,6 +24,7 @@ import {
 } from '../types/rfq';
 import { calculateCofPercent, isUserActive, UnifiedStatusFilter } from '../utils/formatters';
 import { isSupabaseConfigured, supabase } from './supabase';
+import { toast } from './toast';
 
 // Selective column lists to minimize Supabase free-tier egress (avoid select('*') on list views)
 export const LEGACY_RFQ_SUMMARY_COLUMNS = [
@@ -59,6 +61,10 @@ export const RFQ_SUMMARY_COLUMNS = [
   'other_cost_idr',
   'other_cost_description',
   'needs_shipping_calc',
+  'assigned_sales_admin_id',
+  'cost_calc_status',
+  'assigned_at',
+  'cost_completed_at',
 ].join(',');
 
 export const LEGACY_RFQ_ITEM_SUMMARY_COLUMNS = [
@@ -461,6 +467,10 @@ interface DbRfq {
   sales_sector: string;
   status: string;
   assigned_sales_admin?: string | null;
+  assigned_sales_admin_id?: string | null;
+  cost_calc_status?: string | null;
+  assigned_at?: string | null;
+  cost_completed_at?: string | null;
   include_tax_ppn?: boolean | null;
   ppn_rate?: number | null;
   ppn_amount?: number | null;
@@ -929,6 +939,15 @@ function mapDbRfqToRfq(
     includeTaxPpn: row.include_tax_ppn ?? true,
     quotationRequests,
     quotations,
+    assignedSalesAdminId: row.assigned_sales_admin_id ?? null,
+    costCalcStatus:
+      row.cost_calc_status === 'UNASSIGNED' ||
+      row.cost_calc_status === 'IN_PROGRESS' ||
+      row.cost_calc_status === 'COMPLETED'
+        ? (row.cost_calc_status as CostCalcStatus)
+        : undefined,
+    assignedAt: row.assigned_at ?? null,
+    costCompletedAt: row.cost_completed_at ?? null,
     referenceImageName: row.reference_image_name ?? undefined,
     referenceImageUrl: row.reference_image_url ?? undefined,
     items: syncedItems,
@@ -954,22 +973,20 @@ async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
   if (!isSupabaseConfigured || !supabase || rfqs.length === 0) return rfqs;
   try {
     const rfqIds = rfqs.map((r) => r.id);
-    const [skuRes, splitRes] = await Promise.all([
-      supabase
-        .from('rfq_sku_items')
-        .select('id,rfq_id,sku_code,item_name,unit_cogs,actual_weight_kg,length_cm,width_cm,height_cm,dg_level')
-        .in('rfq_id', rfqIds)
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('rfq_shipment_splits')
-        .select(
-          'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
-        )
-        .in('rfq_id', rfqIds)
-        .order('created_at', { ascending: true }),
-    ]);
+    const skuRes = await supabase
+      .from('rfq_sku_items')
+      .select(
+        'id,rfq_id,sku_code,item_name,unit_cogs,actual_weight_kg,length_cm,width_cm,height_cm,dg_level',
+      )
+      .in('rfq_id', rfqIds)
+      .order('created_at', { ascending: true });
 
-    if (skuRes.error || splitRes.error) return rfqs;
+    if (skuRes.error) {
+      console.error('[supabaseData] attachShipmentSplitsToRfqs rfq_sku_items error:', skuRes.error);
+      toast.error(`Failed loading SKU metadata: ${skuRes.error.message}`);
+      return rfqs;
+    }
+
     const skus = (skuRes.data ?? []) as Array<{
       id: string;
       rfq_id: string;
@@ -982,8 +999,25 @@ async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
       height_cm?: number;
       dg_level?: number;
     }>;
+    if (skus.length === 0) return rfqs;
+
+    // Query rfq_shipment_splits strictly by rfq_sku_item_id (always returning ALL array rows)
+    const skuIds = skus.map((s) => s.id);
+    const splitRes = await supabase
+      .from('rfq_shipment_splits')
+      .select(
+        'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+      )
+      .in('rfq_sku_item_id', skuIds)
+      .order('created_at', { ascending: true });
+
+    if (splitRes.error) {
+      console.error('[supabaseData] attachShipmentSplitsToRfqs rfq_shipment_splits error:', splitRes.error);
+      toast.error(`Failed loading delivery splits: ${splitRes.error.message}`);
+      return rfqs;
+    }
+
     const rawSplits = (splitRes.data ?? []) as Array<Record<string, unknown>>;
-    if (skus.length === 0 && rawSplits.length === 0) return rfqs;
 
     const splitsBySkuId = new Map<string, RfqShipmentSplit[]>();
     for (const sp of rawSplits) {
@@ -1072,7 +1106,10 @@ async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
 
       return { ...rfq, items: nextItems };
     });
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unexpected error loading shipment splits';
+    console.error('[supabaseData] attachShipmentSplitsToRfqs exception:', err);
+    toast.error(msg);
     return rfqs;
   }
 }
@@ -1142,9 +1179,9 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       return res;
     };
 
-    const [usersRes, profilesList, catsRes, rfqsRes, settingsRes, customerBundle] = await Promise.all([
+    const [usersRes, profilesRes, catsRes, rfqsRes, settingsRes, customerBundle] = await Promise.all([
       selectUsersWithFallback(),
-      fetchProfilesFromDb(),
+      fetchProfilesWithStatusFromDb(),
       supabase
         .from('product_categories')
         .select('id,name,product_group,sector_access,restricted_sector')
@@ -1156,6 +1193,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
 
     const firstError =
       usersRes.error ||
+      (profilesRes.ok ? null : { message: profilesRes.error || 'Failed to load profiles.' }) ||
       catsRes.error ||
       rfqsRes.error ||
       settingsRes.error;
@@ -1167,6 +1205,8 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
         error: firstError.message,
       };
     }
+
+    const profilesList = profilesRes.profiles;
 
     const rfqRows = (rfqsRes.data ?? []) as unknown as DbRfq[];
     const rfqIds = rfqRows.map((r) => r.id);
@@ -1209,31 +1249,8 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       itemRows = sortDbRfqItems((itemsRes.data ?? []) as unknown as DbRfqItem[]);
     }
 
-    const profileById = new Map<string, DbProfile>();
-    const profileByEmail = new Map<string, DbProfile>();
-    for (const p of profilesList) {
-      if (p.id) profileById.set(String(p.id), p);
-      if (p.email) profileByEmail.set(p.email.trim().toLowerCase(), p);
-    }
-
-    const mappedUsers: AppUser[] = ((usersRes.data ?? []) as DbAppUser[]).map((raw) => {
-      const base = mapDbUserToAppUser(raw);
-      const matchedProfile =
-        profileById.get(base.id) ?? profileByEmail.get(base.email.trim().toLowerCase());
-      if (!matchedProfile) return base;
-      const isActive = matchedProfile.is_active !== false;
-      const nextStatus: UserStatus = isActive
-        ? base.status === 'Pending Activation'
-          ? 'Pending Activation'
-          : 'Active'
-        : 'Deactivated';
-      return {
-        ...base,
-        isActive,
-        deactivatedAt: matchedProfile.deactivated_at ?? null,
-        status: nextStatus,
-      };
-    });
+    const baseMappedUsers: AppUser[] = ((usersRes.data ?? []) as DbAppUser[]).map(mapDbUserToAppUser);
+    const mappedUsers: AppUser[] = mergeProfilesIntoUsers(baseMappedUsers, profilesList);
     const mappedCats = ((catsRes.data ?? []) as DbProductCategory[]).map(mapDbCategoryToConfig);
 
     const userLookupByEmail = new Map(mappedUsers.map((u) => [u.email.toLowerCase(), u]));
@@ -1564,16 +1581,122 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
 // === PROFILES (SOFT DELETE / USER DEACTIVATION) ===
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function fetchProfilesFromDb(): Promise<DbProfile[]> {
-  if (!isSupabaseConfigured || !supabase) return [];
+export function mergeProfilesIntoUsers(
+  usersList: AppUser[],
+  profilesList: DbProfile[],
+): AppUser[] {
+  const profileById = new Map<string, DbProfile>();
+  const profileByEmail = new Map<string, DbProfile>();
+  for (const p of profilesList) {
+    if (p.id) profileById.set(String(p.id).trim().toLowerCase(), p);
+    if (p.email) profileByEmail.set(p.email.trim().toLowerCase(), p);
+  }
+
+  return usersList.map((base) => {
+    const matchedProfile =
+      profileById.get(String(base.id).trim().toLowerCase()) ??
+      profileByEmail.get(base.email.trim().toLowerCase());
+    if (!matchedProfile) return base;
+    const isActive = matchedProfile.is_active !== false;
+    const nextStatus: UserStatus = isActive
+      ? base.status === 'Pending Activation'
+        ? 'Pending Activation'
+        : 'Active'
+      : 'Deactivated';
+    return {
+      ...base,
+      isActive,
+      deactivatedAt: matchedProfile.deactivated_at ?? null,
+      status: nextStatus,
+    };
+  });
+}
+
+export async function fetchProfilesWithStatusFromDb(): Promise<{
+  ok: boolean;
+  profiles: DbProfile[];
+  error?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, profiles: [], error: 'Supabase is not configured.' };
+  }
   try {
     const { data, error } = await supabase
       .from('profiles')
       .select('id,email,is_active,deactivated_at');
-    if (error || !data) return [];
-    return data as DbProfile[];
-  } catch {
-    return [];
+    if (error) {
+      return { ok: false, profiles: [], error: error.message };
+    }
+    return { ok: true, profiles: (data ?? []) as DbProfile[] };
+  } catch (err) {
+    return {
+      ok: false,
+      profiles: [],
+      error: err instanceof Error ? err.message : 'Failed to fetch profiles.',
+    };
+  }
+}
+
+export async function fetchProfilesFromDb(): Promise<DbProfile[]> {
+  const res = await fetchProfilesWithStatusFromDb();
+  return res.ok ? res.profiles : [];
+}
+
+export async function fetchLiveUsersWithProfilesFromDb(): Promise<{
+  ok: boolean;
+  users?: AppUser[];
+  profiles?: DbProfile[];
+  error?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const selectUsers = async () => {
+      const fullCols =
+        'id,name,email,phone,password,role,title,sector,product_group,department,manager_id,assigned_categories,managed_sectors,managed_groups,status';
+      const res = await supabase!.from('app_users').select(fullCols).order('name', { ascending: true });
+      if (res.error && /phone/i.test(res.error.message)) {
+        return supabase!
+          .from('app_users')
+          .select(
+            'id,name,email,password,role,title,sector,product_group,department,manager_id,assigned_categories,managed_sectors,managed_groups,status',
+          )
+          .order('name', { ascending: true });
+      }
+      return res;
+    };
+
+    const [usersRes, profilesRes] = await Promise.all([
+      selectUsers(),
+      fetchProfilesWithStatusFromDb(),
+    ]);
+
+    if (!profilesRes.ok) {
+      return {
+        ok: false,
+        error: profilesRes.error || 'Failed to load live statuses from public.profiles.',
+      };
+    }
+
+    if (usersRes.error) {
+      return {
+        ok: true,
+        profiles: profilesRes.profiles,
+      };
+    }
+
+    const baseUsers = ((usersRes.data ?? []) as DbAppUser[]).map(mapDbUserToAppUser);
+    return {
+      ok: true,
+      users: mergeProfilesIntoUsers(baseUsers, profilesRes.profiles),
+      profiles: profilesRes.profiles,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to hydrate live user profiles.',
+    };
   }
 }
 
@@ -1597,16 +1720,7 @@ export async function checkProfileIsActive(
       }
     }
 
-    if (cleanId && UUID_REGEX.test(cleanId)) {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id,email,is_active')
-        .eq('id', cleanId)
-        .maybeSingle();
-      if (!error && data) {
-        return data.is_active !== false;
-      }
-    } else if (cleanId) {
+    if (cleanId) {
       const { data, error } = await supabase
         .from('profiles')
         .select('id,email,is_active')
@@ -1633,66 +1747,86 @@ export async function updateUserProfileActiveStatusInDb(
 
   try {
     const emailLower = user.email.trim().toLowerCase();
-    const patch = {
-      is_active: isActive,
-      deactivated_at: deactivatedAt,
-    };
+    const patch = isActive
+      ? { is_active: true, deactivated_at: null }
+      : { is_active: false, deactivated_at: deactivatedAt };
 
-    // 1) Try updating existing profile row by email (works for both UUID and text id schemas)
-    const { data: emailUpdated, error: emailUpdateErr } = await supabase
-      .from('profiles')
-      .update(patch)
-      .ilike('email', emailLower)
-      .select('id');
+    let persisted = false;
+    let persistedDeactivatedAt: string | null = deactivatedAt;
 
-    let persisted = !emailUpdateErr && Array.isArray(emailUpdated) && emailUpdated.length > 0;
-
-    // 2) Try updating by id if email didn't match a row
-    if (!persisted && user.id) {
-      const { data: idUpdated, error: idUpdateErr } = await supabase
+    // 1) Directly execute UPDATE on public.profiles matched by id
+    if (user.id) {
+      const { data: idRows, error: idUpdateErr } = await supabase
         .from('profiles')
         .update(patch)
         .eq('id', user.id)
-        .select('id');
-      persisted = !idUpdateErr && Array.isArray(idUpdated) && idUpdated.length > 0;
+        .select('id,email,is_active,deactivated_at');
+
+      if (idUpdateErr) {
+        const isUuidSyntaxMismatch =
+          !UUID_REGEX.test(user.id) &&
+          /invalid input syntax for type uuid/i.test(idUpdateErr.message);
+        if (!isUuidSyntaxMismatch) {
+          return { ok: false, deactivatedAt, error: idUpdateErr.message };
+        }
+      } else if (Array.isArray(idRows) && idRows.length > 0) {
+        persisted = true;
+        persistedDeactivatedAt = idRows[0].deactivated_at ?? deactivatedAt;
+      }
     }
 
-    // 3) If no profile row existed yet, insert/upsert cleanly
-    if (!persisted) {
-      const candidateId = UUID_REGEX.test(user.id)
-        ? user.id
-        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : user.id;
-
-      const { error: upsertErr } = await supabase
+    // 2) If no profile row matched user.id (or profiles.id is an Auth UUID), match by email
+    if (!persisted && emailLower) {
+      const { data: emailRows, error: emailUpdateErr } = await supabase
         .from('profiles')
-        .upsert(
-          {
-            id: UUID_REGEX.test(user.id) ? user.id : candidateId,
-            email: emailLower,
-            is_active: isActive,
-            deactivated_at: deactivatedAt,
-          },
-          { onConflict: 'email' },
-        );
+        .update(patch)
+        .ilike('email', emailLower)
+        .select('id,email,is_active,deactivated_at');
 
-      if (upsertErr) {
-        // Fallback if profiles.id accepts text id
-        const retry = await supabase
-          .from('profiles')
-          .upsert(
-            {
-              id: user.id,
+      if (emailUpdateErr) {
+        return { ok: false, deactivatedAt, error: emailUpdateErr.message };
+      }
+      if (Array.isArray(emailRows) && emailRows.length > 0) {
+        persisted = true;
+        persistedDeactivatedAt = emailRows[0].deactivated_at ?? deactivatedAt;
+      }
+    }
+
+    // 3) Only if no profile row exists yet in public.profiles, insert a new row
+    if (!persisted) {
+      const { data: insertedRows, error: insertErr } = await supabase
+        .from('profiles')
+        .insert({
+          id: user.id,
+          email: emailLower,
+          is_active: isActive,
+          deactivated_at: deactivatedAt,
+        })
+        .select('id,is_active,deactivated_at');
+
+      if (insertErr) {
+        const isUuidSyntaxMismatch =
+          !UUID_REGEX.test(user.id) &&
+          /invalid input syntax for type uuid/i.test(insertErr.message);
+        if (isUuidSyntaxMismatch && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+          const retry = await supabase
+            .from('profiles')
+            .insert({
+              id: crypto.randomUUID(),
               email: emailLower,
               is_active: isActive,
               deactivated_at: deactivatedAt,
-            },
-            { onConflict: 'id' },
-          );
-        if (retry.error) {
-          return { ok: false, deactivatedAt, error: retry.error.message };
+            })
+            .select('id,is_active,deactivated_at');
+          if (retry.error) {
+            return { ok: false, deactivatedAt, error: retry.error.message };
+          }
+          persistedDeactivatedAt = retry.data?.[0]?.deactivated_at ?? deactivatedAt;
+        } else {
+          return { ok: false, deactivatedAt, error: insertErr.message };
         }
+      } else if (Array.isArray(insertedRows) && insertedRows.length > 0) {
+        persistedDeactivatedAt = insertedRows[0].deactivated_at ?? deactivatedAt;
       }
     }
 
@@ -1706,25 +1840,63 @@ export async function updateUserProfileActiveStatusInDb(
       // Ignore if app_users status check constraint hasn't been migrated
     }
 
-    return { ok: true, deactivatedAt };
+    return { ok: true, deactivatedAt: persistedDeactivatedAt };
   } catch (err) {
     return {
       ok: false,
       deactivatedAt,
-      error: err instanceof Error ? err.message : 'Failed to update profile status.',
+      error: err instanceof Error ? err.message : 'Failed to update profile status in public.profiles.',
     };
   }
 }
 
-export async function upsertUserInDb(user: AppUser): Promise<void> {
+async function ensureNewUserProfileExistsInDb(user: AppUser): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    const emailLower = user.email.trim().toLowerCase();
+    const { data: existing } = await supabase
+      .from('profiles')
+      .select('id')
+      .or(`id.eq.${user.id},email.eq.${emailLower}`)
+      .limit(1);
+    if (existing && existing.length > 0) {
+      // Never overwrite existing records in public.profiles
+      return;
+    }
+    const { error: insertErr } = await supabase.from('profiles').insert({
+      id: user.id,
+      email: emailLower,
+      is_active: true,
+      deactivated_at: null,
+    });
+    if (
+      insertErr &&
+      !UUID_REGEX.test(user.id) &&
+      /invalid input syntax for type uuid/i.test(insertErr.message) &&
+      typeof crypto !== 'undefined' &&
+      typeof crypto.randomUUID === 'function'
+    ) {
+      await supabase.from('profiles').insert({
+        id: crypto.randomUUID(),
+        email: emailLower,
+        is_active: true,
+        deactivated_at: null,
+      });
+    }
+  } catch {
+    // Non-blocking for new-user profile bootstrap
+  }
+}
+
+export async function upsertUserInDb(
+  user: AppUser,
+  options?: { isNew?: boolean },
+): Promise<void> {
   if (!supabase) return;
   try {
     const dbUser = mapAppUserToDbUser(user);
-    if (dbUser.status === 'Deactivated') {
-      dbUser.status = 'Active';
-    }
     let payload: Record<string, unknown> = { ...dbUser };
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
       const { error } = await supabase.from('app_users').upsert(payload, { onConflict: 'id' });
       if (!error) break;
       const missingCol = extractMissingColumn(error.message, Object.keys(payload));
@@ -1739,11 +1911,18 @@ export async function upsertUserInDb(user: AppUser): Promise<void> {
         payload = legacyUser;
         continue;
       }
+      if (payload.status === 'Deactivated' && /status|check constraint/i.test(error.message)) {
+        // Legacy app_users check constraint fallback; public.profiles remains source of truth
+        payload = { ...payload, status: 'Active' };
+        continue;
+      }
       break;
     }
 
-    // Keep profiles synced
-    await updateUserProfileActiveStatusInDb(user, isUserActive(user));
+    // Only create a profile row for newly invited users; NEVER overwrite existing public.profiles.is_active
+    if (options?.isNew) {
+      await ensureNewUserProfileExistsInDb(user);
+    }
   } catch {
     // Non-blocking fallback
   }
@@ -1915,14 +2094,16 @@ async function upsertWithSurgicalColumnFallback(
   table: 'rfqs' | 'rfq_items',
   initialRows: Record<string, unknown>[],
   legacyFallback: (rows: Record<string, unknown>[], includeAccepted: boolean) => Record<string, unknown>[],
-): Promise<void> {
-  if (!supabase || initialRows.length === 0) return;
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || initialRows.length === 0) return { ok: true };
 
   let currentRows = initialRows.map((r) => ({ ...r }));
+  let lastError = '';
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const { error } = await supabase.from(table).upsert(currentRows, { onConflict: 'id' });
-    if (!error) return;
+    if (!error) return { ok: true };
 
+    lastError = error.message;
     const candidateKeys = Object.keys(currentRows[0] ?? {});
     const missingCol = extractMissingColumn(error.message, candidateKeys);
     if (missingCol) {
@@ -1938,14 +2119,19 @@ async function upsertWithSurgicalColumnFallback(
       const retry = await supabase
         .from(table)
         .upsert(legacyFallback(currentRows, true), { onConflict: 'id' });
-      if (retry.error && /accepted_at|accepted_by/i.test(retry.error.message)) {
-        await supabase
+      if (!retry.error) return { ok: true };
+      lastError = retry.error.message;
+      if (/accepted_at|accepted_by/i.test(retry.error.message)) {
+        const retryOlder = await supabase
           .from(table)
           .upsert(legacyFallback(currentRows, false), { onConflict: 'id' });
+        if (!retryOlder.error) return { ok: true };
+        lastError = retryOlder.error.message;
       }
     }
-    return;
+    return { ok: false, error: lastError };
   }
+  return { ok: false, error: lastError || `Failed to save ${table}` };
 }
 
 async function updateExistingRfqWithoutTopDays(
@@ -1989,6 +2175,7 @@ async function updateExistingRfqWithoutTopDays(
         return !retryOlder.error && Array.isArray(retryOlder.data) && retryOlder.data.length > 0;
       }
     }
+    console.error('[supabaseData] updateExistingRfqWithoutTopDays error:', error);
     return false;
   }
   return false;
@@ -1997,56 +2184,80 @@ async function updateExistingRfqWithoutTopDays(
 export async function upsertRfqAndItemsInDb(
   rfq: RFQ,
   options?: { includeTopDays?: boolean },
-): Promise<void> {
-  if (!supabase) return;
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: true };
   try {
     if (options?.includeTopDays) {
       const dbRfq = mapRfqToDbRfq(rfq, { includeTopDays: true });
-      await upsertWithSurgicalColumnFallback(
+      const rfqRes = await upsertWithSurgicalColumnFallback(
         'rfqs',
         [dbRfq],
         (rows, includeAccepted) =>
           rows.map((r) => stripLegacyRfqColumns(r as unknown as DbRfq, includeAccepted)),
       );
+      if (!rfqRes.ok) {
+        console.error('[supabaseData] upsertRfqAndItemsInDb rfqs error:', rfqRes.error);
+        toast.error(`Failed saving RFQ header: ${rfqRes.error}`);
+        return rfqRes;
+      }
     } else {
       const updatePayload = mapRfqToDbRfq(rfq, { includeTopDays: false });
       const updatedExisting = await updateExistingRfqWithoutTopDays(rfq.id, updatePayload);
       if (!updatedExisting) {
         const insertPayload = mapRfqToDbRfq(rfq, { includeTopDays: true });
-        await upsertWithSurgicalColumnFallback(
+        const rfqRes = await upsertWithSurgicalColumnFallback(
           'rfqs',
           [insertPayload],
           (rows, includeAccepted) =>
             rows.map((r) => stripLegacyRfqColumns(r as unknown as DbRfq, includeAccepted)),
         );
+        if (!rfqRes.ok) {
+          console.error('[supabaseData] upsertRfqAndItemsInDb rfqs fallback error:', rfqRes.error);
+          toast.error(`Failed saving RFQ header: ${rfqRes.error}`);
+          return rfqRes;
+        }
       }
     }
 
     const dbItems = rfq.items.map((item) => mapRfqItemToDbItem(rfq.id, item, rfq.topDays));
     if (dbItems.length > 0) {
-      await upsertWithSurgicalColumnFallback(
+      const itemsRes = await upsertWithSurgicalColumnFallback(
         'rfq_items',
         dbItems as unknown as Record<string, unknown>[],
         (rows, includeAccepted) =>
           rows.map((i) => stripLegacyItemColumns(i as unknown as DbRfqItem, includeAccepted)),
       );
+      if (!itemsRes.ok) {
+        console.error('[supabaseData] upsertRfqAndItemsInDb rfq_items error:', itemsRes.error);
+        toast.error(`Failed saving RFQ line items: ${itemsRes.error}`);
+        return itemsRes;
+      }
     }
     // Remove orphaned items if items were dropped
-    const { data: existingRows } = await supabase
+    const { data: existingRows, error: existingErr } = await supabase
       .from('rfq_items')
       .select('id')
       .eq('rfq_id', rfq.id);
-    if (existingRows && existingRows.length > 0) {
+    if (existingErr) {
+      console.error('[supabaseData] upsertRfqAndItemsInDb fetch existing items error:', existingErr);
+    } else if (existingRows && existingRows.length > 0) {
       const keptIds = new Set(rfq.items.map((i) => i.id));
       const toDelete = existingRows
         .map((r: { id: string }) => r.id)
         .filter((id: string) => !keptIds.has(id));
       if (toDelete.length > 0) {
-        await supabase.from('rfq_items').delete().in('id', toDelete);
+        const { error: delErr } = await supabase.from('rfq_items').delete().in('id', toDelete);
+        if (delErr) {
+          console.error('[supabaseData] upsertRfqAndItemsInDb delete orphaned items error:', delErr);
+        }
       }
     }
-  } catch {
-    // Non-blocking fallback
+    return { ok: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unexpected database error saving RFQ.';
+    console.error('[supabaseData] upsertRfqAndItemsInDb exception:', err);
+    toast.error(message);
+    return { ok: false, error: message };
   }
 }
 
@@ -2124,8 +2335,28 @@ export async function seedDatabaseWithInitialData(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
   try {
-    const dbUsers = params.users.map((u) =>
-      mapAppUserToDbUser({ ...u, password: u.password || DEFAULT_USER_PASSWORD, status: 'Active' }),
+    // Preserve live deactivation status from public.profiles so seeding never resets deactivated users
+    const profilesRes = await fetchProfilesWithStatusFromDb();
+    const mergedSeedUsers = profilesRes.ok
+      ? mergeProfilesIntoUsers(
+          params.users.map((u) => ({
+            ...u,
+            password: u.password || DEFAULT_USER_PASSWORD,
+            status: u.status ?? 'Active',
+          })),
+          profilesRes.profiles,
+        )
+      : params.users.map((u) => ({
+          ...u,
+          password: u.password || DEFAULT_USER_PASSWORD,
+          status: u.status ?? 'Active',
+        }));
+
+    const dbUsers = mergedSeedUsers.map((u) =>
+      mapAppUserToDbUser({
+        ...u,
+        status: u.status ?? 'Active',
+      }),
     );
     const dbCats = params.categories.map(mapConfigToDbCategory);
     const dbCustomers = params.customers.map(mapCustomerToDbCustomer);
@@ -2140,6 +2371,14 @@ export async function seedDatabaseWithInitialData(params: {
     if (uErr && /department|manager_id|phone/i.test(uErr.message)) {
       const legacyUsers = dbUsers.map(({ department: _d, manager_id: _m, phone: _p, ...rest }) => rest);
       const retry = await supabase.from('app_users').upsert(legacyUsers, { onConflict: 'id' });
+      uErr = retry.error;
+    }
+    if (uErr && /status|check constraint/i.test(uErr.message)) {
+      const fallbackUsers = dbUsers.map((u) => ({
+        ...u,
+        status: u.status === 'Deactivated' ? 'Active' : u.status,
+      }));
+      const retry = await supabase.from('app_users').upsert(fallbackUsers, { onConflict: 'id' });
       uErr = retry.error;
     }
     if (uErr) return { ok: false, error: uErr.message };
