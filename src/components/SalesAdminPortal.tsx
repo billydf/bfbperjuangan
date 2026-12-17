@@ -1805,12 +1805,12 @@ export function SalesAdminPortal({
   });
 
   const normalizedOtherCostIdr = Math.max(0, Math.round(otherCostIdr || 0));
-  const combinedSubtotalExclPpn =
-    itemsSellingSubtotal + totalShippingCost + normalizedOtherCostIdr;
+  const combinedSubtotalExclPpn = itemsSellingSubtotal;
   const normalizedPpnRate = Number.isFinite(ppnRate) ? Math.max(0, ppnRate) : 0;
   const includeTaxPpn = normalizedPpnRate > 0;
   const ppnAmount = Math.round(combinedSubtotalExclPpn * (normalizedPpnRate / 100));
-  const grandTotalInclPpn = combinedSubtotalExclPpn + ppnAmount;
+  const grandTotalInclPpn =
+    combinedSubtotalExclPpn + ppnAmount + totalShippingCost + normalizedOtherCostIdr;
 
   const buildUpdatedItemsFromDraft = (overrideItems?: RfqItem[]): RfqItem[] => {
     if (!activeBuilderTarget?.rfq) return [];
@@ -1976,9 +1976,9 @@ export function SalesAdminPortal({
           : 0
         : normalizedPpnRate;
     const effIncludePpn = effPpnRate > 0;
-    const effSubtotal = itemsSellSum + shipSum + effectiveOtherCost;
+    const effSubtotal = itemsSellSum;
     const effPpn = Math.round(effSubtotal * (effPpnRate / 100));
-    const effTotal = effSubtotal + effPpn;
+    const effTotal = effSubtotal + effPpn + shipSum + effectiveOtherCost;
 
     const result = onPublishQuotation({
       rfqId: rfq.id,
@@ -3143,14 +3143,22 @@ export function SalesAdminPortal({
 
               <div className="lg:col-span-6 min-w-0 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
                 <div className="space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2 text-slate-600">
-                    <span>Subtotal Items (Incl. Margin + CoF)</span>
-                    <span className="font-sans font-medium text-slate-900 tabular-nums shrink-0">
-                      {formatIdr(itemsSellingSubtotal)}
+                  <div className="flex items-center justify-between gap-2 text-slate-700 font-medium">
+                    <span>Product Subtotal (Excl. PPN)</span>
+                    <span className="font-sans font-semibold text-slate-900 tabular-nums shrink-0">
+                      {formatIdr(combinedSubtotalExclPpn)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-slate-600">
-                    <span>Total Shipping Cost</span>
+                    <span>
+                      PPN ({normalizedPpnRate}%{normalizedPpnRate === 0 ? ' — Tax-Exempt' : ' of Product Subtotal'})
+                    </span>
+                    <span className="font-sans font-semibold text-slate-900 tabular-nums shrink-0">
+                      {formatIdr(ppnAmount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600">
+                    <span>Ongkos Kirim (Incl. 1.1% Freight VAT)</span>
                     <span className="font-sans font-medium text-slate-900 tabular-nums shrink-0">
                       {totalShippingCost > 0
                         ? formatIdr(totalShippingCost)
@@ -3170,23 +3178,9 @@ export function SalesAdminPortal({
                       </span>
                     </div>
                   )}
-                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-slate-700 font-medium">
-                    <span>Total Subtotal (Exclude PPN)</span>
-                    <span className="font-sans font-semibold text-slate-900 tabular-nums shrink-0">
-                      {formatIdr(combinedSubtotalExclPpn)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-slate-600">
-                    <span>
-                      PPN ({normalizedPpnRate}%{normalizedPpnRate === 0 ? ' — Tax-Exempt' : ''})
-                    </span>
-                    <span className="font-sans font-semibold text-slate-900 tabular-nums shrink-0">
-                      {formatIdr(ppnAmount)}
-                    </span>
-                  </div>
                   <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900">
-                      Grand Total Quotation (Include PPN)
+                      Grand Total Quotation
                     </span>
                     <span className="text-xl font-sans font-bold text-blue-700 tabular-nums shrink-0">
                       {formatIdr(grandTotalInclPpn)}

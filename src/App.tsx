@@ -1665,10 +1665,10 @@ export default function App() {
         const marginTotalIdr =
           extraMeta?.marginTotalIdr ??
           batchItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
-        const subtotalIdr = itemsSubtotal + shippingTotalIdr + otherCostIdr;
+        const subtotalIdr = itemsSubtotal;
         const ppnRate = includeTaxPpn ? 11 : 0;
         const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
-        const totalIdr = subtotalIdr + ppnIdr;
+        const totalIdr = subtotalIdr + ppnIdr + shippingTotalIdr + otherCostIdr;
 
         const newBatch: QuotationBatch = {
           id: `quo-${Date.now()}`,
@@ -1754,10 +1754,10 @@ export default function App() {
           const marginTotalIdr =
             extraMeta?.marginTotalIdr ??
             batchItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
-          const subtotalIdr = itemsSubtotal + shippingTotalIdr + otherCostIdr;
+          const subtotalIdr = itemsSubtotal;
           const ppnRate = includeTaxPpn ? (b.ppnRate && b.ppnRate > 0 ? b.ppnRate : 11) : 0;
           const ppnIdr = includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
-          const totalIdr = subtotalIdr + ppnIdr;
+          const totalIdr = subtotalIdr + ppnIdr + shippingTotalIdr + otherCostIdr;
           return {
             ...b,
             includeTaxPpn,
@@ -1849,10 +1849,10 @@ export default function App() {
       const otherCostIdr = Math.max(0, Math.round(b.otherCostIdr ?? target.otherCostIdr ?? 0));
       const cofTotalIdr = batchItems.reduce((sum, i) => sum + (i.cofAmountIdr || 0), 0);
       const marginTotalIdr = batchItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
-      const subtotalIdr = itemsSubtotal + shippingTotalIdr + otherCostIdr;
+      const subtotalIdr = itemsSubtotal;
       const ppnRate = b.includeTaxPpn ? b.ppnRate ?? 11 : 0;
       const ppnIdr = Math.round(subtotalIdr * (ppnRate / 100));
-      const totalIdr = subtotalIdr + ppnIdr;
+      const totalIdr = subtotalIdr + ppnIdr + shippingTotalIdr + otherCostIdr;
       return {
         ...b,
         shippingTotalIdr,

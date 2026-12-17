@@ -245,11 +245,11 @@ export function SalesRfqModal({
     }
 
     const otherCost = Math.max(0, Math.round(rfq.otherCostIdr || 0));
-    const subtotalExclPpn = itemsSell + totalShip + otherCost;
+    const subtotalExclPpn = itemsSell;
     const includePpn = latestBatch?.includeTaxPpn ?? rfq.includeTaxPpn ?? true;
     const ppnRate = includePpn ? latestBatch?.ppnRate ?? 11 : 0;
     const ppnAmount = Math.round(subtotalExclPpn * (ppnRate / 100));
-    const grandTotal = subtotalExclPpn + ppnAmount;
+    const grandTotal = subtotalExclPpn + ppnAmount + totalShip + otherCost;
 
     return {
       itemsSell,

@@ -244,9 +244,9 @@ export function QuotationPreviewModal({
     }
 
     const normalizedOtherCost = Math.max(0, Math.round(otherCostIdr || 0));
-    const subtotalExclPpn = itemsSellingSubtotal + totalShipping + normalizedOtherCost;
+    const subtotalExclPpn = itemsSellingSubtotal;
     const ppnAmount = includePpn ? Math.round(subtotalExclPpn * (activePpnRate / 100)) : 0;
-    const grandTotal = subtotalExclPpn + ppnAmount;
+    const grandTotal = subtotalExclPpn + ppnAmount + totalShipping + normalizedOtherCost;
 
     return {
       itemsSellingSubtotal,
@@ -887,7 +887,7 @@ export function QuotationPreviewModal({
                   <p>1. All prices quoted in Indonesian Rupiah (IDR).</p>
                   <p>
                     {activePpnRate > 0
-                      ? `2. Line prices exclude PPN; ${activePpnRate}% PPN is applied to the subtotal.`
+                      ? `2. Product prices exclude PPN; ${activePpnRate}% PPN is applied strictly to the Product Subtotal (Ongkos Kirim already includes 1.1% Freight VAT).`
                       : '2. Prices exclude PPN (0% PPN / Tax-Exempt status applies as detailed above).'}
                   </p>
                   <p>3. Terms of Payment: TOP {effectiveTopDays} Days from invoice receipt.</p>
@@ -927,14 +927,24 @@ export function QuotationPreviewModal({
                 </div>
 
                 <div className="w-full lg:w-96 border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50 min-w-0">
-                  <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>Items Subtotal (Excl. PPN)</span>
-                    <span className="font-medium text-slate-900 tabular-nums">
-                      {formatIdr(financials.itemsSellingSubtotal)}
+                  <div className="flex items-center justify-between text-xs text-slate-700 font-medium">
+                    <span>Product Subtotal (Excl. PPN)</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      {formatIdr(financials.subtotalExclPpn)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>Shipping / Freight</span>
+                    <span>
+                      {activePpnRate > 0
+                        ? `PPN (${activePpnRate}% of Product Subtotal)`
+                        : 'PPN (0% - Tax Exempt)'}
+                    </span>
+                    <span className="font-medium text-slate-900 tabular-nums">
+                      {formatIdr(financials.ppnAmount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>Ongkos Kirim (Incl. 1.1% Freight VAT)</span>
                     <span className="font-medium text-slate-900 tabular-nums">
                       {financials.totalShipping > 0
                         ? formatIdr(financials.totalShipping)
@@ -954,22 +964,8 @@ export function QuotationPreviewModal({
                       </span>
                     </div>
                   )}
-                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs text-slate-700 font-medium">
-                    <span>Total Subtotal (Exclude PPN)</span>
-                    <span className="font-semibold text-slate-900 tabular-nums">
-                      {formatIdr(financials.subtotalExclPpn)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>
-                      {activePpnRate > 0 ? `PPN (${activePpnRate}%)` : 'PPN (0% - Tax Exempt)'}
-                    </span>
-                    <span className="font-medium text-slate-900 tabular-nums">
-                      {formatIdr(financials.ppnAmount)}
-                    </span>
-                  </div>
                   <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-slate-900">
-                    <span>Grand Total (Include PPN)</span>
+                    <span>Grand Total</span>
                     <span className="text-blue-700 tabular-nums">
                       {formatIdr(financials.grandTotal)}
                     </span>

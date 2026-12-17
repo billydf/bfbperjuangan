@@ -523,19 +523,22 @@ export async function downloadQuotationPdf(
     Math.round(batch.shippingTotalIdr ?? computedShippingTotal),
   );
   const effectiveSubtotal =
-    batch.subtotal_excl_ppn ??
-    batch.subtotalIdr ??
-    computedItemsSubtotalExclPpn + effectiveShipping + effectiveOtherCost;
+    computedItemsSubtotalExclPpn > 0
+      ? computedItemsSubtotalExclPpn
+      : Math.max(0, Math.round(batch.subtotal_excl_ppn ?? batch.subtotalIdr ?? 0));
   const effectivePpn =
-    batch.ppn_amount ??
-    batch.ppnIdr ??
-    Math.round(effectiveSubtotal * (activePpnRate / 100));
+    activePpnRate > 0 ? Math.round(effectiveSubtotal * (activePpnRate / 100)) : 0;
   const effectiveTotal =
-    batch.grand_total_incl_ppn ?? batch.totalIdr ?? effectiveSubtotal + effectivePpn;
+    effectiveSubtotal + effectivePpn + effectiveShipping + effectiveOtherCost;
 
   const totalsRows: Array<[string, string]> = [];
+  totalsRows.push(['Subtotal (Excl. PPN)', formatDotsIdr(effectiveSubtotal)]);
+  totalsRows.push([
+    activePpnRate > 0 ? `PPN (${activePpnRate}%)` : 'PPN (0% - Bebas Pajak)',
+    formatDotsIdr(effectivePpn),
+  ]);
   if (effectiveShipping > 0) {
-    totalsRows.push(['Ongkos Kirim', formatDotsIdr(effectiveShipping)]);
+    totalsRows.push(['Ongkos Kirim (Incl. PPN 1.1%)', formatDotsIdr(effectiveShipping)]);
   }
   if (effectiveOtherCost > 0) {
     totalsRows.push([
@@ -543,11 +546,6 @@ export async function downloadQuotationPdf(
       formatDotsIdr(effectiveOtherCost),
     ]);
   }
-  totalsRows.push(['Subtotal', formatDotsIdr(effectiveSubtotal)]);
-  totalsRows.push([
-    activePpnRate > 0 ? `PPN (${activePpnRate}%)` : 'PPN (0% - Bebas Pajak)',
-    formatDotsIdr(effectivePpn),
-  ]);
   totalsRows.push(['Grand Total', formatDotsIdr(effectiveTotal)]);
 
   const estimatedTotalsHeight = totalsRows.length * 7 + 4;
