@@ -11,6 +11,8 @@ import {
   getMinMarginPercent,
   getTodayIsoDate,
   isItemDropshipOrNonPhysical,
+  roundMarginPercent,
+  stepMarginPercent,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 
@@ -139,7 +141,7 @@ export function QuotationPreviewModal({
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== itemId) return item;
-        const safeMarkup = Number.isFinite(markupPct) ? Math.max(0, markupPct) : 0;
+        const safeMarkup = Number.isFinite(markupPct) ? roundMarginPercent(markupPct) : 0;
         const cofPct = calculateCofPercent(effectiveTopDays, item.category);
         const shipCost = isItemDropshipOrNonPhysical(item)
           ? 0
@@ -567,9 +569,22 @@ export function QuotationPreviewModal({
                             <div className="text-xs text-slate-500">Margin %</div>
                             <input
                               type="number"
-                              step="0.5"
+                              min={0}
+                              step="0.1"
                               disabled={!isChecked}
                               value={item.markupPercent ?? minMargin}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  handleMarkupChange(
+                                    item.id,
+                                    stepMarginPercent(
+                                      item.markupPercent ?? minMargin,
+                                      e.key === 'ArrowUp' ? 0.1 : -0.1,
+                                    ),
+                                  );
+                                }
+                              }}
                               onChange={(e) =>
                                 handleMarkupChange(item.id, Number.parseFloat(e.target.value))
                               }
@@ -806,8 +821,21 @@ export function QuotationPreviewModal({
                           <td className="py-3 px-3 text-right no-print">
                             <input
                               type="number"
-                              step="0.5"
+                              min={0}
+                              step="0.1"
                               value={marginPct}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  handleMarkupChange(
+                                    item.id,
+                                    stepMarginPercent(
+                                      marginPct,
+                                      e.key === 'ArrowUp' ? 0.1 : -0.1,
+                                    ),
+                                  );
+                                }
+                              }}
                               onChange={(e) =>
                                 handleMarkupChange(item.id, Number.parseFloat(e.target.value))
                               }

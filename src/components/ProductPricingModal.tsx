@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   Clock,
+  MapPin,
   Paperclip,
   Send,
   Trash2,
@@ -10,7 +11,19 @@ import {
   X,
 } from 'lucide-react';
 import { INITIAL_CUSTOMERS } from '../data/seedData';
-import { AppUser, Customer, ItemPricingStatus, RFQ, RfqAttachment, RfqItem, ShippingType } from '../types/rfq';
+import { getLocalSkuItemsForRfq, getLocalSplitsForRfq } from '../lib/multiLocationRfq';
+import {
+  AppUser,
+  Customer,
+  DgLevel,
+  FulfillmentMethod,
+  ItemPricingStatus,
+  RFQ,
+  RfqAttachment,
+  RfqItem,
+  RfqShipmentSplit,
+  ShippingType,
+} from '../types/rfq';
 import {
   calculateCofPercent,
   computeLinePricing,
@@ -54,29 +67,87 @@ export function ProductPricingModal({
       ? Number(matchedCustomer.topDays)
       : 0;
 
-  const [items, setItems] = useState<RfqItem[]>(() =>
-    rfq.items.map((item) => {
+  const [items, setItems] = useState<RfqItem[]>(() => {
+    const localSkus = getLocalSkuItemsForRfq(rfq.id);
+    const localSplits = getLocalSplitsForRfq(rfq.id);
+
+    return rfq.items.map((item, idx) => {
       const isCloud = item.category === 'Cloud';
       const nonPhysical = item.isNonPhysical || isCloud;
+      const defaultMethod: FulfillmentMethod =
+        nonPhysical || item.shippingType === 'DIRECT_DROPSHIP' ? 'DROPSHIP' : 'WAREHOUSE';
+
+      const skuIdGuess = `sku-${item.id}`;
+      const matchedSku = localSkus.find(
+        (s) =>
+          s.id === skuIdGuess ||
+          (item.blibliSku && s.sku_code.toLowerCase() === item.blibliSku.toLowerCase()) ||
+          s.item_name.trim().toLowerCase() === item.title.trim().toLowerCase(),
+      );
+      const matchedLocalSplits = matchedSku
+        ? localSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id)
+        : localSplits.filter((sp) => sp.rfq_sku_item_id === skuIdGuess);
+
+      const resolvedSplits: RfqShipmentSplit[] =
+        item.shipmentSplits && item.shipmentSplits.length > 0
+          ? item.shipmentSplits.map((sp) => ({
+              ...sp,
+              fulfillment_method: nonPhysical ? 'DROPSHIP' : sp.fulfillment_method ?? defaultMethod,
+            }))
+          : matchedLocalSplits.length > 0
+          ? matchedLocalSplits.map((sp) => ({
+              ...sp,
+              fulfillment_method: nonPhysical ? 'DROPSHIP' : sp.fulfillment_method ?? defaultMethod,
+            }))
+          : [
+              {
+                id: `split-${item.id}-${idx + 1}`,
+                rfq_sku_item_id: matchedSku?.id ?? skuIdGuess,
+                rfq_id: rfq.id,
+                destination_province: '',
+                destination_city: 'Jakarta',
+                postal_code: '',
+                delivery_address: rfq.customerAddress || '',
+                split_qty: Math.max(1, item.quantity || 1),
+                fulfillment_method: defaultMethod,
+                courier_service: null,
+                base_rate_per_kg: 0,
+                corporate_discount_pct: 0,
+                use_insurance: false,
+                wooden_packing: false,
+                require_physical_pod: false,
+                net_logistics_cost: 0,
+                final_selling_price_unit: 0,
+                final_selling_price_total: 0,
+              },
+            ];
+
+      const allDropship = resolvedSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+      const derivedShippingType: ShippingType | undefined = nonPhysical
+        ? 'NON_PHYSICAL'
+        : item.shippingType
+        ? item.shippingType
+        : allDropship
+        ? 'DIRECT_DROPSHIP'
+        : 'VIA_WAREHOUSE';
+
       return {
         ...item,
         originalItemName: item.originalItemName || item.title,
         isNonPhysical: nonPhysical,
-        isDropship: Boolean(item.isDropship || item.shippingType === 'DIRECT_DROPSHIP'),
+        isDropship: Boolean(item.isDropship || derivedShippingType === 'DIRECT_DROPSHIP'),
         supplierCbd: Boolean(item.supplierCbd),
-        shippingType: nonPhysical
-          ? ('NON_PHYSICAL' as ShippingType)
-          : item.shippingType && item.shippingType !== 'NON_PHYSICAL'
-          ? item.shippingType
-          : undefined,
+        shippingType: derivedShippingType,
         lengthCm: nonPhysical ? 0 : item.lengthCm ?? 1,
         widthCm: nonPhysical ? 0 : item.widthCm ?? 1,
         heightCm: nonPhysical ? 0 : item.heightCm ?? 1,
         weightKg: nonPhysical ? 0 : item.weightKg ?? 1,
+        dgLevel: item.dgLevel ?? matchedSku?.dg_level ?? 0,
         priceValidUntil: item.priceValidUntil || defaultValidity,
+        shipmentSplits: resolvedSplits,
       };
-    }),
-  );
+    });
+  });
 
   const [errorMsg, setErrorMsg] = useState('');
   const [isAccepting, setIsAccepting] = useState(false);
@@ -107,18 +178,75 @@ export function ProductPricingModal({
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== itemId) return item;
+        const nextSplits = (item.shipmentSplits ?? []).map((sp) => ({
+          ...sp,
+          fulfillment_method: (checked ? 'DROPSHIP' : sp.fulfillment_method) as FulfillmentMethod,
+          courier_service: checked ? null : sp.courier_service,
+          net_logistics_cost: checked ? 0 : sp.net_logistics_cost,
+        }));
         return {
           ...item,
           isNonPhysical: checked,
           shippingType: checked
             ? 'NON_PHYSICAL'
-            : item.shippingType && item.shippingType !== 'NON_PHYSICAL'
-            ? item.shippingType
-            : undefined,
+            : nextSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP')
+            ? 'DIRECT_DROPSHIP'
+            : 'VIA_WAREHOUSE',
           lengthCm: checked ? 0 : item.lengthCm || 1,
           widthCm: checked ? 0 : item.widthCm || 1,
           heightCm: checked ? 0 : item.heightCm || 1,
           weightKg: checked ? 0 : item.weightKg || 1,
+          shipmentSplits: nextSplits,
+        };
+      }),
+    );
+  };
+
+  const handleSetAllSplitsMethod = (itemId: string, method: FulfillmentMethod) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const nextSplits = (item.shipmentSplits ?? []).map((sp) => ({
+          ...sp,
+          fulfillment_method: method,
+          courier_service: method === 'DROPSHIP' ? null : sp.courier_service,
+          net_logistics_cost: method === 'DROPSHIP' ? 0 : sp.net_logistics_cost,
+        }));
+        return {
+          ...item,
+          shippingType: method === 'DROPSHIP' ? 'DIRECT_DROPSHIP' : 'VIA_WAREHOUSE',
+          isDropship: method === 'DROPSHIP',
+          shipmentSplits: nextSplits,
+        };
+      }),
+    );
+  };
+
+  const handleSetSingleSplitMethod = (
+    itemId: string,
+    splitId: string,
+    method: FulfillmentMethod,
+  ) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const nextSplits = (item.shipmentSplits ?? []).map((sp) =>
+          sp.id === splitId
+            ? {
+                ...sp,
+                fulfillment_method: method,
+                courier_service: method === 'DROPSHIP' ? null : sp.courier_service,
+                net_logistics_cost: method === 'DROPSHIP' ? 0 : sp.net_logistics_cost,
+              }
+            : sp,
+        );
+        const allDropship =
+          nextSplits.length > 0 && nextSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+        return {
+          ...item,
+          shippingType: allDropship ? 'DIRECT_DROPSHIP' : 'VIA_WAREHOUSE',
+          isDropship: allDropship,
+          shipmentSplits: nextSplits,
         };
       }),
     );
@@ -218,9 +346,22 @@ export function ProductPricingModal({
         };
       }
 
+      const itemSplits = (item.shipmentSplits ?? []).map((sp) => ({
+        ...sp,
+        fulfillment_method: (item.isNonPhysical
+          ? 'DROPSHIP'
+          : sp.fulfillment_method ?? 'WAREHOUSE') as FulfillmentMethod,
+        courier_service:
+          item.isNonPhysical || sp.fulfillment_method === 'DROPSHIP' ? null : sp.courier_service,
+        net_logistics_cost:
+          item.isNonPhysical || sp.fulfillment_method === 'DROPSHIP' ? 0 : sp.net_logistics_cost,
+      }));
+      const allSplitsDropship =
+        itemSplits.length > 0 && itemSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+
       const effectiveShippingType: ShippingType = item.isNonPhysical
         ? 'NON_PHYSICAL'
-        : item.shippingType === 'DIRECT_DROPSHIP'
+        : allSplitsDropship
         ? 'DIRECT_DROPSHIP'
         : 'VIA_WAREHOUSE';
 
@@ -250,6 +391,7 @@ export function ProductPricingModal({
         originalItemName: item.originalItemName || item.title,
         shippingType: effectiveShippingType,
         isDropship,
+        shipmentSplits: itemSplits,
         pricingStatus: nextPricingStatus,
         isPriced: true,
         pricedByPicName: currentUser.name,
@@ -660,88 +802,147 @@ export function ProductPricingModal({
                             </div>
                           </div>
 
-                          {/* Mandatory Dropship vs. Warehouse Shipping Mode */}
-                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-slate-800">
-                                Fulfillment &amp; Shipping Mode{' '}
-                                {!item.isNonPhysical && <span className="text-rose-600">*</span>}
-                              </span>
-                              {item.isNonPhysical && (
-                                <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-white text-slate-700 border-slate-300">
-                                  Non-Physical (No Shipping)
-                                </span>
-                              )}
-                            </div>
+                          {/* Per-Location Dropship Checklist & Warehouse Routing */}
+                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
+                            {(() => {
+                              const itemSplits = item.shipmentSplits ?? [];
+                              const dropshipCount = itemSplits.filter(
+                                (sp) => sp.fulfillment_method === 'DROPSHIP',
+                              ).length;
+                              const warehouseCount = itemSplits.length - dropshipCount;
+                              const allDropship =
+                                itemSplits.length > 0 && dropshipCount === itemSplits.length;
+                              return (
+                                <>
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                                        <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                                        <span>
+                                          Per-Location Fulfillment &amp; Dropship Routing{' '}
+                                          {!item.isNonPhysical && (
+                                            <span className="text-rose-600">*</span>
+                                          )}
+                                        </span>
+                                      </span>
+                                      <p className="text-[11px] text-slate-500 mt-0.5">
+                                        Locations marked <strong>Dropship</strong> lock logistics at Rp 0 &amp; are excluded from Sales Admin. Locations marked <strong>Via Warehouse</strong> are queued to Sales Admin.
+                                      </p>
+                                    </div>
+                                    {item.isNonPhysical ? (
+                                      <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-white text-slate-700 border-slate-300">
+                                        Non-Physical (No Shipping)
+                                      </span>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-900 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={allDropship}
+                                            onChange={(e) =>
+                                              handleSetAllSplitsMethod(
+                                                item.id,
+                                                e.target.checked ? 'DROPSHIP' : 'WAREHOUSE',
+                                              )
+                                            }
+                                            className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-600"
+                                          />
+                                          <span>All Locations Dropship</span>
+                                        </label>
+                                        <span className="text-[11px] font-medium px-2 py-1 rounded bg-white border border-slate-200 text-slate-700 tabular-nums">
+                                          {warehouseCount} Warehouse · {dropshipCount} Dropship
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              <label
-                                className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-xs transition-colors ${
-                                  item.isNonPhysical
-                                    ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                                    : item.shippingType === 'DIRECT_DROPSHIP'
-                                    ? 'bg-emerald-50/70 border-emerald-300 text-slate-900 cursor-pointer'
-                                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 cursor-pointer'
-                                }`}
-                              >
-                                <input
-                                  type="radio"
-                                  name={`shipping-type-${item.id}`}
-                                  disabled={item.isNonPhysical}
-                                  checked={
-                                    !item.isNonPhysical &&
-                                    item.shippingType === 'DIRECT_DROPSHIP'
-                                  }
-                                  onChange={() =>
-                                    handleFieldChange(item.id, 'shippingType', 'DIRECT_DROPSHIP')
-                                  }
-                                  className="mt-0.5 text-blue-600 focus:ring-blue-600 disabled:opacity-50"
-                                />
-                                <div>
-                                  <div className="font-semibold">
-                                    Direct Dropship (Shipping Included)
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 mt-0.5">
-                                    Ships straight from vendor to customer; Sales Admin locks shipping at Rp 0.
-                                  </div>
-                                </div>
-                              </label>
-
-                              <label
-                                className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-xs transition-colors ${
-                                  item.isNonPhysical
-                                    ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                                    : item.shippingType === 'VIA_WAREHOUSE'
-                                    ? 'bg-sky-50/70 border-sky-300 text-slate-900 cursor-pointer'
-                                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 cursor-pointer'
-                                }`}
-                              >
-                                <input
-                                  type="radio"
-                                  name={`shipping-type-${item.id}`}
-                                  disabled={item.isNonPhysical}
-                                  checked={
-                                    !item.isNonPhysical && item.shippingType === 'VIA_WAREHOUSE'
-                                  }
-                                  onChange={() =>
-                                    handleFieldChange(item.id, 'shippingType', 'VIA_WAREHOUSE')
-                                  }
-                                  className="mt-0.5 text-blue-600 focus:ring-blue-600 disabled:opacity-50"
-                                />
-                                <div>
-                                  <div className="font-semibold">
-                                    Via Warehouse (Needs Shipping Calculation)
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 mt-0.5">
-                                    Requires volumetric/actual weight shipping rate calculation by Sales Admin.
-                                  </div>
-                                </div>
-                              </label>
-                            </div>
+                                  {!item.isNonPhysical && itemSplits.length > 0 && (
+                                    <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white">
+                                      <table className="w-full text-left border-collapse text-xs">
+                                        <thead className="bg-slate-100/70 text-slate-600 border-b border-slate-200">
+                                          <tr>
+                                            <th className="py-2 px-3 font-semibold">Destination</th>
+                                            <th className="py-2 px-3 font-semibold">Postal</th>
+                                            <th className="py-2 px-3 font-semibold">Delivery Address</th>
+                                            <th className="py-2 px-3 font-semibold text-right">Qty</th>
+                                            <th className="py-2 px-3 font-semibold text-right">
+                                              Dropship vs Via Warehouse
+                                            </th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {itemSplits.map((sp) => {
+                                            const isDropshipSplit =
+                                              sp.fulfillment_method === 'DROPSHIP';
+                                            return (
+                                              <tr key={sp.id}>
+                                                <td className="py-2 px-3 font-medium text-slate-900 whitespace-nowrap">
+                                                  {sp.destination_city || 'Jakarta'}
+                                                  {sp.destination_province
+                                                    ? `, ${sp.destination_province}`
+                                                    : ''}
+                                                </td>
+                                                <td className="py-2 px-3 font-mono tabular-nums text-slate-600">
+                                                  {sp.postal_code || '—'}
+                                                </td>
+                                                <td className="py-2 px-3 text-slate-600 max-w-[220px] truncate">
+                                                  {sp.delivery_address || '—'}
+                                                </td>
+                                                <td className="py-2 px-3 text-right font-semibold tabular-nums text-slate-900">
+                                                  {sp.split_qty}
+                                                </td>
+                                                <td className="py-2 px-3 text-right whitespace-nowrap">
+                                                  <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        handleSetSingleSplitMethod(
+                                                          item.id,
+                                                          sp.id,
+                                                          'DROPSHIP',
+                                                        )
+                                                      }
+                                                      className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                                                        isDropshipSplit
+                                                          ? 'bg-emerald-600 text-white'
+                                                          : 'text-slate-600 hover:text-slate-900'
+                                                      }`}
+                                                    >
+                                                      Dropship (Rp 0)
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        handleSetSingleSplitMethod(
+                                                          item.id,
+                                                          sp.id,
+                                                          'WAREHOUSE',
+                                                        )
+                                                      }
+                                                      className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                                                        !isDropshipSplit
+                                                          ? 'bg-sky-600 text-white'
+                                                          : 'text-slate-600 hover:text-slate-900'
+                                                      }`}
+                                                    >
+                                                      Via Warehouse
+                                                    </button>
+                                                  </div>
+                                                </td>
+                                              </tr>
+                                            );
+                                          })}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
 
-                          {/* Dimensions & Weight */}
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          {/* Dimensions, Weight & DG Level (Entered ONCE per SKU) */}
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                             <div className="min-w-0">
                               <label className="block text-xs font-medium text-slate-600 mb-1">
                                 Length (cm)
@@ -821,6 +1022,27 @@ export function ProductPricingModal({
                                 }
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-sans tabular-nums disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-600"
                               />
+                            </div>
+                            <div className="min-w-0 col-span-2 sm:col-span-1">
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
+                                DG Level
+                              </label>
+                              <select
+                                disabled={item.isNonPhysical}
+                                value={item.dgLevel ?? 0}
+                                onChange={(e) =>
+                                  handleFieldChange(
+                                    item.id,
+                                    'dgLevel',
+                                    Number(e.target.value) as DgLevel,
+                                  )
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-sans text-slate-900 bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              >
+                                <option value={0}>0 — Non-DG</option>
+                                <option value={1}>1 — Liquids &gt; 100ml</option>
+                                <option value={2}>2 — Lithium / Flammable</option>
+                              </select>
                             </div>
                           </div>
 

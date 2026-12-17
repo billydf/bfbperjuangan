@@ -9,10 +9,12 @@ import {
   Inbox,
   LayoutDashboard,
   LogOut,
+  MapPin,
   MessageSquareShare,
   Pin,
   PinOff,
   RotateCcw,
+  Truck,
   UserCog,
   Users,
 } from 'lucide-react';
@@ -21,7 +23,7 @@ import { SalesAdminTab } from './SalesAdminPortal';
 import { SuperAdminTab } from './SuperAdminConsole';
 
 export type SalesTab = 'create' | 'ongoing' | 'reports';
-export type ProductTab = 'queue' | 'reports';
+export type ProductTab = 'queue' | 'multiloc' | 'reports';
 export type ExecutiveTab = 'overview' | 'reports';
 
 interface SidebarProps {
@@ -202,6 +204,20 @@ export function Sidebar({
           icon: Calculator,
           onClick: () => onSelectSalesAdminTab('builder'),
         },
+        {
+          id: 'multiloc',
+          label: 'Shared-Pool Multi-Loc',
+          active: salesAdminTab === 'multiloc',
+          icon: MapPin,
+          onClick: () => onSelectSalesAdminTab('multiloc'),
+        },
+        {
+          id: 'calculator',
+          label: 'Logistics Calculator',
+          active: salesAdminTab === 'calculator',
+          icon: Truck,
+          onClick: () => onSelectSalesAdminTab('calculator'),
+        },
       ]
     : isProductPic
     ? [
@@ -211,6 +227,13 @@ export function Sidebar({
           active: productTab === 'queue',
           icon: Inbox,
           onClick: () => onSelectProductTab('queue'),
+        },
+        {
+          id: 'multiloc',
+          label: 'Multi-Location SKUs',
+          active: productTab === 'multiloc',
+          icon: MapPin,
+          onClick: () => onSelectProductTab('multiloc'),
         },
         {
           id: 'reports',

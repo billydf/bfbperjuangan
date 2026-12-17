@@ -4,6 +4,7 @@ import { ExecutiveDashboard } from './components/ExecutiveDashboard';
 import { ExecutiveRfqDetailModal } from './components/ExecutiveRfqDetailModal';
 import { ExportReportModal } from './components/ExportReportModal';
 import { LoginPage } from './components/LoginPage';
+import { MultiLocationRfqWorkspace } from './components/MultiLocationRfqWorkspace';
 import { ProductPricingModal } from './components/ProductPricingModal';
 import { ProductQueue } from './components/ProductQueue';
 import { ReportsView } from './components/ReportsView';
@@ -25,6 +26,10 @@ import {
   INITIAL_PRODUCT_CATEGORIES,
 } from './data/seedData';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+import {
+  syncCreatedRfqToMultiLoc,
+  syncProductPricingToMultiLoc,
+} from './lib/multiLocationRfq';
 import {
   EMPTY_BRANDING_SETTINGS,
   EMPTY_WEBHOOK_SETTINGS,
@@ -261,6 +266,34 @@ export default function App() {
     [users, currentUserId],
   );
 
+  // Strict route & tab guard: Logistics Calculator is exclusively accessible by SALES_ADMIN
+  useEffect(() => {
+    if (!currentUser) return;
+    try {
+      const pathAndHash = `${window.location.pathname}${window.location.hash}`.toLowerCase();
+      const isCalculatorUrl =
+        pathAndHash.includes('logistics-calculator') || pathAndHash.includes('/calculator');
+      if (isCalculatorUrl) {
+        if (currentUser.role === 'SALES_ADMIN') {
+          setSalesAdminTab('calculator');
+        } else {
+          window.history.replaceState({}, '', '/');
+          if (currentUser.role === 'SALES') {
+            setSalesTab('ongoing');
+          } else if (currentUser.role === 'PRODUCT_PIC') {
+            setProductTab('queue');
+          } else if (currentUser.role === 'SUPER_ADMIN') {
+            setSuperAdminTab('overview');
+          } else {
+            setExecutiveTab('overview');
+          }
+        }
+      }
+    } catch {
+      // Ignore history API errors in restricted frames
+    }
+  }, [currentUser]);
+
   const userNotifications = useMemo(() => {
     if (!currentUser) return [];
     return notifications
@@ -372,6 +405,17 @@ export default function App() {
       setSuperAdminTab('overview');
     } else {
       setExecutiveTab('overview');
+    }
+    try {
+      const pathAndHash = `${window.location.pathname}${window.location.hash}`.toLowerCase();
+      if (
+        user.role !== 'SALES_ADMIN' &&
+        (pathAndHash.includes('logistics-calculator') || pathAndHash.includes('/calculator'))
+      ) {
+        window.history.replaceState({}, '', '/');
+      }
+    } catch {
+      // Ignore history API errors
     }
   };
 
@@ -510,6 +554,7 @@ export default function App() {
 
     setRfqs((prev) => [normalizedRfq, ...prev]);
     await upsertRfqAndItemsInDb(normalizedRfq, { includeTopDays: true });
+    void syncCreatedRfqToMultiLoc(normalizedRfq);
     setRfqDataVersion((v) => v + 1);
     await sendTeamsNotification({
       event: 'RFQ_CREATED',
@@ -834,6 +879,7 @@ export default function App() {
 
     setRfqs((prev) => prev.map((r) => (r.id === rfqId ? updatedRfq : r)));
     void upsertRfqAndItemsInDb(updatedRfq);
+    void syncProductPricingToMultiLoc(updatedRfq, finalItems);
     void notifyTeamsProductPriced({
       webhooks: webhookSettings,
       rfq: updatedRfq,
@@ -2026,10 +2072,16 @@ export default function App() {
     : isSalesAdmin
     ? salesAdminTab === 'incoming'
       ? 'Incoming Quotation Requests (Pool & Direct)'
-      : 'Active Quotation Builder & Shipping Calculator'
+      : salesAdminTab === 'builder'
+      ? 'Active Quotation Builder & Shipping Calculator'
+      : salesAdminTab === 'multiloc'
+      ? 'Shared-Pool Multi-Location Logistics & Margin Desk'
+      : 'Logistics & Pricing Calculator'
     : isProductPic
     ? productTab === 'queue'
       ? 'Incoming & Active RFQ Queue'
+      : productTab === 'multiloc'
+      ? 'Multi-Location Consolidated SKU Cost & Dimensions'
       : 'Win/Loss Tracking & Reports'
     : isSuperAdmin
     ? superAdminTab === 'overview'
@@ -2116,7 +2168,9 @@ export default function App() {
           )}
 
           {/* Clickable Summary Widgets (Sales On-Going/Reports, Sales Admin & Product PIC) */}
-          {((isSales && salesTab !== 'create') || isSalesAdmin || isProductPic) && (
+          {((isSales && salesTab !== 'create') ||
+            (isSalesAdmin && salesAdminTab !== 'calculator' && salesAdminTab !== 'multiloc') ||
+            (isProductPic && productTab !== 'multiloc')) && (
             <SummaryWidgets
               metrics={summaryMetrics}
               activeFilter={isSales ? salesStatusFilter : isProductPic ? productStatusFilter : undefined}
@@ -2218,6 +2272,14 @@ export default function App() {
                   onAcceptRfq={handleAcceptRfq}
                   onOpenPricing={handleOpenRfqDetail}
                   onOpenExport={() => setIsExportModalOpen(true)}
+                />
+              )}
+              {productTab === 'multiloc' && (
+                <MultiLocationRfqWorkspace
+                  currentUser={currentUser}
+                  users={users}
+                  seedRfqs={rfqs}
+                  customers={customers}
                 />
               )}
               {productTab === 'reports' && (

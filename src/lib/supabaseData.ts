@@ -243,24 +243,26 @@ export function mapDbRoleToUserRole(
     return norm;
   }
 
-  switch (norm) {
-    case 'Sales':
+  switch (norm.toLowerCase()) {
+    case 'sales':
       return 'SALES';
-    case 'Product PIC':
+    case 'product':
+    case 'product pic':
       return 'PRODUCT_PIC';
-    case 'Sales Admin':
+    case 'sales_admin':
+    case 'sales admin':
       return 'SALES_ADMIN';
-    case 'Manager':
+    case 'manager':
       return (managedGroups && managedGroups.length > 0) || productGroup
         ? 'PRODUCT_MANAGER'
         : 'SALES_MANAGER';
-    case 'VP':
+    case 'vp':
       return (managedGroups && managedGroups.length > 0) || productGroup
         ? 'VP_PRODUCT'
         : 'VP_SALES';
-    case 'B2B Head':
+    case 'b2b head':
       return 'B2B_HEAD';
-    case 'Super Admin':
+    case 'super admin':
       return 'SUPER_ADMIN';
     default:
       return managedSectors && managedSectors.length > 0 ? 'SALES_MANAGER' : 'SALES';

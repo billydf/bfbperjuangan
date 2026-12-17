@@ -7,6 +7,8 @@ import {
   formatIdr,
   generateBatchQuotationNumber,
   getMinMarginPercent,
+  roundMarginPercent,
+  stepMarginPercent,
 } from '../utils/formatters';
 import { ReferenceImageLink } from './ReferenceImageModal';
 import { ItemStatusBadge, ShippingTypeBadge } from './StatusBadge';
@@ -89,7 +91,7 @@ export function SalesRequestQuotationModal({
   };
 
   const handleMarginPctChange = (itemId: string, cogsIdr: number, pctVal: number) => {
-    const safePct = Number.isFinite(pctVal) ? Math.max(0, pctVal) : 0;
+    const safePct = Number.isFinite(pctVal) ? roundMarginPercent(pctVal) : 0;
     const computedAmt = Math.round((cogsIdr || 0) * (safePct / 100));
     setItemInputs((prev) => ({
       ...prev,
@@ -205,7 +207,7 @@ export function SalesRequestQuotationModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           {errorMsg && (
             <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg px-4 py-2.5 text-xs">
               {errorMsg}
@@ -378,8 +380,21 @@ export function SalesRequestQuotationModal({
                           <input
                             type="number"
                             min={0}
-                            step="0.5"
+                            step="0.1"
                             value={cfg.requestedMarginPercent}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                handleMarginPctChange(
+                                  item.id,
+                                  item.cogsIdr,
+                                  stepMarginPercent(
+                                    cfg.requestedMarginPercent,
+                                    e.key === 'ArrowUp' ? 0.1 : -0.1,
+                                  ),
+                                );
+                              }
+                            }}
                             onChange={(e) =>
                               handleMarginPctChange(
                                 item.id,

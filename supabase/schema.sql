@@ -239,3 +239,117 @@ ALTER TABLE public.rfq_items
   ADD COLUMN IF NOT EXISTS margin_amount_idr NUMERIC DEFAULT 0,
   ADD COLUMN IF NOT EXISTS cof_percent NUMERIC DEFAULT 0,
   ADD COLUMN IF NOT EXISTS cof_amount_idr NUMERIC DEFAULT 0;
+
+-- 12. MULTI-LOCATION RFQ WORKFLOW, 3-ROLE SEPARATION & SHARED-POOL WORKLOAD
+ALTER TABLE public.rfqs
+  ADD COLUMN IF NOT EXISTS assigned_sales_admin_id TEXT,
+  ADD COLUMN IF NOT EXISTS cost_calc_status TEXT NOT NULL DEFAULT 'UNASSIGNED',
+  ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS cost_completed_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS public.rfq_sku_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rfq_id TEXT NOT NULL REFERENCES public.rfqs(id) ON DELETE CASCADE,
+  sku_code TEXT NOT NULL,
+  item_name TEXT NOT NULL,
+  total_qty INTEGER NOT NULL DEFAULT 0,
+  actual_weight_kg NUMERIC NOT NULL DEFAULT 0,
+  length_cm NUMERIC NOT NULL DEFAULT 0,
+  width_cm NUMERIC NOT NULL DEFAULT 0,
+  height_cm NUMERIC NOT NULL DEFAULT 0,
+  dg_level SMALLINT NOT NULL DEFAULT 0 CHECK (dg_level IN (0, 1, 2)),
+  unit_cogs NUMERIC NOT NULL DEFAULT 0,
+  target_margin_pct NUMERIC NOT NULL DEFAULT 8,
+  include_ppn BOOLEAN NOT NULL DEFAULT TRUE,
+  pricing_mode TEXT NOT NULL DEFAULT 'ITEMIZED' CHECK (pricing_mode IN ('BLENDED', 'ITEMIZED')),
+  assigned_sales_admin_id TEXT,
+  calc_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (calc_status IN ('PENDING', 'IN_PROGRESS', 'DONE')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (rfq_id, sku_code)
+);
+
+CREATE TABLE IF NOT EXISTS public.rfq_shipment_splits (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rfq_sku_item_id UUID NOT NULL REFERENCES public.rfq_sku_items(id) ON DELETE CASCADE,
+  rfq_id TEXT NOT NULL REFERENCES public.rfqs(id) ON DELETE CASCADE,
+  destination_province TEXT NOT NULL,
+  destination_city TEXT NOT NULL,
+  postal_code TEXT DEFAULT '',
+  delivery_address TEXT DEFAULT '',
+  split_qty INTEGER NOT NULL DEFAULT 1,
+  fulfillment_method TEXT NOT NULL DEFAULT 'WAREHOUSE' CHECK (fulfillment_method IN ('DROPSHIP', 'WAREHOUSE')),
+  courier_service TEXT,
+  base_rate_per_kg NUMERIC NOT NULL DEFAULT 0,
+  corporate_discount_pct NUMERIC NOT NULL DEFAULT 0,
+  use_insurance BOOLEAN NOT NULL DEFAULT FALSE,
+  wooden_packing BOOLEAN NOT NULL DEFAULT FALSE,
+  require_physical_pod BOOLEAN NOT NULL DEFAULT FALSE,
+  net_logistics_cost NUMERIC NOT NULL DEFAULT 0,
+  final_selling_price_unit NUMERIC NOT NULL DEFAULT 0,
+  final_selling_price_total NUMERIC NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.rfq_shipment_splits
+  ADD COLUMN IF NOT EXISTS fulfillment_method TEXT NOT NULL DEFAULT 'WAREHOUSE' CHECK (fulfillment_method IN ('DROPSHIP', 'WAREHOUSE'));
+
+CREATE TABLE IF NOT EXISTS public.shipping_rates_city (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  courier_service TEXT NOT NULL,
+  origin_city TEXT NOT NULL DEFAULT 'JAKARTA',
+  destination_city TEXT NOT NULL,
+  rate_per_kg NUMERIC NOT NULL DEFAULT 0,
+  min_weight_kg NUMERIC NOT NULL DEFAULT 1,
+  min_charge NUMERIC
+);
+
+CREATE TABLE IF NOT EXISTS public.shipping_rates_postalcode (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  courier_service TEXT NOT NULL,
+  origin_city TEXT NOT NULL DEFAULT 'JAKARTA',
+  destination_city TEXT NOT NULL,
+  postal_code TEXT NOT NULL,
+  rate_per_kg NUMERIC NOT NULL DEFAULT 0,
+  min_weight_kg NUMERIC NOT NULL DEFAULT 1,
+  min_charge NUMERIC
+);
+
+CREATE OR REPLACE VIEW public.vw_rfq_customer_quote AS
+SELECT
+  sp.id AS split_id,
+  sp.rfq_id,
+  sp.rfq_sku_item_id,
+  sku.sku_code,
+  sku.item_name,
+  sp.destination_province,
+  sp.destination_city,
+  sp.postal_code,
+  sp.delivery_address,
+  sp.split_qty,
+  sp.fulfillment_method,
+  sp.courier_service,
+  sku.pricing_mode,
+  sku.include_ppn,
+  sp.final_selling_price_unit,
+  sp.final_selling_price_total,
+  sku.calc_status
+FROM public.rfq_shipment_splits sp
+JOIN public.rfq_sku_items sku ON sku.id = sp.rfq_sku_item_id;
+
+CREATE OR REPLACE VIEW public.vw_sales_admin_workload AS
+SELECT
+  u.id AS sales_admin_id,
+  u.email AS sales_admin_email,
+  COUNT(DISTINCT CASE WHEN r.cost_calc_status <> 'COMPLETED' AND sp.fulfillment_method = 'WAREHOUSE' THEN r.id END) AS active_rfq_count,
+  COUNT(DISTINCT CASE WHEN sku.calc_status <> 'DONE' AND sp.fulfillment_method = 'WAREHOUSE' THEN sku.id END) AS active_sku_load,
+  COUNT(DISTINCT CASE WHEN sku.calc_status <> 'DONE' AND sp.fulfillment_method = 'WAREHOUSE' THEN sp.id END) AS active_shipment_points,
+  COALESCE(SUM(CASE WHEN sku.calc_status <> 'DONE' AND sp.fulfillment_method = 'WAREHOUSE' THEN sp.split_qty ELSE 0 END), 0) AS active_warehouse_qty,
+  COUNT(DISTINCT CASE WHEN sku.calc_status = 'DONE' AND sp.fulfillment_method = 'WAREHOUSE' THEN sku.id END) AS completed_sku_count
+FROM public.app_users u
+LEFT JOIN public.rfqs r ON r.assigned_sales_admin_id = u.id
+LEFT JOIN public.rfq_sku_items sku ON sku.assigned_sales_admin_id = u.id
+LEFT JOIN public.rfq_shipment_splits sp ON sp.rfq_sku_item_id = sku.id
+WHERE LOWER(u.role) IN ('sales_admin', 'sales admin')
+GROUP BY u.id, u.email;
+

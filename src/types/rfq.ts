@@ -142,6 +142,9 @@ export interface RfqItem {
   widthCm: number;
   heightCm: number;
   weightKg: number;
+  dgLevel?: DgLevel;
+  hasMultipleLocations?: boolean;
+  shipmentSplits?: RfqShipmentSplit[];
   isNonPhysical: boolean;
   isDropship?: boolean;
   supplierCbd?: boolean;
@@ -292,3 +295,128 @@ export interface AppNotification {
     | 'quotation_claimed'
     | 'quotation_ready';
 }
+
+// === Multi-Location RFQ, 3-Role Separation & Shared-Pool Workload Types ===
+
+export type CostCalcStatus = 'UNASSIGNED' | 'IN_PROGRESS' | 'COMPLETED';
+export type SkuCalcStatus = 'PENDING' | 'IN_PROGRESS' | 'DONE';
+export type PricingMode = 'BLENDED' | 'ITEMIZED';
+export type FulfillmentMethod = 'DROPSHIP' | 'WAREHOUSE';
+export type DgLevel = 0 | 1 | 2;
+
+export interface SkuCatalogEntry {
+  sku_code: string;
+  item_name: string;
+  category?: string;
+  uom?: string;
+  default_weight_kg?: number;
+  default_length_cm?: number;
+  default_width_cm?: number;
+  default_height_cm?: number;
+  dg_level?: DgLevel;
+}
+
+export interface RfqSkuItem {
+  id: string;
+  rfq_id: string;
+  sku_code: string;
+  item_name: string;
+  total_qty: number; // Auto-summed across rfq_shipment_splits
+  actual_weight_kg: number;
+  length_cm: number;
+  width_cm: number;
+  height_cm: number;
+  dg_level: DgLevel;
+  unit_cogs: number;
+  target_margin_pct: number;
+  include_ppn: boolean;
+  pricing_mode: PricingMode;
+  assigned_sales_admin_id: string | null;
+  calc_status: SkuCalcStatus;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface RfqShipmentSplit {
+  id: string;
+  rfq_sku_item_id: string;
+  rfq_id: string;
+  destination_province: string;
+  destination_city: string;
+  postal_code: string;
+  delivery_address: string;
+  split_qty: number;
+  fulfillment_method: FulfillmentMethod;
+  courier_service: string | null;
+  base_rate_per_kg: number;
+  min_weight_kg?: number;
+  min_charge?: number | null;
+  corporate_discount_pct: number;
+  use_insurance: boolean;
+  wooden_packing: boolean;
+  require_physical_pod: boolean;
+  net_logistics_cost: number;
+  final_selling_price_unit: number;
+  final_selling_price_total: number;
+  created_at?: string;
+}
+
+export interface MultiLocationRfqHeader {
+  id: string;
+  rfq_number: string;
+  title: string;
+  customer_name: string;
+  sales_id: string;
+  sales_name: string;
+  assigned_sales_admin_id: string | null;
+  cost_calc_status: CostCalcStatus;
+  assigned_at: string | null;
+  cost_completed_at: string | null;
+  top_days: number;
+  created_at: string;
+}
+
+export interface SalesAdminWorkloadRow {
+  sales_admin_id: string;
+  sales_admin_name: string;
+  sales_admin_email: string;
+  active_rfq_count: number;
+  active_sku_load: number;
+  active_shipment_points: number;
+  active_warehouse_qty: number;
+  completed_sku_count: number;
+}
+
+// Strictly sanitized projection for Sales role (no unit_cogs, discounts, net_logistics_cost, or margin %)
+export interface CustomerQuoteLine {
+  split_id: string;
+  rfq_id: string;
+  rfq_sku_item_id: string;
+  sku_code: string;
+  item_name: string;
+  destination_province: string;
+  destination_city: string;
+  postal_code: string;
+  delivery_address: string;
+  split_qty: number;
+  fulfillment_method: FulfillmentMethod;
+  courier_service: string | null;
+  pricing_mode: PricingMode;
+  include_ppn: boolean;
+  final_selling_price_unit: number;
+  final_selling_price_total: number;
+  calc_status: SkuCalcStatus;
+}
+
+export interface ShippingRateLookupRow {
+  courier_service: string;
+  origin_city: string;
+  destination_city: string;
+  postal_code?: string | null;
+  rate_per_kg: number;
+  min_weight_kg: number;
+  min_charge: number | null;
+  corporate_discount_pct: number;
+  source_table: 'shipping_rates_postalcode' | 'shipping_rates_city' | 'preset_fallback';
+}
+

@@ -505,6 +505,16 @@ export function getMinMarginPercent(categoryName: string): number {
   return 6;
 }
 
+export function roundMarginPercent(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(0, Number(val.toFixed(2)));
+}
+
+export function stepMarginPercent(current: number, delta: number): number {
+  const base = Number.isFinite(current) ? Math.max(0, current) : 0;
+  return Math.max(0, Number((base + delta).toFixed(2)));
+}
+
 export interface LinePricingBreakdown {
   baseUnitCogs: number;
   itemBaseTotal: number;

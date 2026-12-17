@@ -39,6 +39,8 @@ import {
   getMinMarginPercent,
   isItemDropshipOrNonPhysical,
   rfqNeedsShippingCalculation,
+  roundMarginPercent,
+  stepMarginPercent,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPreviewModal';
@@ -285,7 +287,7 @@ export function SalesRfqModal({
   };
 
   const handleItemMarginPctChange = (itemId: string, pctVal: number) => {
-    const safePct = Number.isFinite(pctVal) ? Math.max(0, pctVal) : 0;
+    const safePct = Number.isFinite(pctVal) ? roundMarginPercent(pctVal) : 0;
     setEditableItems((prev) =>
       prev.map((i) => {
         if (i.id !== itemId) return i;
@@ -831,8 +833,20 @@ export function SalesRfqModal({
                               <input
                                 type="number"
                                 min={0}
-                                step="0.5"
+                                step="0.1"
                                 value={currMargin}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                    e.preventDefault();
+                                    handleItemMarginPctChange(
+                                      item.id,
+                                      stepMarginPercent(
+                                        currMargin,
+                                        e.key === 'ArrowUp' ? 0.1 : -0.1,
+                                      ),
+                                    );
+                                  }
+                                }}
                                 onChange={(e) =>
                                   handleItemMarginPctChange(
                                     item.id,

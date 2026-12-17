@@ -10,6 +10,7 @@ import {
   Package,
   Search,
   Truck,
+  X,
 } from 'lucide-react';
 import { INITIAL_CUSTOMERS } from '../data/seedData';
 import { useClientPagination } from '../hooks/usePaginatedRfqs';
@@ -24,14 +25,18 @@ import {
   formatIdr,
   getMinMarginPercent,
   isItemDropshipOrNonPhysical,
+  roundMarginPercent,
+  stepMarginPercent,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
+import { MultiLocationRfqWorkspace } from './MultiLocationRfqWorkspace';
 import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPreviewModal';
 import { ReferenceImageLink } from './ReferenceImageModal';
+import { ShipmentCalculatorView } from './ShipmentCalculatorView';
 import { ShippingTypeBadge, StatusBadge } from './StatusBadge';
 import { TablePagination } from './TablePagination';
 
-export type SalesAdminTab = 'incoming' | 'builder';
+export type SalesAdminTab = 'incoming' | 'builder' | 'multiloc' | 'calculator';
 
 interface SalesAdminPortalProps {
   currentUser: AppUser;
@@ -211,6 +216,7 @@ export function SalesAdminPortal({
   const [otherCostError, setOtherCostError] = useState<string>('');
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
   const [publishNotice, setPublishNotice] = useState<string>('');
+  const [calculatorTargetItem, setCalculatorTargetItem] = useState<RfqItem | null>(null);
 
   // Initialize drafts whenever activeBuilderTarget changes
   useEffect(() => {
@@ -256,6 +262,7 @@ export function SalesAdminPortal({
     setOtherCostError('');
     setShowPreviewModal(false);
     setPublishNotice('');
+    setCalculatorTargetItem(null);
   }, [activeBuilderTarget?.request.id]);
 
   const handleAcceptAndOpen = (rfqId: string, requestId: string) => {
@@ -270,7 +277,7 @@ export function SalesAdminPortal({
   };
 
   const handleDraftMarginPctChange = (item: RfqItem, pct: number) => {
-    const safePct = Number.isFinite(pct) ? Math.max(0, pct) : 0;
+    const safePct = Number.isFinite(pct) ? roundMarginPercent(pct) : 0;
     const cogs = item.cogsIdr || 0;
     const topDays = activeBuilderTarget ? resolveEffectiveTopDays(activeBuilderTarget.rfq) : 0;
     const cofPct = calculateCofPercent(topDays, item.category);
@@ -356,6 +363,23 @@ export function SalesAdminPortal({
       },
     }));
   };
+
+  // ================= TAB 0: MULTI-LOCATION SHARED-POOL & LOGISTICS =================
+  if (activeTab === 'multiloc') {
+    return (
+      <MultiLocationRfqWorkspace
+        currentUser={currentUser}
+        users={users}
+        seedRfqs={allRfqs}
+        customers={customers}
+      />
+    );
+  }
+
+  // ================= TAB 0B: STANDALONE LOGISTICS CALCULATOR =================
+  if (activeTab === 'calculator') {
+    return <ShipmentCalculatorView rfqs={allRfqs} userRole={currentUser.role} />;
+  }
 
   // ================= TAB 1: INCOMING QUOTATION REQUESTS =================
   if (activeTab === 'incoming') {
@@ -1105,8 +1129,20 @@ export function SalesAdminPortal({
                             <input
                               type="number"
                               min={0}
-                              step="0.5"
+                              step="0.1"
                               value={draft.marginPercent}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  handleDraftMarginPctChange(
+                                    item,
+                                    stepMarginPercent(
+                                      draft.marginPercent,
+                                      e.key === 'ArrowUp' ? 0.1 : -0.1,
+                                    ),
+                                  );
+                                }
+                              }}
                               onChange={(e) =>
                                 handleDraftMarginPctChange(
                                   item,
@@ -1185,10 +1221,19 @@ export function SalesAdminPortal({
                             <Truck className="w-3.5 h-3.5 text-slate-600" />
                             <span>Step B — Warehouse Shipping Calculation</span>
                           </div>
-                          {!isWarehouse && (
+                          {!isWarehouse ? (
                             <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-emerald-50 text-emerald-800 border-emerald-200">
                               Dropship / Non-Physical (Locked Rp 0)
                             </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setCalculatorTargetItem(item)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 cursor-pointer whitespace-nowrap"
+                            >
+                              <Calculator className="w-3.5 h-3.5" />
+                              <span>Courier Calculator</span>
+                            </button>
                           )}
                         </div>
 
@@ -1579,6 +1624,68 @@ export function SalesAdminPortal({
             handlePublishAndDownload(previewItems, previewIncludePpn, extraMeta);
           }}
         />
+      )}
+
+      {calculatorTargetItem && activeBuilderTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+          <div className="bg-slate-50 border border-slate-200 rounded-xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-white flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-slate-900 truncate">
+                  Courier &amp; Logistics Calculator — {calculatorTargetItem.title}
+                </div>
+                <div className="text-xs text-slate-500">
+                  {activeBuilderTarget.rfq.rfqNumber} · {activeBuilderTarget.rfq.customerName}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCalculatorTargetItem(null)}
+                aria-label="Close logistics calculator modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto">
+              <ShipmentCalculatorView
+                userRole={currentUser.role}
+                contextLabel={`Calculating courier logistics cost (incl. 1.1% freight VAT) for ${calculatorTargetItem.quantity} unit(s) of "${calculatorTargetItem.title}".`}
+                initialValues={{
+                  qty: Math.max(1, calculatorTargetItem.quantity || 1),
+                  unitCogs: Math.max(0, calculatorTargetItem.cogsIdr || 0),
+                  actualWeightKg: Math.max(0, calculatorTargetItem.weightKg || 1),
+                  lengthCm: Math.max(0, calculatorTargetItem.lengthCm || 1),
+                  widthCm: Math.max(0, calculatorTargetItem.widthCm || 1),
+                  heightCm: Math.max(0, calculatorTargetItem.heightCm || 1),
+                  targetMarginPct:
+                    itemDrafts[calculatorTargetItem.id]?.marginPercent ??
+                    calculatorTargetItem.markupPercent ??
+                    getMinMarginPercent(calculatorTargetItem.category),
+                  includePpn: normalizedPpnRate > 0,
+                  isJabodetabek: (activeBuilderTarget.rfq.customerAddress || '')
+                    .toLowerCase()
+                    .match(/jakarta|bogor|depok|tangerang|bekasi/)
+                    ? true
+                    : false,
+                }}
+                onCancelModal={() => setCalculatorTargetItem(null)}
+                onApplyLogisticsCost={(totalLogisticsCostRounded) => {
+                  const targetId = calculatorTargetItem.id;
+                  setItemDrafts((prev) => ({
+                    ...prev,
+                    [targetId]: {
+                      ...prev[targetId],
+                      useManualShippingOverride: true,
+                      manualShippingCostIdr: totalLogisticsCostRounded,
+                    },
+                  }));
+                  setCalculatorTargetItem(null);
+                }}
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Completed Quotations History */}

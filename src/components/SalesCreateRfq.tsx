@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ImagePlus, Loader2, Plus, Search, Trash2, X } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ImagePlus, Loader2, MapPin, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   getAllowedCategoriesForSalesSector,
   getPrimaryPicForCategory,
@@ -12,6 +12,7 @@ import {
   ProductCategoryConfig,
   RFQ,
   RfqItem,
+  RfqShipmentSplit,
 } from '../types/rfq';
 import {
   calculateCofPercent,
@@ -19,8 +20,19 @@ import {
   getMinMarginPercent,
   getOffsetIsoDate,
   getTodayIsoDate,
+  roundMarginPercent,
+  stepMarginPercent,
 } from '../utils/formatters';
 import { ReferenceImageLink } from './ReferenceImageModal';
+
+interface DraftSplitLocation {
+  tempSplitId: string;
+  destinationProvince: string;
+  destinationCity: string;
+  postalCode: string;
+  deliveryAddress: string;
+  splitQty: number;
+}
 
 interface DraftItemRow {
   tempId: string;
@@ -35,6 +47,12 @@ interface DraftItemRow {
   estimatedQuotationDate: string;
   referenceImageName?: string;
   referenceImageUrl?: string;
+  hasMultipleLocations: boolean;
+  destProvince: string;
+  destCity: string;
+  destPostalCode: string;
+  destAddress: string;
+  splits: DraftSplitLocation[];
 }
 
 interface SalesCreateRfqProps {
@@ -45,6 +63,24 @@ interface SalesCreateRfqProps {
   onCreateRfq: (rfq: RFQ) => Promise<void> | void;
 }
 
+const INDONESIAN_PROVINCES = [
+  'DKI Jakarta',
+  'Jawa Barat',
+  'Banten',
+  'Jawa Tengah',
+  'DI Yogyakarta',
+  'Jawa Timur',
+  'Sumatera Utara',
+  'Sumatera Selatan',
+  'Riau',
+  'Kepulauan Riau',
+  'Kalimantan Timur',
+  'Kalimantan Selatan',
+  'Sulawesi Selatan',
+  'Bali',
+  'Papua',
+];
+
 function getCityFromAddress(address: string): string {
   const parts = address
     .split(',')
@@ -52,6 +88,41 @@ function getCityFromAddress(address: string): string {
     .filter(Boolean);
   if (parts.length === 0) return '';
   return parts[parts.length - 1].replace(/\b\d{5}\b/g, '').trim();
+}
+
+function getPostalFromAddress(address: string): string {
+  const match = address.match(/\b(\d{5})\b/);
+  return match ? match[1] : '';
+}
+
+function guessProvinceFromCity(city: string): string {
+  const c = city.toLowerCase();
+  if (c.includes('jakarta')) return 'DKI Jakarta';
+  if (c.includes('bekasi') || c.includes('bogor') || c.includes('depok') || c.includes('bandung') || c.includes('karawang') || c.includes('cikarang')) return 'Jawa Barat';
+  if (c.includes('tangerang') || c.includes('serang') || c.includes('cilegon')) return 'Banten';
+  if (c.includes('semarang') || c.includes('solo') || c.includes('surakarta')) return 'Jawa Tengah';
+  if (c.includes('yogyakarta') || c.includes('jogja')) return 'DI Yogyakarta';
+  if (c.includes('surabaya') || c.includes('malang') || c.includes('sidoarjo') || c.includes('gresik')) return 'Jawa Timur';
+  if (c.includes('medan')) return 'Sumatera Utara';
+  if (c.includes('palembang')) return 'Sumatera Selatan';
+  if (c.includes('pekanbaru')) return 'Riau';
+  if (c.includes('batam')) return 'Kepulauan Riau';
+  if (c.includes('balikpapan') || c.includes('samarinda')) return 'Kalimantan Timur';
+  if (c.includes('banjarmasin')) return 'Kalimantan Selatan';
+  if (c.includes('makassar')) return 'Sulawesi Selatan';
+  if (c.includes('denpasar') || c.includes('bali')) return 'Bali';
+  return 'DKI Jakarta';
+}
+
+function createEmptySplit(seed?: Partial<DraftSplitLocation>): DraftSplitLocation {
+  return {
+    tempSplitId: `split-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    destinationProvince: seed?.destinationProvince ?? 'DKI Jakarta',
+    destinationCity: seed?.destinationCity ?? '',
+    postalCode: seed?.postalCode ?? '',
+    deliveryAddress: seed?.deliveryAddress ?? '',
+    splitQty: seed?.splitQty ?? 1,
+  };
 }
 
 export function SalesCreateRfq({
@@ -80,10 +151,11 @@ export function SalesCreateRfq({
   );
   const defaultCategory = allowedCategories.all[0] ?? 'Server Storage';
 
-  // Dynamic Item Rows
-  const [rows, setRows] = useState<DraftItemRow[]>([
-    {
-      tempId: `row-${Date.now()}`,
+  const makeDefaultRow = (customer?: Customer | null): DraftItemRow => {
+    const city = customer ? getCityFromAddress(customer.address) : '';
+    const postal = customer ? getPostalFromAddress(customer.address) : '';
+    return {
+      tempId: `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       category: defaultCategory,
       title: '',
       blibliSku: '',
@@ -93,8 +165,17 @@ export function SalesCreateRfq({
       marginManuallyEdited: false,
       salesNotes: '',
       estimatedQuotationDate: defaultEstDate,
-    },
-  ]);
+      hasMultipleLocations: false,
+      destProvince: city ? guessProvinceFromCity(city) : 'DKI Jakarta',
+      destCity: city,
+      destPostalCode: postal,
+      destAddress: customer?.address ?? '',
+      splits: [],
+    };
+  };
+
+  // Dynamic Item Rows
+  const [rows, setRows] = useState<DraftItemRow[]>(() => [makeDefaultRow(null)]);
 
   const [formError, setFormError] = useState('');
   const [successBanner, setSuccessBanner] = useState('');
@@ -161,6 +242,20 @@ export function SalesCreateRfq({
     setHasSearchedCustomers(false);
     setCustomerDropdownOpen(false);
     setFormError('');
+
+    const defaultCity = getCityFromAddress(customer.address);
+    const defaultPostal = getPostalFromAddress(customer.address);
+    const defaultProv = defaultCity ? guessProvinceFromCity(defaultCity) : 'DKI Jakarta';
+
+    setRows((prev) =>
+      prev.map((r) => ({
+        ...r,
+        destCity: r.destCity || defaultCity,
+        destPostalCode: r.destPostalCode || defaultPostal,
+        destAddress: r.destAddress || customer.address,
+        destProvince: r.destCity ? r.destProvince : defaultProv,
+      })),
+    );
   };
 
   const handleClearCustomer = () => {
@@ -175,21 +270,7 @@ export function SalesCreateRfq({
   };
 
   const handleAddRow = () => {
-    setRows((prev) => [
-      ...prev,
-      {
-        tempId: `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        category: defaultCategory,
-        title: '',
-        blibliSku: '',
-        quantity: 1,
-        requestedMarginPercent: getMinMarginPercent(defaultCategory),
-        marginBelowMinimum: false,
-        marginManuallyEdited: false,
-        salesNotes: '',
-        estimatedQuotationDate: defaultEstDate,
-      },
-    ]);
+    setRows((prev) => [...prev, makeDefaultRow(selectedCustomer)]);
   };
 
   const handleRemoveRow = (tempId: string) => {
@@ -218,6 +299,103 @@ export function SalesCreateRfq({
           };
         }
         return { ...r, [field]: value };
+      }),
+    );
+  };
+
+  const handleToggleMultipleLocations = (tempId: string, enabled: boolean) => {
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.tempId !== tempId) return r;
+        if (enabled) {
+          const existingSplits =
+            r.splits.length > 0
+              ? r.splits
+              : [
+                  createEmptySplit({
+                    destinationProvince: r.destProvince || 'DKI Jakarta',
+                    destinationCity: r.destCity || '',
+                    postalCode: r.destPostalCode || '',
+                    deliveryAddress: r.destAddress || '',
+                    splitQty: Math.max(1, r.quantity || 1),
+                  }),
+                  createEmptySplit({
+                    destinationProvince: 'Jawa Timur',
+                    destinationCity: '',
+                    postalCode: '',
+                    deliveryAddress: '',
+                    splitQty: 1,
+                  }),
+                ];
+          const total = existingSplits.reduce((s, sp) => s + Math.max(1, sp.splitQty || 1), 0);
+          return {
+            ...r,
+            hasMultipleLocations: true,
+            splits: existingSplits,
+            quantity: total,
+          };
+        }
+        const firstSplit = r.splits[0];
+        return {
+          ...r,
+          hasMultipleLocations: false,
+          destProvince: firstSplit?.destinationProvince || r.destProvince,
+          destCity: firstSplit?.destinationCity || r.destCity,
+          destPostalCode: firstSplit?.postalCode || r.destPostalCode,
+          destAddress: firstSplit?.deliveryAddress || r.destAddress,
+          quantity: Math.max(1, r.quantity || 1),
+        };
+      }),
+    );
+  };
+
+  const handleAddSplitToRow = (tempId: string) => {
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.tempId !== tempId) return r;
+        const nextSplits = [
+          ...r.splits,
+          createEmptySplit({
+            destinationProvince: r.destProvince || 'DKI Jakarta',
+            splitQty: 1,
+          }),
+        ];
+        const total = nextSplits.reduce((s, sp) => s + Math.max(1, sp.splitQty || 1), 0);
+        return { ...r, splits: nextSplits, quantity: total };
+      }),
+    );
+  };
+
+  const handleUpdateSplitInRow = <K extends keyof DraftSplitLocation>(
+    tempId: string,
+    splitId: string,
+    field: K,
+    value: DraftSplitLocation[K],
+  ) => {
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.tempId !== tempId) return r;
+        const nextSplits = r.splits.map((sp) => {
+          if (sp.tempSplitId !== splitId) return sp;
+          const updated: DraftSplitLocation = { ...sp, [field]: value };
+          if (field === 'destinationCity' && typeof value === 'string' && value.trim()) {
+            updated.destinationProvince = guessProvinceFromCity(value);
+          }
+          return updated;
+        });
+        const total = nextSplits.reduce((s, sp) => s + Math.max(1, sp.splitQty || 1), 0);
+        return { ...r, splits: nextSplits, quantity: total };
+      }),
+    );
+  };
+
+  const handleRemoveSplitFromRow = (tempId: string, splitId: string) => {
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.tempId !== tempId || r.splits.length <= 1) return r;
+        const nextSplits = r.splits.filter((sp) => sp.tempSplitId !== splitId);
+        const total = nextSplits.reduce((s, sp) => s + Math.max(1, sp.splitQty || 1), 0);
+        return { ...r, splits: nextSplits, quantity: total };
       }),
     );
   };
@@ -276,10 +454,31 @@ export function SalesCreateRfq({
         setFormError(`Item row #${i + 1} requires an Item Request Title / Spec.`);
         return;
       }
-      if (!row.quantity || row.quantity < 1) {
+      if (row.hasMultipleLocations) {
+        if (row.splits.length === 0) {
+          setFormError(`Item row #${i + 1} has Multiple Delivery Locations enabled — add at least 1 location split.`);
+          return;
+        }
+        for (let sIdx = 0; sIdx < row.splits.length; sIdx += 1) {
+          const sp = row.splits[sIdx];
+          if (!sp.destinationCity.trim()) {
+            setFormError(
+              `Item row #${i + 1}, location split #${sIdx + 1} requires a Destination City.`,
+            );
+            return;
+          }
+          if (!sp.splitQty || sp.splitQty < 1) {
+            setFormError(
+              `Item row #${i + 1}, location split #${sIdx + 1} requires Split Qty of at least 1.`,
+            );
+            return;
+          }
+        }
+      } else if (!row.quantity || row.quantity < 1) {
         setFormError(`Item row #${i + 1} quantity must be at least 1.`);
         return;
       }
+
       if (!Number.isFinite(row.requestedMarginPercent) || row.requestedMarginPercent < 0) {
         setFormError(`Item row #${i + 1} requires a valid Target Net Margin (%).`);
         return;
@@ -296,12 +495,76 @@ export function SalesCreateRfq({
       }
     }
 
+    const rfqId = `rfq-${Date.now()}`;
+    const nowIso = new Date().toISOString();
+
     const rfqItems: RfqItem[] = rows.map((row, idx) => {
+      const itemId = `item-${Date.now()}-${idx}`;
+      const skuId = `sku-${itemId}`;
       const { primary, all } = getPrimaryPicForCategory(row.category, users);
       const isCloud = row.category === 'Cloud';
       const cofPercent = calculateCofPercent(activeTopDays, row.category);
+
+      const totalQty = row.hasMultipleLocations
+        ? row.splits.reduce((s, sp) => s + Math.max(1, Number(sp.splitQty) || 1), 0)
+        : Math.max(1, Number(row.quantity) || 1);
+
+      const singleCity =
+        row.destCity.trim() || getCityFromAddress(selectedCustomer.address) || 'Jakarta';
+      const singlePostal =
+        row.destPostalCode.trim() || getPostalFromAddress(selectedCustomer.address);
+      const singleAddr = row.destAddress.trim() || selectedCustomer.address;
+
+      const shipmentSplits: RfqShipmentSplit[] = row.hasMultipleLocations
+        ? row.splits.map((sp, sIdx) => ({
+            id: `split-${itemId}-${sIdx + 1}`,
+            rfq_sku_item_id: skuId,
+            rfq_id: rfqId,
+            destination_province:
+              sp.destinationProvince.trim() || guessProvinceFromCity(sp.destinationCity),
+            destination_city: sp.destinationCity.trim(),
+            postal_code: sp.postalCode.trim(),
+            delivery_address: sp.deliveryAddress.trim(),
+            split_qty: Math.max(1, Number(sp.splitQty) || 1),
+            fulfillment_method: isCloud ? 'DROPSHIP' : 'WAREHOUSE',
+            courier_service: null,
+            base_rate_per_kg: 0,
+            corporate_discount_pct: 0,
+            use_insurance: false,
+            wooden_packing: false,
+            require_physical_pod: false,
+            net_logistics_cost: 0,
+            final_selling_price_unit: 0,
+            final_selling_price_total: 0,
+            created_at: nowIso,
+          }))
+        : [
+            {
+              id: `split-${itemId}-1`,
+              rfq_sku_item_id: skuId,
+              rfq_id: rfqId,
+              destination_province:
+                row.destProvince.trim() || guessProvinceFromCity(singleCity),
+              destination_city: singleCity,
+              postal_code: singlePostal,
+              delivery_address: singleAddr,
+              split_qty: totalQty,
+              fulfillment_method: isCloud ? 'DROPSHIP' : 'WAREHOUSE',
+              courier_service: null,
+              base_rate_per_kg: 0,
+              corporate_discount_pct: 0,
+              use_insurance: false,
+              wooden_packing: false,
+              require_physical_pod: false,
+              net_logistics_cost: 0,
+              final_selling_price_unit: 0,
+              final_selling_price_total: 0,
+              created_at: nowIso,
+            },
+          ];
+
       return {
-        id: `item-${Date.now()}-${idx}`,
+        id: itemId,
         category: row.category,
         assignedPicId: primary?.id ?? '',
         assignedPicName: all.length > 0 ? all.map((p) => p.name).join(', ') : 'Unassigned',
@@ -311,7 +574,7 @@ export function SalesCreateRfq({
         originalItemName: row.title.trim(),
         blibliSku: row.blibliSku.trim() || undefined,
         salesNotes: row.salesNotes.trim() || undefined,
-        quantity: Number(row.quantity),
+        quantity: totalQty,
         estimatedQuotationDate: row.estimatedQuotationDate,
         pricingStatus: 'Pending Pricing',
         cogsIdr: 0,
@@ -319,6 +582,7 @@ export function SalesCreateRfq({
         widthCm: isCloud ? 0 : 1,
         heightCm: isCloud ? 0 : 1,
         weightKg: isCloud ? 0 : 1,
+        dgLevel: 0,
         isNonPhysical: isCloud,
         requestedMarginPercent: Number(row.requestedMarginPercent),
         markupPercent: Number(row.requestedMarginPercent),
@@ -334,12 +598,13 @@ export function SalesCreateRfq({
         referenceImageUrl: row.referenceImageUrl,
         revisionRequested: false,
         revisionNote: '',
+        hasMultipleLocations: row.hasMultipleLocations,
+        shipmentSplits,
       };
     });
 
-    const nowIso = new Date().toISOString();
     const newRfq: RFQ = {
-      id: `rfq-${Date.now()}`,
+      id: rfqId,
       rfqNumber: nextRfqNumber,
       title: rfqTitle.trim(),
       createdDate: todayIso,
@@ -377,20 +642,7 @@ export function SalesCreateRfq({
       setHasSearchedCustomers(false);
       setHeaderRefImageName(undefined);
       setHeaderRefImageUrl(undefined);
-      setRows([
-        {
-          tempId: `row-${Date.now()}`,
-          category: defaultCategory,
-          title: '',
-          blibliSku: '',
-          quantity: 1,
-          requestedMarginPercent: getMinMarginPercent(defaultCategory),
-          marginBelowMinimum: false,
-          marginManuallyEdited: false,
-          salesNotes: '',
-          estimatedQuotationDate: defaultEstDate,
-        },
-      ]);
+      setRows([makeDefaultRow(null)]);
     } finally {
       setIsSubmitting(false);
     }
@@ -436,7 +688,7 @@ export function SalesCreateRfq({
         </div>
       )}
 
-      <form onSubmit={handleSubmitRfq} className="space-y-4">
+      <form noValidate onSubmit={handleSubmitRfq} className="space-y-4">
         {/* Compact Unified Header & Customer Information Card */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 min-w-0">
@@ -703,7 +955,7 @@ export function SalesCreateRfq({
               <p className="text-xs text-slate-500 mt-0.5">
                 {allowedCategories.isPupukLocked
                   ? 'Pupuk sector policy: all requests are locked to the Pupuk category under Dedi Kurniawan.'
-                  : 'Selecting a category automatically assigns the responsible Product PIC.'}
+                  : 'Selecting a category automatically assigns the responsible Product PIC. Enable "Multiple Delivery Locations?" on any SKU to split quantities across cities.'}
               </p>
             </div>
             <button
@@ -721,8 +973,8 @@ export function SalesCreateRfq({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 px-3 min-w-[155px]">Category</th>
-                  <th className="py-2.5 px-3 min-w-[165px]">Assigned Product PIC</th>
-                  <th className="py-2.5 px-3 min-w-[240px]">Item Title, SKU &amp; Sales Notes</th>
+                  <th className="py-2.5 px-3 min-w-[160px]">Assigned Product PIC</th>
+                  <th className="py-2.5 px-3 min-w-[270px]">Item Title, SKU &amp; Delivery Location</th>
                   <th className="py-2.5 px-3 w-28 min-w-[96px] text-center">Qty</th>
                   <th className="py-2.5 px-3 w-36 min-w-[135px]">Target Margin &amp; CoF</th>
                   <th className="py-2.5 px-3 w-36 min-w-[135px]">Est. Quotation Date</th>
@@ -742,240 +994,501 @@ export function SalesCreateRfq({
                       ? Number(selectedCustomer.topDays)
                       : 0;
                   const cofPreview = calculateCofPercent(activeTopDays, row.category);
+                  const displayQty = row.hasMultipleLocations
+                    ? row.splits.reduce((s, sp) => s + Math.max(1, sp.splitQty || 1), 0)
+                    : row.quantity;
+
                   return (
-                    <tr key={row.tempId} className="align-top">
-                      <td className="py-3 px-3 min-w-[155px]">
-                        <select
-                          value={row.category}
-                          onChange={(e) =>
-                            handleRowChange(
-                              row.tempId,
-                              'category',
-                              e.target.value as ProductCategory,
-                            )
-                          }
-                          className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        >
-                          {allowedCategories.hice.length > 0 && (
-                            <optgroup label="HICE">
-                              {allowedCategories.hice.map((cat) => (
-                                <option key={cat} value={cat}>
-                                  {cat}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          {allowedCategories.generalIndustrial.length > 0 && (
-                            <optgroup label="General Industrial">
-                              {allowedCategories.generalIndustrial.map((cat) => (
-                                <option key={cat} value={cat}>
-                                  {cat}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                        </select>
-                      </td>
+                    <Fragment key={row.tempId}>
+                      <tr className="align-top">
+                        <td className="py-3 px-3 min-w-[155px]">
+                          <select
+                            value={row.category}
+                            onChange={(e) =>
+                              handleRowChange(
+                                row.tempId,
+                                'category',
+                                e.target.value as ProductCategory,
+                              )
+                            }
+                            className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            {allowedCategories.hice.length > 0 && (
+                              <optgroup label="HICE">
+                                {allowedCategories.hice.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {allowedCategories.generalIndustrial.length > 0 && (
+                              <optgroup label="General Industrial">
+                                {allowedCategories.generalIndustrial.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </select>
+                        </td>
 
-                      <td className="py-3 px-3 min-w-[165px] max-w-[190px]">
-                        {assignedPics.length === 0 ? (
-                          <div className="text-xs text-amber-700 font-medium">
-                            No PIC assigned
+                        <td className="py-3 px-3 min-w-[160px] max-w-[185px]">
+                          {assignedPics.length === 0 ? (
+                            <div className="text-xs text-amber-700 font-medium">
+                              No PIC assigned
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5 min-w-0">
+                              {assignedPics.map((pic) => (
+                                <div key={pic.id} className="min-w-0">
+                                  <div className="text-xs font-medium text-slate-900 truncate">
+                                    {pic.name}
+                                  </div>
+                                  <div
+                                    className="text-xs text-slate-500 font-sans truncate"
+                                    title={pic.email}
+                                  >
+                                    {pic.email}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 min-w-[270px] space-y-2">
+                          <input
+                            type="text"
+                            value={row.title}
+                            onChange={(e) => handleRowChange(row.tempId, 'title', e.target.value)}
+                            placeholder="Enter product name, model, or technical specs..."
+                            className="w-full h-9 rounded-lg border border-slate-300 px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <input
+                              type="text"
+                              value={row.blibliSku}
+                              onChange={(e) =>
+                                handleRowChange(row.tempId, 'blibliSku', e.target.value)
+                              }
+                              placeholder="Blibli SKU / Ref (Optional)"
+                              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-sans text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                            <input
+                              type="text"
+                              value={row.salesNotes}
+                              onChange={(e) =>
+                                handleRowChange(row.tempId, 'salesNotes', e.target.value)
+                              }
+                              placeholder="Sales notes for Product PIC..."
+                              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
                           </div>
-                        ) : (
-                          <div className="space-y-1.5 min-w-0">
-                            {assignedPics.map((pic) => (
-                              <div key={pic.id} className="min-w-0">
-                                <div className="text-xs font-medium text-slate-900 truncate">
-                                  {pic.name}
-                                </div>
-                                <div
-                                  className="text-xs text-slate-500 font-sans truncate"
-                                  title={pic.email}
-                                >
-                                  {pic.email}
-                                </div>
+
+                          {/* Multiple Delivery Locations? Toggle */}
+                          <div className="pt-1 border-t border-slate-100 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={row.hasMultipleLocations}
+                                  onChange={(e) =>
+                                    handleToggleMultipleLocations(row.tempId, e.target.checked)
+                                  }
+                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                />
+                                <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                                <span>Multiple Delivery Locations?</span>
+                              </label>
+                              {row.hasMultipleLocations && (
+                                <span className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 tabular-nums">
+                                  {row.splits.length} split{row.splits.length === 1 ? '' : 's'} · Total{' '}
+                                  {displayQty}
+                                </span>
+                              )}
+                            </div>
+
+                            {!row.hasMultipleLocations && (
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                                <input
+                                  type="text"
+                                  value={row.destCity}
+                                  onChange={(e) => {
+                                    const nextCity = e.target.value;
+                                    setRows((prev) =>
+                                      prev.map((r) =>
+                                        r.tempId === row.tempId
+                                          ? {
+                                              ...r,
+                                              destCity: nextCity,
+                                              destProvince: nextCity.trim()
+                                                ? guessProvinceFromCity(nextCity)
+                                                : r.destProvince,
+                                            }
+                                          : r,
+                                      ),
+                                    );
+                                  }}
+                                  placeholder="City (e.g. Jakarta Pusat)"
+                                  className="sm:col-span-4 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                />
+                                <input
+                                  type="text"
+                                  value={row.destPostalCode}
+                                  onChange={(e) =>
+                                    handleRowChange(row.tempId, 'destPostalCode', e.target.value)
+                                  }
+                                  placeholder="Postal"
+                                  className="sm:col-span-3 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs tabular-nums text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                />
+                                <input
+                                  type="text"
+                                  value={row.destAddress}
+                                  onChange={(e) =>
+                                    handleRowChange(row.tempId, 'destAddress', e.target.value)
+                                  }
+                                  placeholder="Delivery Address..."
+                                  className="sm:col-span-5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                />
                               </div>
-                            ))}
+                            )}
                           </div>
-                        )}
-                      </td>
+                        </td>
 
-                      <td className="py-3 px-3 min-w-[240px] space-y-2">
-                        <input
-                          type="text"
-                          value={row.title}
-                          onChange={(e) => handleRowChange(row.tempId, 'title', e.target.value)}
-                          placeholder="Enter product name, model, or technical specs..."
-                          className="w-full h-9 rounded-lg border border-slate-300 px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                          <input
-                            type="text"
-                            value={row.blibliSku}
-                            onChange={(e) =>
-                              handleRowChange(row.tempId, 'blibliSku', e.target.value)
-                            }
-                            placeholder="Blibli SKU / Ref (Optional)"
-                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-sans text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                          />
-                          <input
-                            type="text"
-                            value={row.salesNotes}
-                            onChange={(e) =>
-                              handleRowChange(row.tempId, 'salesNotes', e.target.value)
-                            }
-                            placeholder="Sales notes for Product PIC..."
-                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                          />
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-3 w-28 min-w-[96px]">
-                        <input
-                          type="number"
-                          min={1}
-                          value={row.quantity}
-                          onChange={(e) =>
-                            handleRowChange(
-                              row.tempId,
-                              'quantity',
-                              Math.max(1, Number.parseInt(e.target.value, 10) || 1),
-                            )
-                          }
-                          className="w-full min-w-[96px] h-9 rounded-lg border border-slate-300 px-2.5 text-sm font-medium text-center font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
-                      </td>
-
-                      <td className="py-3 px-3 w-36 min-w-[135px] space-y-1.5">
-                        <div className="flex items-center gap-1">
+                        <td className="py-3 px-3 w-28 min-w-[96px]">
                           <input
                             type="number"
-                            min={0}
-                            step="0.01"
-                            value={row.requestedMarginPercent}
-                            onChange={(e) => {
-                              const parsed = Number.parseFloat(e.target.value);
-                              setRows((prev) =>
-                                prev.map((r) =>
-                                  r.tempId === row.tempId
-                                    ? {
-                                        ...r,
-                                        requestedMarginPercent: Number.isNaN(parsed)
-                                          ? 0
-                                          : Math.max(0, parsed),
-                                        marginManuallyEdited: true,
-                                      }
-                                    : r,
-                                ),
-                              );
-                            }}
-                            className={`w-20 h-9 rounded-lg border px-2 text-xs font-sans tabular-nums focus:outline-none focus:ring-2 ${
-                              isBelowMin
-                                ? 'border-amber-400 bg-amber-50 text-amber-900 focus:ring-amber-500'
-                                : 'border-slate-300 bg-white text-slate-900 focus:ring-blue-600'
+                            min={1}
+                            readOnly={row.hasMultipleLocations}
+                            value={displayQty}
+                            onChange={(e) =>
+                              handleRowChange(
+                                row.tempId,
+                                'quantity',
+                                Math.max(1, Number.parseInt(e.target.value, 10) || 1),
+                              )
+                            }
+                            title={
+                              row.hasMultipleLocations
+                                ? 'Auto-summed from delivery splits below'
+                                : 'Order quantity'
+                            }
+                            className={`w-full min-w-[96px] h-9 rounded-lg border px-2.5 text-sm font-medium text-center font-sans tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                              row.hasMultipleLocations
+                                ? 'border-blue-200 bg-blue-50/70 text-blue-900 cursor-not-allowed'
+                                : 'border-slate-300 bg-white text-slate-900'
                             }`}
                           />
-                          <span className="text-xs text-slate-500">%</span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className="inline-flex items-center px-2 py-0.5 rounded-full border border-indigo-200 bg-indigo-50 text-[11px] font-sans font-medium text-indigo-800 whitespace-nowrap tabular-nums"
-                            title={`CoF for TOP ${activeTopDays} Days (${row.category})`}
-                          >
-                            CoF {cofPreview.toFixed(2)}%
-                          </span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">
-                            Min {minMargin}%
-                          </span>
-                        </div>
-                        {isBelowMin && (
-                          <div className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 space-y-1">
-                            <div className="text-[11px] font-semibold text-amber-800">
-                              Below min {minMargin}%
+                          {row.hasMultipleLocations && (
+                            <div className="text-[10px] text-center text-blue-700 font-medium mt-1">
+                              Auto-summed
                             </div>
-                            <label className="inline-flex items-center gap-1 text-[11px] text-amber-900 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={row.marginBelowMinimum}
-                                onChange={(e) =>
-                                  handleRowChange(
-                                    row.tempId,
-                                    'marginBelowMinimum',
-                                    e.target.checked,
-                                  )
-                                }
-                                className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
-                              />
-                              <span>Exception</span>
-                            </label>
-                          </div>
-                        )}
-                      </td>
+                          )}
+                        </td>
 
-                      <td className="py-3 px-3 w-36 min-w-[135px]">
-                        <input
-                          type="date"
-                          value={row.estimatedQuotationDate}
-                          onChange={(e) =>
-                            handleRowChange(row.tempId, 'estimatedQuotationDate', e.target.value)
-                          }
-                          className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
-                      </td>
-
-                      <td className="py-3 px-3 w-32 min-w-[120px]">
-                        <div className="space-y-1.5 min-w-0">
-                          <label className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap">
-                            <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
-                            <span>{row.referenceImageName ? 'Replace' : 'Upload'}</span>
+                        <td className="py-3 px-3 w-36 min-w-[135px] space-y-1.5">
+                          <div className="flex items-center gap-1">
                             <input
-                              type="file"
-                              accept="image/png, image/jpeg, image/webp"
-                              onChange={(e) => {
-                                void handleRowRefImageUpload(row.tempId, e.target.files?.[0]);
-                                e.target.value = '';
-                              }}
-                              className="sr-only"
-                            />
-                          </label>
-                          {row.referenceImageName && row.referenceImageUrl && (
-                            <div className="max-w-[120px] min-w-0">
-                              <ReferenceImageLink
-                                imageName={row.referenceImageName}
-                                imageUrl={row.referenceImageUrl}
-                                contextLabel={row.title || `Line Item (${row.category})`}
-                                onRemove={() =>
+                              type="number"
+                              min={0}
+                              step="0.1"
+                              value={row.requestedMarginPercent}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  const nextVal = stepMarginPercent(
+                                    row.requestedMarginPercent,
+                                    e.key === 'ArrowUp' ? 0.1 : -0.1,
+                                  );
                                   setRows((prev) =>
                                     prev.map((r) =>
                                       r.tempId === row.tempId
                                         ? {
                                             ...r,
-                                            referenceImageName: undefined,
-                                            referenceImageUrl: undefined,
+                                            requestedMarginPercent: nextVal,
+                                            marginManuallyEdited: true,
                                           }
                                         : r,
                                     ),
-                                  )
+                                  );
                                 }
-                              />
+                              }}
+                              onChange={(e) => {
+                                const parsed = Number.parseFloat(e.target.value);
+                                setRows((prev) =>
+                                  prev.map((r) =>
+                                    r.tempId === row.tempId
+                                      ? {
+                                          ...r,
+                                          requestedMarginPercent: Number.isNaN(parsed)
+                                            ? 0
+                                            : roundMarginPercent(parsed),
+                                          marginManuallyEdited: true,
+                                        }
+                                      : r,
+                                  ),
+                                );
+                              }}
+                              className={`w-20 h-9 rounded-lg border px-2 text-xs font-sans tabular-nums focus:outline-none focus:ring-2 ${
+                                isBelowMin
+                                  ? 'border-amber-400 bg-amber-50 text-amber-900 focus:ring-amber-500'
+                                  : 'border-slate-300 bg-white text-slate-900 focus:ring-blue-600'
+                              }`}
+                            />
+                            <span className="text-xs text-slate-500">%</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-full border border-indigo-200 bg-indigo-50 text-[11px] font-sans font-medium text-indigo-800 whitespace-nowrap tabular-nums"
+                              title={`CoF for TOP ${activeTopDays} Days (${row.category})`}
+                            >
+                              CoF {cofPreview.toFixed(2)}%
+                            </span>
+                            <span className="text-[11px] text-slate-500 tabular-nums">
+                              Min {minMargin}%
+                            </span>
+                          </div>
+                          {isBelowMin && (
+                            <div className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 space-y-1">
+                              <div className="text-[11px] font-semibold text-amber-800">
+                                Below min {minMargin}%
+                              </div>
+                              <label className="inline-flex items-center gap-1 text-[11px] text-amber-900 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={row.marginBelowMinimum}
+                                  onChange={(e) =>
+                                    handleRowChange(
+                                      row.tempId,
+                                      'marginBelowMinimum',
+                                      e.target.checked,
+                                    )
+                                  }
+                                  className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                                />
+                                <span>Exception</span>
+                              </label>
                             </div>
                           )}
-                        </div>
-                      </td>
+                        </td>
 
-                      <td className="py-3 px-3 w-12 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveRow(row.tempId)}
-                          disabled={rows.length <= 1}
-                          title="Remove row"
-                          className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
+                        <td className="py-3 px-3 w-36 min-w-[135px]">
+                          <input
+                            type="date"
+                            value={row.estimatedQuotationDate}
+                            onChange={(e) =>
+                              handleRowChange(row.tempId, 'estimatedQuotationDate', e.target.value)
+                            }
+                            className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </td>
+
+                        <td className="py-3 px-3 w-32 min-w-[120px]">
+                          <div className="space-y-1.5 min-w-0">
+                            <label className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap">
+                              <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
+                              <span>{row.referenceImageName ? 'Replace' : 'Upload'}</span>
+                              <input
+                                type="file"
+                                accept="image/png, image/jpeg, image/webp"
+                                onChange={(e) => {
+                                  void handleRowRefImageUpload(row.tempId, e.target.files?.[0]);
+                                  e.target.value = '';
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+                            {row.referenceImageName && row.referenceImageUrl && (
+                              <div className="max-w-[120px] min-w-0">
+                                <ReferenceImageLink
+                                  imageName={row.referenceImageName}
+                                  imageUrl={row.referenceImageUrl}
+                                  contextLabel={row.title || `Line Item (${row.category})`}
+                                  onRemove={() =>
+                                    setRows((prev) =>
+                                      prev.map((r) =>
+                                        r.tempId === row.tempId
+                                          ? {
+                                              ...r,
+                                              referenceImageName: undefined,
+                                              referenceImageUrl: undefined,
+                                            }
+                                          : r,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 w-12 text-center">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRow(row.tempId)}
+                            disabled={rows.length <= 1}
+                            title="Remove row"
+                            className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+
+                      {/* Inline Expandable Multi-Location Splits Sub-Table */}
+                      {row.hasMultipleLocations && (
+                        <tr className="bg-slate-50/80">
+                          <td colSpan={8} className="px-4 py-3 border-t border-blue-100">
+                            <div className="rounded-xl border border-blue-200 bg-white overflow-hidden">
+                              <div className="px-3.5 py-2 bg-blue-50/70 border-b border-blue-100 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 text-xs font-semibold text-blue-900">
+                                  <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                                  <span>
+                                    Delivery Splits for &ldquo;{row.title.trim() || 'This SKU'}&rdquo;
+                                  </span>
+                                  <span className="text-[11px] font-normal text-blue-700">
+                                    (Split Qty auto-sums into parent Qty: {displayQty})
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddSplitToRow(row.tempId)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>Add Split Location</span>
+                                </button>
+                              </div>
+
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse text-xs">
+                                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                                    <tr>
+                                      <th className="py-2 px-3 font-semibold w-44">Province</th>
+                                      <th className="py-2 px-3 font-semibold w-44">
+                                        Destination City <span className="text-rose-600">*</span>
+                                      </th>
+                                      <th className="py-2 px-3 font-semibold w-28">Postal Code</th>
+                                      <th className="py-2 px-3 font-semibold">Delivery Address</th>
+                                      <th className="py-2 px-3 font-semibold w-28 text-right">
+                                        Split Qty <span className="text-rose-600">*</span>
+                                      </th>
+                                      <th className="py-2 px-3 font-semibold w-14 text-center">Del</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {row.splits.map((sp) => (
+                                      <tr key={sp.tempSplitId}>
+                                        <td className="py-2 px-3">
+                                          <select
+                                            value={sp.destinationProvince}
+                                            onChange={(e) =>
+                                              handleUpdateSplitInRow(
+                                                row.tempId,
+                                                sp.tempSplitId,
+                                                'destinationProvince',
+                                                e.target.value,
+                                              )
+                                            }
+                                            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                          >
+                                            {INDONESIAN_PROVINCES.map((prov) => (
+                                              <option key={prov} value={prov}>
+                                                {prov}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </td>
+                                        <td className="py-2 px-3">
+                                          <input
+                                            type="text"
+                                            value={sp.destinationCity}
+                                            onChange={(e) =>
+                                              handleUpdateSplitInRow(
+                                                row.tempId,
+                                                sp.tempSplitId,
+                                                'destinationCity',
+                                                e.target.value,
+                                              )
+                                            }
+                                            placeholder="e.g., Surabaya"
+                                            className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                          />
+                                        </td>
+                                        <td className="py-2 px-3">
+                                          <input
+                                            type="text"
+                                            value={sp.postalCode}
+                                            onChange={(e) =>
+                                              handleUpdateSplitInRow(
+                                                row.tempId,
+                                                sp.tempSplitId,
+                                                'postalCode',
+                                                e.target.value,
+                                              )
+                                            }
+                                            placeholder="60271"
+                                            className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                          />
+                                        </td>
+                                        <td className="py-2 px-3">
+                                          <input
+                                            type="text"
+                                            value={sp.deliveryAddress}
+                                            onChange={(e) =>
+                                              handleUpdateSplitInRow(
+                                                row.tempId,
+                                                sp.tempSplitId,
+                                                'deliveryAddress',
+                                                e.target.value,
+                                              )
+                                            }
+                                            placeholder="Street, building, branch name..."
+                                            className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                          />
+                                        </td>
+                                        <td className="py-2 px-3">
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            value={sp.splitQty}
+                                            onChange={(e) =>
+                                              handleUpdateSplitInRow(
+                                                row.tempId,
+                                                sp.tempSplitId,
+                                                'splitQty',
+                                                Math.max(1, Number.parseInt(e.target.value, 10) || 1),
+                                              )
+                                            }
+                                            className="w-full rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold text-right tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                          />
+                                        </td>
+                                        <td className="py-2 px-3 text-center">
+                                          <button
+                                            type="button"
+                                            disabled={row.splits.length <= 1}
+                                            onClick={() =>
+                                              handleRemoveSplitFromRow(row.tempId, sp.tempSplitId)
+                                            }
+                                            className="p-1 text-slate-400 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
+                                            title="Remove split"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>
