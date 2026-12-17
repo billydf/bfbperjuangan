@@ -8,7 +8,7 @@ import {
   RFQ,
   SalesSector,
 } from '../types/rfq';
-import { getHoursAgoIso, getOffsetIsoDate, getTodayIsoDate } from '../utils/formatters';
+import { getHoursAgoIso, getOffsetIsoDate, getTodayIsoDate, isUserActive } from '../utils/formatters';
 
 export const INITIAL_PRODUCT_CATEGORIES: ProductCategoryConfig[] = [
   {
@@ -472,7 +472,10 @@ export function getPicsForCategory(
   users: AppUser[] = ALL_USERS,
 ): AppUser[] {
   return users.filter(
-    (u) => u.role === 'PRODUCT_PIC' && (u.assignedCategories ?? []).includes(category),
+    (u) =>
+      isUserActive(u) &&
+      u.role === 'PRODUCT_PIC' &&
+      (u.assignedCategories ?? []).includes(category),
   );
 }
 

@@ -18,6 +18,7 @@ import {
   getCorporateDiscountDefault,
   isJabodetabekLocation,
 } from '../utils/shipmentCalculator';
+import { isUserActive } from '../utils/formatters';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 const MULTI_LOC_STORAGE_KEY = 'bfbperjuangan_multiloc_store_v1';
@@ -1268,7 +1269,7 @@ export async function updateProductSkuCostAndDimensions(params: {
 export async function fetchSalesAdminWorkloads(
   users: AppUser[],
 ): Promise<SalesAdminWorkloadRow[]> {
-  const salesAdmins = users.filter((u) => u.role === 'SALES_ADMIN');
+  const salesAdmins = users.filter((u) => u.role === 'SALES_ADMIN' && isUserActive(u));
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -1278,22 +1279,29 @@ export async function fetchSalesAdminWorkloads(
           'sales_admin_id,sales_admin_email,active_rfq_count,active_sku_load,active_shipment_points,active_warehouse_qty,completed_sku_count',
         );
       if (!error && data && data.length > 0) {
-        return (data as Array<Record<string, unknown>>).map((row) => {
-          const id = String(row.sales_admin_id ?? '');
-          const matchedUser = salesAdmins.find(
-            (u) => u.id === id || u.email.toLowerCase() === String(row.sales_admin_email ?? '').toLowerCase(),
-          );
-          return {
-            sales_admin_id: id,
-            sales_admin_name: matchedUser?.name ?? String(row.sales_admin_email ?? id),
-            sales_admin_email: String(row.sales_admin_email ?? matchedUser?.email ?? ''),
-            active_rfq_count: Number(row.active_rfq_count ?? 0),
-            active_sku_load: Number(row.active_sku_load ?? 0),
-            active_shipment_points: Number(row.active_shipment_points ?? 0),
-            active_warehouse_qty: Number(row.active_warehouse_qty ?? 0),
-            completed_sku_count: Number(row.completed_sku_count ?? 0),
-          };
-        });
+        const rows = (data as Array<Record<string, unknown>>)
+          .map((row) => {
+            const id = String(row.sales_admin_id ?? '');
+            const rowEmail = String(row.sales_admin_email ?? '').toLowerCase();
+            const matchedUser = salesAdmins.find(
+              (u) => u.id === id || u.email.toLowerCase() === rowEmail,
+            );
+            if (!matchedUser) return null;
+            return {
+              sales_admin_id: id,
+              sales_admin_name: matchedUser.name,
+              sales_admin_email: String(row.sales_admin_email ?? matchedUser.email ?? ''),
+              active_rfq_count: Number(row.active_rfq_count ?? 0),
+              active_sku_load: Number(row.active_sku_load ?? 0),
+              active_shipment_points: Number(row.active_shipment_points ?? 0),
+              active_warehouse_qty: Number(row.active_warehouse_qty ?? 0),
+              completed_sku_count: Number(row.completed_sku_count ?? 0),
+            };
+          })
+          .filter((r): r is SalesAdminWorkloadRow => r !== null);
+        if (rows.length > 0 || salesAdmins.length === 0) {
+          return rows;
+        }
       }
     } catch {
       // fall through to local computation

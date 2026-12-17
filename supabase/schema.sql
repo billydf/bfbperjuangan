@@ -347,9 +347,42 @@ SELECT
   COALESCE(SUM(CASE WHEN sku.calc_status <> 'DONE' AND sp.fulfillment_method = 'WAREHOUSE' THEN sp.split_qty ELSE 0 END), 0) AS active_warehouse_qty,
   COUNT(DISTINCT CASE WHEN sku.calc_status = 'DONE' AND sp.fulfillment_method = 'WAREHOUSE' THEN sku.id END) AS completed_sku_count
 FROM public.app_users u
+LEFT JOIN public.profiles p ON (p.id::text = u.id OR LOWER(p.email) = LOWER(u.email))
 LEFT JOIN public.rfqs r ON r.assigned_sales_admin_id = u.id
 LEFT JOIN public.rfq_sku_items sku ON sku.assigned_sales_admin_id = u.id
 LEFT JOIN public.rfq_shipment_splits sp ON sp.rfq_sku_item_id = sku.id
 WHERE LOWER(u.role) IN ('sales_admin', 'sales admin')
+  AND COALESCE(p.is_active, TRUE) = TRUE
+  AND COALESCE(u.status, 'Active') <> 'Deactivated'
 GROUP BY u.id, u.email;
+
+-- 13. USER PROFILES (Soft-Delete / Deactivation)
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  deactivated_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'Allow full UAT access profiles') THEN
+    CREATE POLICY "Allow full UAT access profiles" ON public.profiles FOR ALL USING (true) WITH CHECK (true);
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND tablename = 'profiles'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+  END IF;
+END $$;
+
 

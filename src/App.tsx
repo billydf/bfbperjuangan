@@ -3,7 +3,7 @@ import { ActivateAccountPage } from './components/ActivateAccountPage';
 import { ExecutiveDashboard } from './components/ExecutiveDashboard';
 import { ExecutiveRfqDetailModal } from './components/ExecutiveRfqDetailModal';
 import { ExportReportModal } from './components/ExportReportModal';
-import { LoginPage } from './components/LoginPage';
+import { DEACTIVATED_ACCOUNT_ERROR, LoginPage } from './components/LoginPage';
 import { MultiLocationRfqWorkspace } from './components/MultiLocationRfqWorkspace';
 import { ProductPricingModal } from './components/ProductPricingModal';
 import { ProductQueue } from './components/ProductQueue';
@@ -22,6 +22,7 @@ import {
   buildSeedRfqs,
   getCategoriesForUser,
   getPicRecipientsForCategory,
+  getPrimaryPicForCategory,
   INITIAL_CUSTOMERS,
   INITIAL_PRODUCT_CATEGORIES,
 } from './data/seedData';
@@ -31,6 +32,7 @@ import {
   syncProductPricingToMultiLoc,
 } from './lib/multiLocationRfq';
 import {
+  checkProfileIsActive,
   EMPTY_BRANDING_SETTINGS,
   EMPTY_WEBHOOK_SETTINGS,
   fetchAllAppData,
@@ -40,6 +42,7 @@ import {
   saveWebhookSettingsInDb,
   seedDatabaseWithInitialData,
   subscribeToDatabaseChanges,
+  updateUserProfileActiveStatusInDb,
   upsertCategoryInDb,
   upsertRfqAndItemsInDb,
   upsertUserInDb,
@@ -79,6 +82,7 @@ import {
   getOffsetIsoDate,
   getTodayIsoDate,
   isItemDropshipOrNonPhysical,
+  isUserActive,
   rfqNeedsShippingCalculation,
   UnifiedStatusFilter,
 } from './utils/formatters';
@@ -150,6 +154,7 @@ export default function App() {
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rfqDataVersion, setRfqDataVersion] = useState(0);
+  const [sessionErrorMsg, setSessionErrorMsg] = useState('');
 
   const hydrateFromSupabase = useCallback(async () => {
     if (!isSupabaseConfigured) return;
@@ -265,6 +270,32 @@ export default function App() {
     () => users.find((u) => u.id === currentUserId) ?? null,
     [users, currentUserId],
   );
+
+  // Enforce active profile check for signed-in / persisted sessions
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!isUserActive(currentUser)) {
+      if (supabase) void supabase.auth.signOut();
+      setCurrentUserId(null);
+      setSessionErrorMsg(DEACTIVATED_ACCOUNT_ERROR);
+      return;
+    }
+
+    if (!isSupabaseConfigured || !supabase) return;
+    let cancelled = false;
+    void (async () => {
+      const dbActive = await checkProfileIsActive(currentUser.id, currentUser.email);
+      if (!cancelled && dbActive === false) {
+        await supabase.auth.signOut();
+        setCurrentUserId(null);
+        setSessionErrorMsg(DEACTIVATED_ACCOUNT_ERROR);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
 
   // Strict route & tab guard: Logistics Calculator is exclusively accessible by SALES_ADMIN
   useEffect(() => {
@@ -384,6 +415,13 @@ export default function App() {
   );
 
   const handleLogin = (user: AppUser) => {
+    if (!isUserActive(user)) {
+      if (supabase) void supabase.auth.signOut();
+      setCurrentUserId(null);
+      setSessionErrorMsg(DEACTIVATED_ACCOUNT_ERROR);
+      return;
+    }
+    setSessionErrorMsg('');
     setUsers((prev) =>
       prev.some((u) => u.id === user.id)
         ? prev.map((u) => (u.id === user.id ? { ...u, ...user } : u))
@@ -458,6 +496,22 @@ export default function App() {
       isNew ? [...prev, savedUser] : prev.map((u) => (u.id === savedUser.id ? savedUser : u)),
     );
     void upsertUserInDb(savedUser);
+  };
+
+  const handleToggleUserActive = async (targetUser: AppUser, nextIsActive: boolean) => {
+    const result = await updateUserProfileActiveStatusInDb(targetUser, nextIsActive);
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === targetUser.id || u.email.toLowerCase() === targetUser.email.toLowerCase()
+          ? {
+              ...u,
+              isActive: nextIsActive,
+              deactivatedAt: result.deactivatedAt,
+              status: nextIsActive ? 'Active' : 'Deactivated',
+            }
+          : u,
+      ),
+    );
   };
 
   const handleSaveWebhookSettings = async (
@@ -934,7 +988,7 @@ export default function App() {
 
     if (autoCreatedReq) {
       users
-        .filter((u) => u.role === 'SALES_ADMIN')
+        .filter((u) => u.role === 'SALES_ADMIN' && isUserActive(u))
         .forEach((sa, idx) => {
           alerts.push({
             id: `notif-${Date.now()}-sa-${idx}`,
@@ -1041,8 +1095,8 @@ export default function App() {
 
     const recipients =
       payload.assignmentMode === 'BROADCAST'
-        ? users.filter((u) => u.role === 'SALES_ADMIN')
-        : assignedSaUser
+        ? users.filter((u) => u.role === 'SALES_ADMIN' && isUserActive(u))
+        : assignedSaUser && isUserActive(assignedSaUser)
         ? [assignedSaUser]
         : [];
 
@@ -1602,38 +1656,45 @@ export default function App() {
         ? Number(sourceRfq.topDays)
         : 0;
 
-    const clonedItems: RfqItem[] = sourceRfq.items.map((item, idx) => ({
-      ...item,
-      id: `item-${Date.now()}-${idx}`,
-      cogsIdr: 0,
-      previousQuantity: undefined,
-      previousCogsIdr: undefined,
-      isPriced: false,
-      pricingStatus: 'Pending Pricing',
-      acceptedAt: undefined,
-      acceptedBy: undefined,
-      delayedReason: undefined,
-      quotedBatchNumber: undefined,
-      qtyModifiedReverify: false,
-      priceValidUntil: '',
-      productNotes: '',
-      attachments: [],
-      pricedByPicName: undefined,
-      sellingPriceIdr: undefined,
-      finalLineTotalIdr: undefined,
-      shippingCostTotalIdr: 0,
-      shipping_cost: 0,
-      shippingRatePerKgIdr: undefined,
-      shippingManualOverride: false,
-      chargeableWeightKg: undefined,
-      targetMarginAmountIdr: 0,
-      marginAmountIdr: 0,
-      cofPercent: calculateCofPercent(topDays, item.category),
-      cofAmountIdr: 0,
-      revisionRequested: false,
-      revisionNote: '',
-      estimatedQuotationDate: estDate,
-    }));
+    const clonedItems: RfqItem[] = sourceRfq.items.map((item, idx) => {
+      const activePicInfo = getPrimaryPicForCategory(item.category, users);
+      return {
+        ...item,
+        id: `item-${Date.now()}-${idx}`,
+        assignedPicId: activePicInfo.primary?.id ?? '',
+        assignedPicName: activePicInfo.primary?.name ?? 'Unassigned',
+        assignedPicIds: activePicInfo.all.map((p) => p.id),
+        assignedPicNames: activePicInfo.all.map((p) => p.name),
+        cogsIdr: 0,
+        previousQuantity: undefined,
+        previousCogsIdr: undefined,
+        isPriced: false,
+        pricingStatus: 'Pending Pricing',
+        acceptedAt: undefined,
+        acceptedBy: undefined,
+        delayedReason: undefined,
+        quotedBatchNumber: undefined,
+        qtyModifiedReverify: false,
+        priceValidUntil: '',
+        productNotes: '',
+        attachments: [],
+        pricedByPicName: undefined,
+        sellingPriceIdr: undefined,
+        finalLineTotalIdr: undefined,
+        shippingCostTotalIdr: 0,
+        shipping_cost: 0,
+        shippingRatePerKgIdr: undefined,
+        shippingManualOverride: false,
+        chargeableWeightKg: undefined,
+        targetMarginAmountIdr: 0,
+        marginAmountIdr: 0,
+        cofPercent: calculateCofPercent(topDays, item.category),
+        cofAmountIdr: 0,
+        revisionRequested: false,
+        revisionNote: '',
+        estimatedQuotationDate: estDate,
+      };
+    });
 
     const clonedRfq: RFQ = {
       id: `rfq-${Date.now()}`,
@@ -1875,7 +1936,14 @@ export default function App() {
   }
 
   if (!currentUser) {
-    return <LoginPage users={users} onLogin={handleLogin} />;
+    return (
+      <LoginPage
+        users={users}
+        externalError={sessionErrorMsg}
+        onClearExternalError={() => setSessionErrorMsg('')}
+        onLogin={handleLogin}
+      />
+    );
   }
 
   const isSales = currentUser.role === 'SALES';
@@ -2371,6 +2439,8 @@ export default function App() {
               onSaveBrandingSettings={handleSaveBrandingSettings}
               onSelectRfq={handleOpenRfqDetail}
               onSaveUser={handleSaveUser}
+              onToggleUserActive={handleToggleUserActive}
+              onRefreshProfiles={hydrateFromSupabase}
               onSaveCategory={handleSaveCategory}
               onOpenExport={() => setIsExportModalOpen(true)}
             />
@@ -2414,6 +2484,7 @@ export default function App() {
         <ExecutiveRfqDetailModal
           rfq={selectedRfq}
           currentUser={currentUser}
+          users={users}
           categoryConfigs={categoryConfigs}
           customers={customers}
           onClose={() => setSelectedRfqId(null)}

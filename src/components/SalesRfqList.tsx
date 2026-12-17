@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Copy, Download, Eye, FileDown, Search } from 'lucide-react';
+import { Clock, Copy, Download, Eye, FileDown, Search, AlertTriangle } from 'lucide-react';
 import { usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import { AppUser, Customer, RFQ } from '../types/rfq';
 import {
   formatDisplayDate,
+  formatNameWithInactive,
   getEditWindowInfo,
   matchesUnifiedStatusFilter,
+  rfqNeedsReassignment,
   UNIFIED_STATUS_SELECT_OPTIONS,
   UnifiedStatusFilter,
 } from '../utils/formatters';
@@ -234,11 +236,20 @@ export function SalesRfqList({
               {paginatedRows.map((rfq) => {
                 const uniquePics = Array.from(
                   new Set(
-                    rfq.items.flatMap((i) =>
-                      i.assignedPicNames && i.assignedPicNames.length > 0
-                        ? i.assignedPicNames
-                        : [i.assignedPicName],
-                    ),
+                    rfq.items.flatMap((i) => {
+                      if (i.assignedPicNames && i.assignedPicNames.length > 0) {
+                        return i.assignedPicNames.map((name, idx) =>
+                          formatNameWithInactive(name, users, {
+                            id: i.assignedPicIds?.[idx],
+                          }),
+                        );
+                      }
+                      return [
+                        formatNameWithInactive(i.assignedPicName, users, {
+                          id: i.assignedPicId,
+                        }),
+                      ];
+                    }),
                   ),
                 );
                 const pricedCount = rfq.items.filter((i) => i.pricingStatus === 'Priced').length;
@@ -309,10 +320,18 @@ export function SalesRfqList({
                       {uniquePics.join(', ')}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <StatusBadge
-                        status={rfq.status}
-                        hasRevisionRequest={rfq.hasRevisionRequest}
-                      />
+                      <div className="flex flex-col items-start gap-1">
+                        <StatusBadge
+                          status={rfq.status}
+                          hasRevisionRequest={rfq.hasRevisionRequest}
+                        />
+                        {rfqNeedsReassignment(rfq, users) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium bg-amber-50 text-amber-800 border-amber-300">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Needs Reassignment</span>
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 align-top">
                       <RfqSlaCell rfq={rfq} nowMs={nowMs} />

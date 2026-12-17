@@ -7,6 +7,7 @@ import {
   formatIdr,
   generateBatchQuotationNumber,
   getMinMarginPercent,
+  isUserActive,
   roundMarginPercent,
   stepMarginPercent,
 } from '../utils/formatters';
@@ -36,7 +37,7 @@ export function SalesRequestQuotationModal({
   onSubmitQuotationRequest,
 }: SalesRequestQuotationModalProps) {
   const salesAdmins = useMemo(
-    () => users.filter((u) => u.role === 'SALES_ADMIN'),
+    () => users.filter((u) => u.role === 'SALES_ADMIN' && isUserActive(u)),
     [users],
   );
 

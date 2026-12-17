@@ -1,4 +1,4 @@
-import { ProductCategory, QuotationRequest, RFQ, RfqItem, RfqStatus } from '../types/rfq';
+import { AppUser, ProductCategory, QuotationRequest, RFQ, RfqItem, RfqStatus } from '../types/rfq';
 
 export function formatIdr(amount: number): string {
   const safe = Number.isFinite(amount) ? amount : 0;
@@ -729,4 +729,104 @@ export function matchesUnifiedStatusFilter(
   }
   return rfqStatus === filter;
 }
+
+export function isUserActive(user?: Pick<AppUser, 'isActive' | 'status'> | null): boolean {
+  if (!user) return false;
+  return user.isActive !== false && user.status !== 'Deactivated';
+}
+
+export function findMatchingUser(
+  users: AppUser[],
+  opts: { id?: string | null; email?: string | null; name?: string | null },
+): AppUser | undefined {
+  const cleanId = String(opts.id || '').trim();
+  const cleanEmail = String(opts.email || '').trim().toLowerCase();
+  const cleanName = String(opts.name || '').trim().toLowerCase();
+
+  if (cleanId) {
+    const byId = users.find((u) => u.id === cleanId);
+    if (byId) return byId;
+  }
+  if (cleanEmail) {
+    const byEmail = users.find((u) => u.email.trim().toLowerCase() === cleanEmail);
+    if (byEmail) return byEmail;
+  }
+  if (cleanName) {
+    const baseName = cleanName.replace(/\s*\(inactive\)\s*$/i, '').trim();
+    const byName = users.find((u) => u.name.trim().toLowerCase() === baseName);
+    if (byName) return byName;
+  }
+  return undefined;
+}
+
+export function isUserDeactivatedByRef(
+  users: AppUser[],
+  opts: { id?: string | null; email?: string | null; name?: string | null },
+): boolean {
+  const matched = findMatchingUser(users, opts);
+  return Boolean(matched && !isUserActive(matched));
+}
+
+export function formatNameWithInactive(
+  name: string,
+  users: AppUser[],
+  opts?: { id?: string | null; email?: string | null },
+): string {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return '-';
+  if (/\(Inactive\)$/i.test(trimmed)) return trimmed;
+  const deactivated = isUserDeactivatedByRef(users, {
+    id: opts?.id,
+    email: opts?.email,
+    name: trimmed,
+  });
+  return deactivated ? `${trimmed} (Inactive)` : trimmed;
+}
+
+export function rfqNeedsReassignment(rfq: RFQ, users: AppUser[]): boolean {
+  if (!rfq || rfq.status === 'Win' || rfq.status === 'Loss') return false;
+
+  if (
+    isUserDeactivatedByRef(users, {
+      id: rfq.salesId,
+      email: rfq.salesEmail,
+      name: rfq.salesName,
+    })
+  ) {
+    return true;
+  }
+
+  for (const item of rfq.items || []) {
+    if (item.pricingStatus === 'Quoted') continue;
+    if (
+      item.assignedPicId &&
+      isUserDeactivatedByRef(users, { id: item.assignedPicId, name: item.assignedPicName })
+    ) {
+      return true;
+    }
+    const picIds = item.assignedPicIds || [];
+    if (picIds.some((pid) => isUserDeactivatedByRef(users, { id: pid }))) {
+      return true;
+    }
+  }
+
+  for (const req of rfq.quotationRequests || []) {
+    if (req.status === 'Completed') continue;
+    if (
+      req.assignedSalesAdminId &&
+      isUserDeactivatedByRef(users, { id: req.assignedSalesAdminId, name: req.assignedSalesAdminName })
+    ) {
+      return true;
+    }
+    if (
+      req.claimedBySalesAdminId &&
+      isUserDeactivatedByRef(users, { id: req.claimedBySalesAdminId, name: req.claimedBySalesAdminName })
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 

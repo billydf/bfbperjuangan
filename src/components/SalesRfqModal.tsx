@@ -35,9 +35,11 @@ import {
   formatDisplayDate,
   formatFileSize,
   formatIdr,
+  formatNameWithInactive,
   getEditWindowInfo,
   getMinMarginPercent,
   isItemDropshipOrNonPhysical,
+  rfqNeedsReassignment,
   rfqNeedsShippingCalculation,
   roundMarginPercent,
   stepMarginPercent,
@@ -500,7 +502,10 @@ export function SalesRfqModal({
               <div className="min-w-0">
                 <div className="text-xs font-medium text-slate-500">Sales Owner</div>
                 <div className="text-sm font-medium text-slate-900 mt-0.5 break-words">
-                  {rfq.salesName}
+                  {formatNameWithInactive(rfq.salesName, users, {
+                    id: rfq.salesId,
+                    email: rfq.salesEmail,
+                  })}
                 </div>
                 <div
                   className="text-xs text-slate-500 mt-0.5 break-all"
@@ -565,14 +570,33 @@ export function SalesRfqModal({
                           · {req.itemIds.length} item{req.itemIds.length === 1 ? '' : 's'} ·{' '}
                           {req.assignmentMode === 'BROADCAST'
                             ? req.claimedBySalesAdminName
-                              ? `Broadcast (Claimed by ${req.claimedBySalesAdminName})`
+                              ? `Broadcast (Claimed by ${formatNameWithInactive(
+                                  req.claimedBySalesAdminName,
+                                  users,
+                                  { id: req.claimedBySalesAdminId },
+                                )})`
                               : 'Broadcast Pool (Waiting First Sales Admin to Accept)'
-                            : `Assigned to ${req.assignedSalesAdminName}`}
+                            : `Assigned to ${formatNameWithInactive(
+                                req.assignedSalesAdminName || '',
+                                users,
+                                { id: req.assignedSalesAdminId },
+                              )}`}
                         </span>
                       </div>
                       <StatusBadge status={req.status} />
                     </div>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {rfqNeedsReassignment(rfq, users) && (
+              <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3 text-xs">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">Needs Reassignment:</span> One or more assigned
+                  colleagues on this active RFQ have been deactivated. Historical names remain
+                  preserved below for audit traceability.
                 </div>
               </div>
             )}
@@ -691,7 +715,12 @@ export function SalesRfqModal({
                             <span aria-hidden="true">·</span>
                             <span className="font-medium text-slate-800">{item.category}</span>
                             <span aria-hidden="true">·</span>
-                            <span>PIC: {item.assignedPicName}</span>
+                            <span>
+                              PIC:{' '}
+                              {formatNameWithInactive(item.assignedPicName, users, {
+                                id: item.assignedPicId,
+                              })}
+                            </span>
                             <span aria-hidden="true">·</span>
                             <span>Est. Quote: {formatDisplayDate(item.estimatedQuotationDate)}</span>
                           </div>

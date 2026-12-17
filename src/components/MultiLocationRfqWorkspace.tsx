@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   Layers,
   MapPin,
@@ -29,7 +30,7 @@ import {
   RfqSkuItem,
   SalesAdminWorkloadRow,
 } from '../types/rfq';
-import { formatIdr } from '../utils/formatters';
+import { formatIdr, formatNameWithInactive, isUserActive } from '../utils/formatters';
 import { SalesAdminLogisticsAndMarginPanel } from './SalesAdminLogisticsAndMarginPanel';
 
 interface MultiLocationRfqWorkspaceProps {
@@ -265,7 +266,9 @@ export function MultiLocationRfqWorkspace({
 
   const adminNameMap = useMemo(() => {
     const map = new Map<string, string>();
-    for (const u of users) map.set(u.id, u.name);
+    for (const u of users) {
+      map.set(u.id, isUserActive(u) ? u.name : `${u.name} (Inactive)`);
+    }
     for (const w of workloads) map.set(w.sales_admin_id, w.sales_admin_name);
     return map;
   }, [users, workloads]);
@@ -410,7 +413,9 @@ export function MultiLocationRfqWorkspace({
                           <div className="font-semibold text-slate-900">{hdr.customer_name}</div>
                           <div className="text-slate-500">{hdr.title}</div>
                         </td>
-                        <td className="py-3 px-4 text-slate-700">{hdr.sales_name}</td>
+                        <td className="py-3 px-4 text-slate-700">
+                          {formatNameWithInactive(hdr.sales_name, users, { id: hdr.sales_id })}
+                        </td>
                         <td className="py-3 px-4 text-right font-semibold tabular-nums text-slate-900">
                           {hdrSkus.length} SKUs
                         </td>
@@ -520,13 +525,42 @@ export function MultiLocationRfqWorkspace({
                 {activeRfq.cost_calc_status}
               </span>
               {activeRfq.assigned_sales_admin_id && (
-                <span className="text-xs text-slate-600">
-                  Admin:{' '}
-                  <strong className="text-slate-900">
-                    {adminNameMap.get(activeRfq.assigned_sales_admin_id) ??
-                      activeRfq.assigned_sales_admin_id}
-                  </strong>
-                </span>
+                <>
+                  <span className="text-xs text-slate-600">
+                    Admin:{' '}
+                    <strong className="text-slate-900">
+                      {adminNameMap.get(activeRfq.assigned_sales_admin_id) ??
+                        activeRfq.assigned_sales_admin_id}
+                    </strong>
+                  </span>
+                  {(() => {
+                    const assignedAdmin = users.find(
+                      (u) => u.id === activeRfq.assigned_sales_admin_id,
+                    );
+                    const needsReassign =
+                      Boolean(assignedAdmin && !isUserActive(assignedAdmin)) &&
+                      activeRfq.cost_calc_status !== 'COMPLETED';
+                    if (!needsReassign) return null;
+                    return (
+                      <>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-xs font-medium bg-amber-50 text-amber-800 border-amber-300">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Needs Reassignment</span>
+                        </span>
+                        {isSalesAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClaimRfq(activeRfq.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <UserCheck className="w-3 h-3" />
+                            <span>Reassign to Me</span>
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
+                </>
               )}
             </div>
           )}

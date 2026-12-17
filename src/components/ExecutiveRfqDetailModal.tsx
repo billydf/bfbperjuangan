@@ -1,4 +1,4 @@
-import { Clock, Eye, FileDown, Paperclip, X } from 'lucide-react';
+import { AlertTriangle, Clock, Eye, FileDown, Paperclip, X } from 'lucide-react';
 import { getCategoriesForUser, INITIAL_CUSTOMERS } from '../data/seedData';
 import { AppUser, Customer, ProductCategoryConfig, RFQ } from '../types/rfq';
 import {
@@ -8,7 +8,9 @@ import {
   formatDisplayDate,
   formatFileSize,
   formatIdr,
+  formatNameWithInactive,
   getEditWindowInfo,
+  rfqNeedsReassignment,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { ReferenceImageLink } from './ReferenceImageModal';
@@ -17,6 +19,7 @@ import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 interface ExecutiveRfqDetailModalProps {
   rfq: RFQ;
   currentUser: AppUser;
+  users?: AppUser[];
   categoryConfigs: ProductCategoryConfig[];
   customers?: Customer[];
   onClose: () => void;
@@ -25,6 +28,7 @@ interface ExecutiveRfqDetailModalProps {
 export function ExecutiveRfqDetailModal({
   rfq,
   currentUser,
+  users = [],
   categoryConfigs,
   customers = INITIAL_CUSTOMERS,
   onClose,
@@ -61,6 +65,12 @@ export function ExecutiveRfqDetailModal({
                 {rfq.rfqNumber}
               </span>
               <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
+              {rfqNeedsReassignment(rfq, users) && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-medium border rounded-full bg-amber-50 text-amber-800 border-amber-300 whitespace-nowrap">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>Needs Reassignment</span>
+                </span>
+              )}
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-medium border rounded-full bg-slate-100 text-slate-700 border-slate-300 whitespace-nowrap">
                 <Eye className="w-3 h-3" />
                 <span>Read-Only Executive View</span>
@@ -108,7 +118,11 @@ export function ExecutiveRfqDetailModal({
             <div className="min-w-0">
               <div className="text-xs font-medium text-slate-500">Sales Representative</div>
               <div className="text-sm font-medium text-slate-900 mt-0.5 break-words">
-                {rfq.salesName} ({rfq.salesSector})
+                {formatNameWithInactive(rfq.salesName, users, {
+                  id: rfq.salesId,
+                  email: rfq.salesEmail,
+                })}{' '}
+                ({rfq.salesSector})
               </div>
               <div
                 className="text-xs text-slate-500 mt-0.5 break-all"
@@ -174,7 +188,11 @@ export function ExecutiveRfqDetailModal({
                       <span className="text-slate-500 ml-2 tabular-nums">
                         · {batch.itemIds.length} item{batch.itemIds.length === 1 ? '' : 's'} ·{' '}
                         {formatCompactTimestamp(batch.createdAt)}
-                        {batch.salesAdminName ? ` · Sales Admin: ${batch.salesAdminName}` : ''}
+                        {batch.salesAdminName
+                          ? ` · Sales Admin: ${formatNameWithInactive(batch.salesAdminName, users, {
+                              id: batch.salesAdminId,
+                            })}`
+                          : ''}
                       </span>
                     </div>
                     <div className="flex items-center gap-2.5">
@@ -217,7 +235,12 @@ export function ExecutiveRfqDetailModal({
                           <span aria-hidden="true">·</span>
                           <span className="font-medium text-slate-800">{item.category}</span>
                           <span aria-hidden="true">·</span>
-                          <span>PIC: {item.assignedPicName}</span>
+                          <span>
+                            PIC:{' '}
+                            {formatNameWithInactive(item.assignedPicName, users, {
+                              id: item.assignedPicId,
+                            })}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span>Est. Quote: {formatDisplayDate(item.estimatedQuotationDate)}</span>
                         </div>

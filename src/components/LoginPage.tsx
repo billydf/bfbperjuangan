@@ -2,25 +2,39 @@ import { useState } from 'react';
 import { AlertCircle, Eye, EyeOff, Lock, Mail } from 'lucide-react';
 import { DEFAULT_USER_PASSWORD } from '../data/seedData';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { mapDbUserToAppUser } from '../lib/supabaseData';
+import { checkProfileIsActive, mapDbUserToAppUser } from '../lib/supabaseData';
 import { AppUser } from '../types/rfq';
+import { isUserActive } from '../utils/formatters';
+
+export const DEACTIVATED_ACCOUNT_ERROR =
+  'Your account has been deactivated. Please contact your administrator.';
 
 interface LoginPageProps {
   users: AppUser[];
+  externalError?: string;
+  onClearExternalError?: () => void;
   onLogin: (user: AppUser) => void;
 }
 
-export function LoginPage({ users, onLogin }: LoginPageProps) {
+export function LoginPage({
+  users,
+  externalError = '',
+  onClearExternalError,
+  onLogin,
+}: LoginPageProps) {
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [loginError, setLoginError] = useState<string>('');
   const [signingIn, setSigningIn] = useState<boolean>(false);
 
+  const visibleError = loginError || externalError;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const normalizedEmail = email.trim().toLowerCase();
     setLoginError('');
+    onClearExternalError?.();
 
     if (!normalizedEmail || !password) {
       setLoginError('Invalid email or password');
@@ -51,9 +65,21 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
             }
           }
 
+          const dbActive = await checkProfileIsActive(
+            data.user.id ?? matchedUser?.id,
+            normalizedEmail,
+          );
+          const localActive = matchedUser ? isUserActive(matchedUser) : true;
+          if (dbActive === false || !localActive) {
+            await supabase.auth.signOut();
+            setLoginError(DEACTIVATED_ACCOUNT_ERROR);
+            setSigningIn(false);
+            return;
+          }
+
           if (matchedUser) {
             setSigningIn(false);
-            onLogin({ ...matchedUser, status: 'Active' });
+            onLogin({ ...matchedUser, status: 'Active', isActive: true });
             return;
           }
         }
@@ -77,6 +103,20 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
         return;
       }
 
+      // Check deactivation status before checking activation/password or after credentials
+      const expectedPassword = matchedUser.password || DEFAULT_USER_PASSWORD;
+      const dbActive = await checkProfileIsActive(matchedUser.id, normalizedEmail);
+      const isDeactivated = dbActive === false || !isUserActive(matchedUser);
+
+      if (isDeactivated && password === expectedPassword) {
+        if (isSupabaseConfigured && supabase) {
+          await supabase.auth.signOut();
+        }
+        setLoginError(DEACTIVATED_ACCOUNT_ERROR);
+        setSigningIn(false);
+        return;
+      }
+
       if (
         matchedUser.status === 'Pending Activation' &&
         password === DEFAULT_USER_PASSWORD
@@ -88,9 +128,17 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
         return;
       }
 
-      const expectedPassword = matchedUser.password || DEFAULT_USER_PASSWORD;
       if (password !== expectedPassword) {
         setLoginError('Invalid email or password');
+        setSigningIn(false);
+        return;
+      }
+
+      if (isDeactivated) {
+        if (isSupabaseConfigured && supabase) {
+          await supabase.auth.signOut();
+        }
+        setLoginError(DEACTIVATED_ACCOUNT_ERROR);
         setSigningIn(false);
         return;
       }
@@ -120,13 +168,13 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-          {loginError && (
+          {visibleError && (
             <div
               role="alert"
               className="flex items-start gap-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg px-3.5 py-2.5 text-xs font-medium"
             >
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <span>{loginError}</span>
+              <span>{visibleError}</span>
             </div>
           )}
 
@@ -148,6 +196,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                 onChange={(e) => {
                   setEmail(e.target.value);
                   if (loginError) setLoginError('');
+                  if (externalError) onClearExternalError?.();
                 }}
                 placeholder="name@company.com"
                 className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
@@ -173,6 +222,7 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (loginError) setLoginError('');
+                  if (externalError) onClearExternalError?.();
                 }}
                 placeholder="Enter your password"
                 className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
@@ -202,3 +252,4 @@ export function LoginPage({ users, onLogin }: LoginPageProps) {
     </main>
   );
 }
+

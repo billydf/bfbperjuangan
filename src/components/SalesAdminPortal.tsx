@@ -23,8 +23,10 @@ import {
   formatCompactTimestamp,
   formatDisplayDate,
   formatIdr,
+  formatNameWithInactive,
   getMinMarginPercent,
   isItemDropshipOrNonPhysical,
+  rfqNeedsReassignment,
   roundMarginPercent,
   stepMarginPercent,
 } from '../utils/formatters';
@@ -553,7 +555,12 @@ export function SalesAdminPortal({
                           </div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          <div className="text-slate-900 font-medium text-sm">{rfq.salesName}</div>
+                          <div className="text-slate-900 font-medium text-sm">
+                            {formatNameWithInactive(rfq.salesName, users, {
+                              id: rfq.salesId,
+                              email: rfq.salesEmail,
+                            })}
+                          </div>
                           <div className="text-xs text-slate-500">{rfq.salesSector}</div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -568,7 +575,15 @@ export function SalesAdminPortal({
                           )}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          <StatusBadge status={request.status} />
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusBadge status={request.status} />
+                            {rfqNeedsReassignment(rfq, users) && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium bg-amber-50 text-amber-800 border-amber-300">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>Needs Reassignment</span>
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           {isWaiting ? (

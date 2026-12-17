@@ -19,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { AppUser } from '../types/rfq';
+import { isUserActive } from '../utils/formatters';
 import { SalesAdminTab } from './SalesAdminPortal';
 import { SuperAdminTab } from './SuperAdminConsole';
 
@@ -390,83 +391,114 @@ export function Sidebar({
               className="flex items-center gap-1.5 px-2.5 pb-2 text-[11px] font-medium text-slate-400"
             >
               <Users className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Quick Switch User ({users.length})</span>
+              <span className="truncate">
+                Quick Switch User ({users.filter((u) => isUserActive(u)).length})
+              </span>
             </label>
             <select
               id="sidebar-user-switcher"
               value={currentUser.id}
               onChange={(e) => {
                 const found = users.find((u) => u.id === e.target.value);
-                if (found) onSwitchUser(found);
+                if (found && isUserActive(found)) onSwitchUser(found);
               }}
               className="w-full bg-slate-800 border border-slate-700 text-slate-100 text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <optgroup label="B2B Head (Global Read-Only)">
-                {b2bHeads.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
+                {b2bHeads.map((u) => {
+                  const active = isUserActive(u);
+                  return (
+                    <option key={u.id} value={u.id} disabled={!active}>
+                      {u.name}{active ? '' : ' (Deactivated)'}
+                    </option>
+                  );
+                })}
               </optgroup>
               <optgroup label="Super Admin">
-                {superAdmins.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
+                {superAdmins.map((u) => {
+                  const active = isUserActive(u);
+                  return (
+                    <option key={u.id} value={u.id} disabled={!active}>
+                      {u.name}{active ? '' : ' (Deactivated)'}
+                    </option>
+                  );
+                })}
               </optgroup>
               <optgroup label="Sales Reps">
-                {salesReps.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name} ({u.sector})
-                  </option>
-                ))}
+                {salesReps.map((u) => {
+                  const active = isUserActive(u);
+                  return (
+                    <option key={u.id} value={u.id} disabled={!active}>
+                      {u.name} ({u.sector}){active ? '' : ' (Deactivated)'}
+                    </option>
+                  );
+                })}
               </optgroup>
               <optgroup label="Sales Admins (Quotation Desk)">
-                {salesAdmins.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
+                {salesAdmins.map((u) => {
+                  const active = isUserActive(u);
+                  return (
+                    <option key={u.id} value={u.id} disabled={!active}>
+                      {u.name}{active ? '' : ' (Deactivated)'}
+                    </option>
+                  );
+                })}
               </optgroup>
               <optgroup label="Sales Managers (Read-Only)">
-                {salesManagers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
+                {salesManagers.map((u) => {
+                  const active = isUserActive(u);
+                  return (
+                    <option key={u.id} value={u.id} disabled={!active}>
+                      {u.name}{active ? '' : ' (Deactivated)'}
+                    </option>
+                  );
+                })}
               </optgroup>
               <optgroup label="VP Sales (Read-Only)">
-                {vpSales.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
+                {vpSales.map((u) => {
+                  const active = isUserActive(u);
+                  return (
+                    <option key={u.id} value={u.id} disabled={!active}>
+                      {u.name}{active ? '' : ' (Deactivated)'}
+                    </option>
+                  );
+                })}
               </optgroup>
               <optgroup label="Product PICs — HICE">
                 {productPics
                   .filter((u) => u.productGroup === 'HICE')
-                  .map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({(u.assignedCategories ?? []).join(', ')})
-                    </option>
-                  ))}
+                  .map((u) => {
+                    const active = isUserActive(u);
+                    return (
+                      <option key={u.id} value={u.id} disabled={!active}>
+                        {u.name} ({(u.assignedCategories ?? []).join(', ')})
+                        {active ? '' : ' (Deactivated)'}
+                      </option>
+                    );
+                  })}
               </optgroup>
               <optgroup label="Product PICs — General Industrial">
                 {productPics
                   .filter((u) => u.productGroup === 'General Industrial')
-                  .map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({(u.assignedCategories ?? []).join(', ')})
-                    </option>
-                  ))}
+                  .map((u) => {
+                    const active = isUserActive(u);
+                    return (
+                      <option key={u.id} value={u.id} disabled={!active}>
+                        {u.name} ({(u.assignedCategories ?? []).join(', ')})
+                        {active ? '' : ' (Deactivated)'}
+                      </option>
+                    );
+                  })}
               </optgroup>
               <optgroup label="Product Managers & VP (Read-Only)">
-                {[...productManagers, ...vpProduct].map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
+                {[...productManagers, ...vpProduct].map((u) => {
+                  const active = isUserActive(u);
+                  return (
+                    <option key={u.id} value={u.id} disabled={!active}>
+                      {u.name}{active ? '' : ' (Deactivated)'}
+                    </option>
+                  );
+                })}
               </optgroup>
             </select>
           </div>

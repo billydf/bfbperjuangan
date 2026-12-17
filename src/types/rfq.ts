@@ -47,7 +47,7 @@ export type RfqStatus =
   | 'Win'
   | 'Loss';
 
-export type UserStatus = 'Active' | 'Pending Activation';
+export type UserStatus = 'Active' | 'Pending Activation' | 'Deactivated';
 
 export interface AppUser {
   id: string;
@@ -58,6 +58,8 @@ export interface AppUser {
   role: UserRole;
   title: string;
   status?: UserStatus;
+  isActive?: boolean;
+  deactivatedAt?: string | null;
   // Sales hierarchy
   sector?: SalesSector;
   sectors?: SalesSector[];

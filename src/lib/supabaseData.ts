@@ -19,7 +19,7 @@ import {
   UserRole,
   UserStatus,
 } from '../types/rfq';
-import { calculateCofPercent, UnifiedStatusFilter } from '../utils/formatters';
+import { calculateCofPercent, isUserActive, UnifiedStatusFilter } from '../utils/formatters';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 // Selective column lists to minimize Supabase free-tier egress (avoid select('*') on list views)
@@ -288,6 +288,13 @@ interface DbAppUser {
   status?: string | null;
 }
 
+export interface DbProfile {
+  id: string;
+  email: string;
+  is_active?: boolean | null;
+  deactivated_at?: string | null;
+}
+
 export function mapDbUserToAppUser(row: DbAppUser): AppUser {
   const role = mapDbRoleToUserRole(
     row.role,
@@ -296,7 +303,11 @@ export function mapDbUserToAppUser(row: DbAppUser): AppUser {
     row.product_group,
   );
   const status: UserStatus =
-    row.status === 'Pending Activation' ? 'Pending Activation' : 'Active';
+    row.status === 'Deactivated'
+      ? 'Deactivated'
+      : row.status === 'Pending Activation'
+        ? 'Pending Activation'
+        : 'Active';
 
   return {
     id: row.id,
@@ -307,6 +318,8 @@ export function mapDbUserToAppUser(row: DbAppUser): AppUser {
     role,
     title: row.title || row.role,
     status,
+    isActive: status !== 'Deactivated',
+    deactivatedAt: null,
     department: row.department ?? (row.product_group || row.sector || undefined),
     managerId: row.manager_id ?? undefined,
     sector: row.sector ?? undefined,
@@ -981,8 +994,9 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       return res;
     };
 
-    const [usersRes, catsRes, rfqsRes, settingsRes, customerBundle] = await Promise.all([
+    const [usersRes, profilesList, catsRes, rfqsRes, settingsRes, customerBundle] = await Promise.all([
       selectUsersWithFallback(),
+      fetchProfilesFromDb(),
       supabase
         .from('product_categories')
         .select('id,name,product_group,sector_access,restricted_sector')
@@ -1044,7 +1058,31 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       itemRows = (itemsRes.data ?? []) as unknown as DbRfqItem[];
     }
 
-    const mappedUsers = ((usersRes.data ?? []) as DbAppUser[]).map(mapDbUserToAppUser);
+    const profileById = new Map<string, DbProfile>();
+    const profileByEmail = new Map<string, DbProfile>();
+    for (const p of profilesList) {
+      if (p.id) profileById.set(String(p.id), p);
+      if (p.email) profileByEmail.set(p.email.trim().toLowerCase(), p);
+    }
+
+    const mappedUsers: AppUser[] = ((usersRes.data ?? []) as DbAppUser[]).map((raw) => {
+      const base = mapDbUserToAppUser(raw);
+      const matchedProfile =
+        profileById.get(base.id) ?? profileByEmail.get(base.email.trim().toLowerCase());
+      if (!matchedProfile) return base;
+      const isActive = matchedProfile.is_active !== false;
+      const nextStatus: UserStatus = isActive
+        ? base.status === 'Pending Activation'
+          ? 'Pending Activation'
+          : 'Active'
+        : 'Deactivated';
+      return {
+        ...base,
+        isActive,
+        deactivatedAt: matchedProfile.deactivated_at ?? null,
+        status: nextStatus,
+      };
+    });
     const mappedCats = ((catsRes.data ?? []) as DbProductCategory[]).map(mapDbCategoryToConfig);
 
     const userLookupByEmail = new Map(mappedUsers.map((u) => [u.email.toLowerCase(), u]));
@@ -1353,14 +1391,172 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
   }
 }
 
-// === CRUD PERSISTENCE HELPERS ===
+// === PROFILES (SOFT DELETE / USER DEACTIVATION) ===
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function fetchProfilesFromDb(): Promise<DbProfile[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('id,email,is_active,deactivated_at');
+    if (error || !data) return [];
+    return data as DbProfile[];
+  } catch {
+    return [];
+  }
+}
+
+export async function checkProfileIsActive(
+  userId?: string | null,
+  email?: string | null,
+): Promise<boolean | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanId = String(userId || '').trim();
+
+    if (cleanEmail) {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id,email,is_active')
+        .ilike('email', cleanEmail)
+        .maybeSingle();
+      if (!error && data) {
+        return data.is_active !== false;
+      }
+    }
+
+    if (cleanId && UUID_REGEX.test(cleanId)) {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id,email,is_active')
+        .eq('id', cleanId)
+        .maybeSingle();
+      if (!error && data) {
+        return data.is_active !== false;
+      }
+    } else if (cleanId) {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id,email,is_active')
+        .eq('id', cleanId)
+        .maybeSingle();
+      if (!error && data) {
+        return data.is_active !== false;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateUserProfileActiveStatusInDb(
+  user: Pick<AppUser, 'id' | 'email' | 'status'>,
+  isActive: boolean,
+): Promise<{ ok: boolean; deactivatedAt: string | null; error?: string }> {
+  const deactivatedAt = isActive ? null : new Date().toISOString();
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true, deactivatedAt };
+  }
+
+  try {
+    const emailLower = user.email.trim().toLowerCase();
+    const patch = {
+      is_active: isActive,
+      deactivated_at: deactivatedAt,
+    };
+
+    // 1) Try updating existing profile row by email (works for both UUID and text id schemas)
+    const { data: emailUpdated, error: emailUpdateErr } = await supabase
+      .from('profiles')
+      .update(patch)
+      .ilike('email', emailLower)
+      .select('id');
+
+    let persisted = !emailUpdateErr && Array.isArray(emailUpdated) && emailUpdated.length > 0;
+
+    // 2) Try updating by id if email didn't match a row
+    if (!persisted && user.id) {
+      const { data: idUpdated, error: idUpdateErr } = await supabase
+        .from('profiles')
+        .update(patch)
+        .eq('id', user.id)
+        .select('id');
+      persisted = !idUpdateErr && Array.isArray(idUpdated) && idUpdated.length > 0;
+    }
+
+    // 3) If no profile row existed yet, insert/upsert cleanly
+    if (!persisted) {
+      const candidateId = UUID_REGEX.test(user.id)
+        ? user.id
+        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : user.id;
+
+      const { error: upsertErr } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            id: UUID_REGEX.test(user.id) ? user.id : candidateId,
+            email: emailLower,
+            is_active: isActive,
+            deactivated_at: deactivatedAt,
+          },
+          { onConflict: 'email' },
+        );
+
+      if (upsertErr) {
+        // Fallback if profiles.id accepts text id
+        const retry = await supabase
+          .from('profiles')
+          .upsert(
+            {
+              id: user.id,
+              email: emailLower,
+              is_active: isActive,
+              deactivated_at: deactivatedAt,
+            },
+            { onConflict: 'id' },
+          );
+        if (retry.error) {
+          return { ok: false, deactivatedAt, error: retry.error.message };
+        }
+      }
+    }
+
+    // 4) Best-effort sync to app_users.status (non-blocking if check constraint restricts status)
+    try {
+      await supabase
+        .from('app_users')
+        .update({ status: isActive ? 'Active' : 'Deactivated' })
+        .or(`id.eq.${user.id},email.eq.${emailLower}`);
+    } catch {
+      // Ignore if app_users status check constraint hasn't been migrated
+    }
+
+    return { ok: true, deactivatedAt };
+  } catch (err) {
+    return {
+      ok: false,
+      deactivatedAt,
+      error: err instanceof Error ? err.message : 'Failed to update profile status.',
+    };
+  }
+}
+
 export async function upsertUserInDb(user: AppUser): Promise<void> {
   if (!supabase) return;
   try {
-    let payload: Record<string, unknown> = { ...mapAppUserToDbUser(user) };
+    const dbUser = mapAppUserToDbUser(user);
+    if (dbUser.status === 'Deactivated') {
+      dbUser.status = 'Active';
+    }
+    let payload: Record<string, unknown> = { ...dbUser };
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const { error } = await supabase.from('app_users').upsert(payload, { onConflict: 'id' });
-      if (!error) return;
+      if (!error) break;
       const missingCol = extractMissingColumn(error.message, Object.keys(payload));
       if (missingCol) {
         const next = { ...payload };
@@ -1373,8 +1569,11 @@ export async function upsertUserInDb(user: AppUser): Promise<void> {
         payload = legacyUser;
         continue;
       }
-      return;
+      break;
     }
+
+    // Keep profiles synced
+    await updateUserProfileActiveStatusInDb(user, isUserActive(user));
   } catch {
     // Non-blocking fallback
   }
@@ -1948,6 +2147,11 @@ export function subscribeToDatabaseChanges(onRemoteChange: () => void): () => vo
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'app_users' },
+      triggerRefresh,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'profiles' },
       triggerRefresh,
     )
     .on(
