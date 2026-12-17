@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,6 +14,8 @@ import {
   Truck,
 } from 'lucide-react';
 import {
+  fetchAllSplitsForSku,
+  fetchWarehouseSplitsForSku,
   lookupShippingRatesFromJakarta,
   saveSplitLogisticsAndMarkSkuDone,
 } from '../lib/multiLocationRfq';
@@ -25,6 +27,7 @@ import {
 } from '../types/rfq';
 import { formatIdr, roundMarginPercent, stepMarginPercent } from '../utils/formatters';
 import {
+  COURIER_RATE_PRESETS,
   calculateFinalQuotePrices,
   calculateSplitLogistics,
   getCorporateDiscountDefault,
@@ -38,6 +41,8 @@ interface SalesAdminLogisticsAndMarginPanelProps {
   onSaved: (info: { allSkusCompleted: boolean }) => void;
 }
 
+type DraftRateSource = 'db_saved' | 'lookup' | 'preset' | 'manual';
+
 interface SplitDraftState {
   splitId: string;
   courier_service: string;
@@ -48,6 +53,32 @@ interface SplitDraftState {
   use_insurance: boolean;
   wooden_packing: boolean;
   require_physical_pod: boolean;
+  rateSource: DraftRateSource;
+}
+
+function getPresetRateFallback(
+  courierService: string,
+  sp: RfqShipmentSplit,
+): {
+  courier_service: string;
+  rate_per_kg: number;
+  min_weight_kg: number;
+  min_charge: number | null;
+  corporate_discount_pct: number;
+} | null {
+  const preset = COURIER_RATE_PRESETS.find(
+    (p) => p.courierService.toLowerCase() === courierService.trim().toLowerCase(),
+  );
+  if (!preset) return null;
+  const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+  const baseRate = isJabo ? preset.jabodetabekRatePerKg : preset.outsideJabodetabekRatePerKg;
+  return {
+    courier_service: preset.courierService,
+    rate_per_kg: baseRate,
+    min_weight_kg: preset.minWeightKg,
+    min_charge: preset.minCharge,
+    corporate_discount_pct: getCorporateDiscountDefault(preset.courierService),
+  };
 }
 
 interface EvaluatedCourierOption {
@@ -79,49 +110,136 @@ export function SalesAdminLogisticsAndMarginPanel({
     skuItem.pricing_mode ?? 'ITEMIZED',
   );
 
+  const [dbAllSplits, setDbAllSplits] = useState<RfqShipmentSplit[] | null>(null);
+  const [dbWarehouseSplits, setDbWarehouseSplits] = useState<RfqShipmentSplit[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, SplitDraftState>>({});
   const [ratesBySplit, setRatesBySplit] = useState<Record<string, ShippingRateLookupRow[]>>({});
   const [openCompareSplitId, setOpenCompareSplitId] = useState<string | null>(null);
   const [loadingRates, setLoadingRates] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
+  const prevSkuIdRef = useRef<string | null>(null);
 
-  const warehouseSplits = useMemo(
-    () => splits.filter((sp) => sp.fulfillment_method !== 'DROPSHIP'),
+  const propSplitsKey = useMemo(
+    () =>
+      splits
+        .map(
+          (s) =>
+            `${s.id}:${s.fulfillment_method}:${s.split_qty}:${s.courier_service ?? ''}:${s.base_rate_per_kg ?? 0}`,
+        )
+        .join('|'),
     [splits],
   );
+
+  // Directly query ALL splits and WAREHOUSE splits for this SKU from rfq_shipment_splits (never .single() or .limit(1))
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [whRows, allRows] = await Promise.all([
+        fetchWarehouseSplitsForSku(skuItem.id),
+        fetchAllSplitsForSku(skuItem.id),
+      ]);
+      if (!active) return;
+      if (allRows.length > 0) {
+        setDbAllSplits(allRows);
+      }
+      if (whRows.length > 0 || allRows.length > 0) {
+        setDbWarehouseSplits(whRows);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [skuItem.id, propSplitsKey]);
+
+  const effectiveSplits = useMemo(() => {
+    if (dbAllSplits && dbAllSplits.length > 0) {
+      return dbAllSplits;
+    }
+    return splits;
+  }, [dbAllSplits, splits]);
+
+  const warehouseSplits = useMemo(() => {
+    if (dbWarehouseSplits !== null) {
+      return dbWarehouseSplits;
+    }
+    return effectiveSplits.filter((sp) => sp.fulfillment_method === 'WAREHOUSE');
+  }, [dbWarehouseSplits, effectiveSplits]);
+
   const dropshipSplits = useMemo(
-    () => splits.filter((sp) => sp.fulfillment_method === 'DROPSHIP'),
-    [splits],
+    () => effectiveSplits.filter((sp) => sp.fulfillment_method === 'DROPSHIP'),
+    [effectiveSplits],
   );
 
-  // Sync draft state when SKU or splits change
+  const warehouseSplitIdsKey = useMemo(
+    () => warehouseSplits.map((sp) => sp.id).join('|'),
+    [warehouseSplits],
+  );
+
+  // Reset SKU-level pricing controls ONLY when switching to a different SKU
   useEffect(() => {
     setTargetMarginPct(roundMarginPercent(skuItem.target_margin_pct ?? 8));
     setIncludePpn(skuItem.include_ppn !== false);
     setPricingMode(skuItem.pricing_mode ?? 'ITEMIZED');
     setSaveBanner(null);
+    setDbAllSplits(null);
+    setDbWarehouseSplits(null);
+    setRatesBySplit({});
+    setOpenCompareSplitId(null);
+  }, [skuItem.id]);
 
-    const initialDrafts: Record<string, SplitDraftState> = {};
-    for (const sp of warehouseSplits) {
-      const defaultCourier = sp.courier_service || 'JNE Reg';
-      initialDrafts[sp.id] = {
-        splitId: sp.id,
-        courier_service: defaultCourier,
-        base_rate_per_kg: sp.base_rate_per_kg || 0,
-        min_weight_kg: sp.min_weight_kg ?? 1,
-        min_charge: sp.min_charge ?? null,
-        corporate_discount_pct:
-          sp.courier_service && sp.corporate_discount_pct >= 0
-            ? sp.corporate_discount_pct
-            : getCorporateDiscountDefault(defaultCourier),
-        use_insurance: sp.use_insurance,
-        wooden_packing: sp.wooden_packing,
-        require_physical_pod: sp.require_physical_pod,
-      };
-    }
-    setDrafts(initialDrafts);
-  }, [skuItem, warehouseSplits]);
+  // Initialize drafts for warehouse splits without overwriting existing user selections/rates on re-render
+  useEffect(() => {
+    const isNewSku = prevSkuIdRef.current !== skuItem.id;
+    prevSkuIdRef.current = skuItem.id;
+
+    setDrafts((prev) => {
+      const next: Record<string, SplitDraftState> = isNewSku ? {} : { ...prev };
+      for (const sp of warehouseSplits) {
+        const existing = next[sp.id];
+        if (existing) continue;
+
+        const defaultCourier = sp.courier_service || 'JNE Reg';
+        const lookupRows = ratesBySplit[sp.id] ?? [];
+        const lookupMatch = lookupRows.find(
+          (r) => r.courier_service.toLowerCase() === defaultCourier.toLowerCase(),
+        );
+        const presetFallback = getPresetRateFallback(defaultCourier, sp);
+        const savedDbRate = Number(sp.base_rate_per_kg ?? 0);
+
+        const initialRate =
+          savedDbRate > 0
+            ? savedDbRate
+            : Number(lookupMatch?.rate_per_kg ?? presetFallback?.rate_per_kg ?? 0);
+        const rateSource: DraftRateSource =
+          savedDbRate > 0 ? 'db_saved' : lookupMatch ? 'lookup' : 'preset';
+
+        next[sp.id] = {
+          splitId: sp.id,
+          courier_service: lookupMatch?.courier_service ?? defaultCourier,
+          base_rate_per_kg: initialRate,
+          min_weight_kg:
+            sp.min_weight_kg ??
+            lookupMatch?.min_weight_kg ??
+            presetFallback?.min_weight_kg ??
+            1,
+          min_charge:
+            sp.min_charge ?? lookupMatch?.min_charge ?? presetFallback?.min_charge ?? null,
+          corporate_discount_pct:
+            sp.courier_service && sp.corporate_discount_pct >= 0
+              ? sp.corporate_discount_pct
+              : lookupMatch?.corporate_discount_pct ??
+                presetFallback?.corporate_discount_pct ??
+                getCorporateDiscountDefault(defaultCourier),
+          use_insurance: sp.use_insurance,
+          wooden_packing: sp.wooden_packing,
+          require_physical_pod: sp.require_physical_pod,
+          rateSource,
+        };
+      }
+      return next;
+    });
+  }, [skuItem.id, warehouseSplits, ratesBySplit]);
 
   // Query shipping_rates_postalcode / shipping_rates_city for all 15 couriers per WAREHOUSE split
   const loadRatesForAllSplits = async (autoSelectBest: boolean) => {
@@ -143,19 +261,38 @@ export function SalesAdminLogisticsAndMarginPanel({
       for (const [id, rows] of entries) {
         nextRates[id] = rows;
       }
-      setRatesBySplit(nextRates);
+      setRatesBySplit((prev) => ({ ...prev, ...nextRates }));
 
       // Populate base rates for unpriced warehouse splits or when auto-selecting cheapest eligible
       setDrafts((prev) => {
         const updated = { ...prev };
         for (const sp of warehouseSplits) {
           const rows = nextRates[sp.id] ?? [];
-          const currentDraft = updated[sp.id];
-          if (!currentDraft || rows.length === 0) continue;
+          if (rows.length === 0) continue;
+
+          const defaultCourier = sp.courier_service || 'JNE Reg';
+          const currentDraft: SplitDraftState = updated[sp.id] ?? {
+            splitId: sp.id,
+            courier_service: defaultCourier,
+            base_rate_per_kg: Number(sp.base_rate_per_kg ?? 0),
+            min_weight_kg: sp.min_weight_kg ?? 1,
+            min_charge: sp.min_charge ?? null,
+            corporate_discount_pct: getCorporateDiscountDefault(defaultCourier),
+            use_insurance: sp.use_insurance,
+            wooden_packing: sp.wooden_packing,
+            require_physical_pod: sp.require_physical_pod,
+            rateSource: Number(sp.base_rate_per_kg ?? 0) > 0 ? 'db_saved' : 'preset',
+          };
 
           const isJabo = isJabodetabekLocation(sp.destination_province, sp.destination_city);
+          const shouldPopulate =
+            autoSelectBest ||
+            (currentDraft.rateSource !== 'manual' &&
+              (Number(currentDraft.base_rate_per_kg) <= 0 ||
+                currentDraft.rateSource === 'preset' ||
+                !sp.courier_service));
 
-          if (autoSelectBest || !sp.courier_service || currentDraft.base_rate_per_kg === 0) {
+          if (shouldPopulate) {
             const evaluated = rows
               .map((row) => ({
                 row,
@@ -186,18 +323,24 @@ export function SalesAdminLogisticsAndMarginPanel({
                 ? evaluated[0].row
                 : rows.find(
                     (r) =>
-                      r.courier_service.toLowerCase() ===
-                      currentDraft.courier_service.toLowerCase(),
-                  ) ?? evaluated[0]?.row;
+                      r.courier_service.trim().toLowerCase() ===
+                      currentDraft.courier_service.trim().toLowerCase(),
+                  ) ??
+                  evaluated[0]?.row ??
+                  rows[0];
 
             if (targetRow) {
               updated[sp.id] = {
                 ...currentDraft,
                 courier_service: targetRow.courier_service,
-                base_rate_per_kg: targetRow.rate_per_kg,
-                min_weight_kg: targetRow.min_weight_kg,
-                min_charge: targetRow.min_charge,
-                corporate_discount_pct: targetRow.corporate_discount_pct,
+                base_rate_per_kg: Number(targetRow.rate_per_kg) || 0,
+                min_weight_kg: Number(targetRow.min_weight_kg ?? 1),
+                min_charge: targetRow.min_charge ?? null,
+                corporate_discount_pct: Number(
+                  targetRow.corporate_discount_pct ??
+                    getCorporateDiscountDefault(targetRow.courier_service),
+                ),
+                rateSource: 'lookup',
               };
             }
           }
@@ -212,7 +355,7 @@ export function SalesAdminLogisticsAndMarginPanel({
   useEffect(() => {
     void loadRatesForAllSplits(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [skuItem.id, warehouseSplits.length]);
+  }, [skuItem.id, warehouseSplitIdsKey]);
 
   const evaluatedCouriersBySplit = useMemo(() => {
     const map: Record<string, EvaluatedCourierOption[]> = {};
@@ -284,7 +427,7 @@ export function SalesAdminLogisticsAndMarginPanel({
 
   const finalQuote = useMemo(() => {
     return calculateFinalQuotePrices({
-      splits: splits.map((sp) => ({
+      splits: effectiveSplits.map((sp) => ({
         splitId: sp.id,
         qty: sp.split_qty,
         netLogisticsCost:
@@ -299,7 +442,7 @@ export function SalesAdminLogisticsAndMarginPanel({
       includePpn,
       pricingMode,
     });
-  }, [splits, splitLogisticsById, skuItem.unit_cogs, targetMarginPct, includePpn, pricingMode]);
+  }, [effectiveSplits, splitLogisticsById, skuItem.unit_cogs, targetMarginPct, includePpn, pricingMode]);
 
   const hasIneligibleSplit = warehouseSplits.some(
     (sp) => splitLogisticsById[sp.id] && !splitLogisticsById[sp.id].eligible,
@@ -317,10 +460,13 @@ export function SalesAdminLogisticsAndMarginPanel({
   const applyCourierOption = (splitId: string, option: ShippingRateLookupRow) => {
     updateDraft(splitId, {
       courier_service: option.courier_service,
-      base_rate_per_kg: option.rate_per_kg,
-      min_weight_kg: option.min_weight_kg,
-      min_charge: option.min_charge,
-      corporate_discount_pct: option.corporate_discount_pct,
+      base_rate_per_kg: Number(option.rate_per_kg) || 0,
+      min_weight_kg: Number(option.min_weight_kg ?? 1),
+      min_charge: option.min_charge ?? null,
+      corporate_discount_pct: Number(
+        option.corporate_discount_pct ?? getCorporateDiscountDefault(option.courier_service),
+      ),
+      rateSource: 'lookup',
     });
   };
 
@@ -329,7 +475,7 @@ export function SalesAdminLogisticsAndMarginPanel({
     setSaveBanner(null);
     try {
       const quoteBySplitId = new Map(finalQuote.splitQuotes.map((q) => [q.splitId, q]));
-      const updatedSplits: RfqShipmentSplit[] = splits.map((sp) => {
+      const updatedSplits: RfqShipmentSplit[] = effectiveSplits.map((sp) => {
         const q = quoteBySplitId.get(sp.id);
         if (sp.fulfillment_method === 'DROPSHIP') {
           return {
@@ -417,8 +563,8 @@ export function SalesAdminLogisticsAndMarginPanel({
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 tabular-nums">
             <span>
               Total Qty: <strong className="text-slate-900">{skuItem.total_qty}</strong> units across{' '}
-              <strong className="text-slate-900">{splits.length}</strong> location
-              {splits.length === 1 ? '' : 's'}
+              <strong className="text-slate-900">{effectiveSplits.length}</strong> location
+              {effectiveSplits.length === 1 ? '' : 's'}
             </span>
             <span>
               Unit HPP (COGS):{' '}
@@ -695,22 +841,43 @@ export function SalesAdminLogisticsAndMarginPanel({
                       Courier Service
                     </label>
                     <select
-                      value={draft.courier_service}
+                      value={
+                        options.find(
+                          (o) =>
+                            o.rateRow.courier_service.trim().toLowerCase() ===
+                            draft.courier_service.trim().toLowerCase(),
+                        )?.rateRow.courier_service ??
+                        options[0]?.rateRow.courier_service ??
+                        draft.courier_service
+                      }
                       onChange={(e) => {
+                        const chosen = e.target.value;
                         const matched = options.find(
-                          (o) => o.rateRow.courier_service === e.target.value,
+                          (o) =>
+                            o.rateRow.courier_service.trim().toLowerCase() ===
+                            chosen.trim().toLowerCase(),
                         );
                         if (matched) {
                           applyCourierOption(sp.id, matched.rateRow);
                         } else {
+                          const preset = getPresetRateFallback(chosen, sp);
                           updateDraft(sp.id, {
-                            courier_service: e.target.value,
-                            corporate_discount_pct: getCorporateDiscountDefault(e.target.value),
+                            courier_service: preset?.courier_service ?? chosen,
+                            base_rate_per_kg: preset?.rate_per_kg ?? draft.base_rate_per_kg,
+                            min_weight_kg: preset?.min_weight_kg ?? draft.min_weight_kg,
+                            min_charge: preset?.min_charge ?? draft.min_charge,
+                            corporate_discount_pct:
+                              preset?.corporate_discount_pct ??
+                              getCorporateDiscountDefault(chosen),
+                            rateSource: 'lookup',
                           });
                         }
                       }}
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
+                      {options.length === 0 && (
+                        <option value={draft.courier_service}>{draft.courier_service}</option>
+                      )}
                       {options.map((opt) => (
                         <option key={opt.rateRow.courier_service} value={opt.rateRow.courier_service}>
                           {opt.rateRow.courier_service}
@@ -733,6 +900,7 @@ export function SalesAdminLogisticsAndMarginPanel({
                       onChange={(e) =>
                         updateDraft(sp.id, {
                           base_rate_per_kg: Math.max(0, Number(e.target.value) || 0),
+                          rateSource: 'manual',
                         })
                       }
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-right tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -966,7 +1134,7 @@ export function SalesAdminLogisticsAndMarginPanel({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={isSaving || splits.length === 0}
+              disabled={isSaving || effectiveSplits.length === 0}
               onClick={() => void handleSave(false)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
             >
@@ -975,7 +1143,7 @@ export function SalesAdminLogisticsAndMarginPanel({
             </button>
             <button
               type="button"
-              disabled={isSaving || splits.length === 0 || hasIneligibleSplit}
+              disabled={isSaving || effectiveSplits.length === 0 || hasIneligibleSplit}
               onClick={() => void handleSave(true)}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
             >

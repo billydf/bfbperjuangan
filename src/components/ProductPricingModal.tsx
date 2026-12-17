@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -11,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { INITIAL_CUSTOMERS } from '../data/seedData';
-import { getLocalSkuItemsForRfq, getLocalSplitsForRfq } from '../lib/multiLocationRfq';
+import {
+  fetchSplitsForRfqFromDb,
+  getLocalSkuItemsForRfq,
+  getLocalSplitsForRfq,
+} from '../lib/multiLocationRfq';
 import {
   AppUser,
   Customer,
@@ -151,6 +155,66 @@ export function ProductPricingModal({
 
   const [errorMsg, setErrorMsg] = useState('');
   const [isAccepting, setIsAccepting] = useState(false);
+
+  // Ensure multi-location splits from Supabase are always hydrated if modal opened before detail/workspace sync
+  useEffect(() => {
+    let active = true;
+    void fetchSplitsForRfqFromDb(rfq.id).then(({ skuItems: dbSkus, splits: dbSplits }) => {
+      if (!active || dbSplits.length === 0) return;
+      setItems((prev) =>
+        prev.map((item, idx) => {
+          const nonPhysical = item.isNonPhysical || item.category === 'Cloud';
+          const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
+          const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+          const titleNorm = item.title.trim().toLowerCase();
+          const origNorm = (item.originalItemName || '').trim().toLowerCase();
+
+          const matchedSku =
+            dbSkus.find((s) => itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
+            dbSkus.find((s) => s.sku_code.toLowerCase() === expectedCode) ??
+            dbSkus.find(
+              (s) =>
+                s.item_name.trim().toLowerCase() === titleNorm ||
+                (origNorm && s.item_name.trim().toLowerCase() === origNorm),
+            ) ??
+            (dbSkus.length === prev.length ? dbSkus[idx] : undefined);
+
+          if (!matchedSku) return item;
+          const matchedSplits = dbSplits.filter((sp) => sp.rfq_sku_item_id === matchedSku.id);
+          if (matchedSplits.length === 0) return item;
+
+          const currentSplits = item.shipmentSplits ?? [];
+          const hasOnlySyntheticFallback =
+            currentSplits.length <= 1 &&
+            (currentSplits.length === 0 || currentSplits[0].id.startsWith('split-'));
+          const shouldReplace =
+            hasOnlySyntheticFallback || matchedSplits.length > currentSplits.length;
+          if (!shouldReplace) return item;
+
+          const normalizedSplits = matchedSplits.map((sp) => ({
+            ...sp,
+            fulfillment_method: (nonPhysical ? 'DROPSHIP' : sp.fulfillment_method) as FulfillmentMethod,
+          }));
+          const allDs = normalizedSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+          return {
+            ...item,
+            dgLevel: matchedSku.dg_level ?? item.dgLevel ?? 0,
+            hasMultipleLocations: normalizedSplits.length > 1 || Boolean(item.hasMultipleLocations),
+            shippingType: nonPhysical
+              ? 'NON_PHYSICAL'
+              : allDs
+              ? 'DIRECT_DROPSHIP'
+              : 'VIA_WAREHOUSE',
+            isDropship: allDs,
+            shipmentSplits: normalizedSplits,
+          };
+        }),
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [rfq.id, rfq.rfqNumber]);
 
   const handleAcceptClick = async () => {
     if (!onAcceptRfq || isAccepting) return;
@@ -885,7 +949,7 @@ export function ProductPricingModal({
                                                 <td className="py-2 px-3 font-mono tabular-nums text-slate-600">
                                                   {sp.postal_code || '—'}
                                                 </td>
-                                                <td className="py-2 px-3 text-slate-600 max-w-[220px] truncate">
+                                                <td className="py-2 px-3 text-slate-600 break-words">
                                                   {sp.delivery_address || '—'}
                                                 </td>
                                                 <td className="py-2 px-3 text-right font-semibold tabular-nums text-slate-900">
@@ -1112,38 +1176,86 @@ export function ProductPricingModal({
                       )}
                     </div>
                   ) : (
-                    <div className="text-sm text-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div className="min-w-0">
-                        <span className="text-xs text-slate-500 block">Unit COGS (Excl. PPN)</span>
-                        <span className="text-sm font-sans font-medium text-slate-800 tabular-nums">
-                          {item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted'
-                            ? formatIdr(item.cogsIdr)
-                            : 'Pending'}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-xs text-slate-500 block">Shipping Mode</span>
-                        <div className="mt-0.5">
-                          <ShippingTypeBadge
-                            shippingType={item.shippingType}
-                            isNonPhysical={item.isNonPhysical}
-                          />
+                    <div className="space-y-3">
+                      <div className="text-sm text-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="min-w-0">
+                          <span className="text-xs text-slate-500 block">Unit COGS (Excl. PPN)</span>
+                          <span className="text-sm font-sans font-medium text-slate-800 tabular-nums">
+                            {item.pricingStatus === 'Priced' || item.pricingStatus === 'Quoted'
+                              ? formatIdr(item.cogsIdr)
+                              : 'Pending'}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs text-slate-500 block">Shipping Mode</span>
+                          <div className="mt-0.5">
+                            <ShippingTypeBadge
+                              shippingType={item.shippingType}
+                              isNonPhysical={item.isNonPhysical}
+                            />
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs text-slate-500 block">Valid Until</span>
+                          <span className="text-sm font-sans text-slate-700 tabular-nums">
+                            {item.priceValidUntil ? formatDisplayDate(item.priceValidUntil) : '-'}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs text-slate-500 block">Item Status</span>
+                          <span className="text-sm font-medium text-slate-700">
+                            {item.pricingStatus === 'Quoted'
+                              ? `Included in ${item.quotedBatchNumber}`
+                              : item.pricingStatus}
+                          </span>
                         </div>
                       </div>
-                      <div className="min-w-0">
-                        <span className="text-xs text-slate-500 block">Valid Until</span>
-                        <span className="text-sm font-sans text-slate-700 tabular-nums">
-                          {item.priceValidUntil ? formatDisplayDate(item.priceValidUntil) : '-'}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-xs text-slate-500 block">Item Status</span>
-                        <span className="text-sm font-medium text-slate-700">
-                          {item.pricingStatus === 'Quoted'
-                            ? `Included in ${item.quotedBatchNumber}`
-                            : item.pricingStatus}
-                        </span>
-                      </div>
+
+                      {!item.isNonPhysical && (item.shipmentSplits ?? []).length > 0 && (
+                        <div className="border border-slate-200 rounded-lg bg-white overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                              <tr>
+                                <th className="py-1.5 px-3 font-semibold">Destination</th>
+                                <th className="py-1.5 px-3 font-semibold">Postal</th>
+                                <th className="py-1.5 px-3 font-semibold">Delivery Address</th>
+                                <th className="py-1.5 px-3 font-semibold text-right">Qty</th>
+                                <th className="py-1.5 px-3 font-semibold text-right">Routing</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {(item.shipmentSplits ?? []).map((sp) => (
+                                <tr key={sp.id}>
+                                  <td className="py-1.5 px-3 font-medium text-slate-800 whitespace-nowrap">
+                                    {sp.destination_city || 'Jakarta'}
+                                    {sp.destination_province ? `, ${sp.destination_province}` : ''}
+                                  </td>
+                                  <td className="py-1.5 px-3 font-mono tabular-nums text-slate-600">
+                                    {sp.postal_code || '—'}
+                                  </td>
+                                  <td className="py-1.5 px-3 text-slate-600 break-words">
+                                    {sp.delivery_address || '—'}
+                                  </td>
+                                  <td className="py-1.5 px-3 text-right font-semibold tabular-nums text-slate-900">
+                                    {sp.split_qty}
+                                  </td>
+                                  <td className="py-1.5 px-3 text-right whitespace-nowrap">
+                                    <span
+                                      className={`inline-flex px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                        sp.fulfillment_method === 'DROPSHIP'
+                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                          : 'bg-sky-50 text-sky-700 border border-sky-200'
+                                      }`}
+                                    >
+                                      {sp.fulfillment_method === 'DROPSHIP' ? 'Dropship' : 'Via Warehouse'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

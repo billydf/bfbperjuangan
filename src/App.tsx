@@ -400,7 +400,28 @@ export default function App() {
       if (!fullRfq) return;
       setRfqs((prev) =>
         prev.some((r) => r.id === fullRfq.id)
-          ? prev.map((r) => (r.id === fullRfq.id ? fullRfq : r))
+          ? prev.map((r) => {
+              if (r.id !== fullRfq.id) return r;
+              const prevMap = new Map(r.items.map((it) => [it.id, it]));
+              return {
+                ...fullRfq,
+                items: fullRfq.items.map((it) => {
+                  const oldIt = prevMap.get(it.id);
+                  if (
+                    (!it.shipmentSplits || it.shipmentSplits.length === 0) &&
+                    oldIt?.shipmentSplits &&
+                    oldIt.shipmentSplits.length > 0
+                  ) {
+                    return {
+                      ...it,
+                      hasMultipleLocations: oldIt.hasMultipleLocations,
+                      shipmentSplits: oldIt.shipmentSplits,
+                    };
+                  }
+                  return it;
+                }),
+              };
+            })
           : [fullRfq, ...prev],
       );
     });
@@ -608,7 +629,7 @@ export default function App() {
 
     setRfqs((prev) => [normalizedRfq, ...prev]);
     await upsertRfqAndItemsInDb(normalizedRfq, { includeTopDays: true });
-    void syncCreatedRfqToMultiLoc(normalizedRfq);
+    await syncCreatedRfqToMultiLoc(normalizedRfq);
     setRfqDataVersion((v) => v + 1);
     await sendTeamsNotification({
       event: 'RFQ_CREATED',

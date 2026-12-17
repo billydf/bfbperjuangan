@@ -4,6 +4,7 @@ import {
   BrandingSettingKey,
   BrandingSettings,
   Customer,
+  DgLevel,
   ItemPricingStatus,
   ProductCategoryConfig,
   ProductGroup,
@@ -12,6 +13,7 @@ import {
   RFQ,
   RfqAttachment,
   RfqItem,
+  RfqShipmentSplit,
   RfqStatus,
   ShippingType,
   TeamsWebhookKey,
@@ -929,6 +931,110 @@ function mapDbRfqToRfq(
   };
 }
 
+async function attachShipmentSplitsToRfqs(rfqs: RFQ[]): Promise<RFQ[]> {
+  if (!isSupabaseConfigured || !supabase || rfqs.length === 0) return rfqs;
+  try {
+    const rfqIds = rfqs.map((r) => r.id);
+    const [skuRes, splitRes] = await Promise.all([
+      supabase
+        .from('rfq_sku_items')
+        .select('id,rfq_id,sku_code,item_name,dg_level')
+        .in('rfq_id', rfqIds)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('rfq_shipment_splits')
+        .select(
+          'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+        )
+        .in('rfq_id', rfqIds)
+        .order('created_at', { ascending: true }),
+    ]);
+
+    if (skuRes.error || splitRes.error) return rfqs;
+    const skus = (skuRes.data ?? []) as Array<{
+      id: string;
+      rfq_id: string;
+      sku_code: string;
+      item_name: string;
+      dg_level?: number;
+    }>;
+    const rawSplits = (splitRes.data ?? []) as Array<Record<string, unknown>>;
+    if (skus.length === 0 && rawSplits.length === 0) return rfqs;
+
+    const splitsBySkuId = new Map<string, RfqShipmentSplit[]>();
+    for (const sp of rawSplits) {
+      const skuId = String(sp.rfq_sku_item_id ?? '');
+      if (!skuId) continue;
+      const mapped: RfqShipmentSplit = {
+        id: String(sp.id),
+        rfq_sku_item_id: skuId,
+        rfq_id: String(sp.rfq_id ?? ''),
+        destination_province: String(sp.destination_province ?? ''),
+        destination_city: String(sp.destination_city ?? ''),
+        postal_code: String(sp.postal_code ?? ''),
+        delivery_address: String(sp.delivery_address ?? ''),
+        split_qty: Number(sp.split_qty ?? 0),
+        fulfillment_method: sp.fulfillment_method === 'DROPSHIP' ? 'DROPSHIP' : 'WAREHOUSE',
+        courier_service: sp.courier_service ? String(sp.courier_service) : null,
+        base_rate_per_kg: Number(sp.base_rate_per_kg ?? 0),
+        corporate_discount_pct: Number(sp.corporate_discount_pct ?? 0),
+        use_insurance: Boolean(sp.use_insurance),
+        wooden_packing: Boolean(sp.wooden_packing),
+        require_physical_pod: Boolean(sp.require_physical_pod),
+        net_logistics_cost: Number(sp.net_logistics_cost ?? 0),
+        final_selling_price_unit: Number(sp.final_selling_price_unit ?? 0),
+        final_selling_price_total: Number(sp.final_selling_price_total ?? 0),
+        created_at: sp.created_at ? String(sp.created_at) : undefined,
+      };
+      const arr = splitsBySkuId.get(skuId) ?? [];
+      arr.push(mapped);
+      splitsBySkuId.set(skuId, arr);
+    }
+
+    const skusByRfqId = new Map<string, typeof skus>();
+    for (const s of skus) {
+      const arr = skusByRfqId.get(s.rfq_id) ?? [];
+      arr.push(s);
+      skusByRfqId.set(s.rfq_id, arr);
+    }
+
+    return rfqs.map((rfq) => {
+      const rfqSkus = skusByRfqId.get(rfq.id);
+      if (!rfqSkus || rfqSkus.length === 0) return rfq;
+      const matchedSkuIds = new Set<string>();
+      const nextItems = rfq.items.map((item, idx) => {
+        const expectedCode = `sku-${rfq.rfqNumber}-${idx + 1}`.toLowerCase();
+        const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+        const titleNorm = item.title.trim().toLowerCase();
+        const origNorm = (item.originalItemName || '').trim().toLowerCase();
+
+        const matchedSku =
+          rfqSkus.find((s) => !matchedSkuIds.has(s.id) && itemSkuCode && s.sku_code.toLowerCase() === itemSkuCode) ??
+          rfqSkus.find((s) => !matchedSkuIds.has(s.id) && s.sku_code.toLowerCase() === expectedCode) ??
+          rfqSkus.find((s) => !matchedSkuIds.has(s.id) && (s.item_name.trim().toLowerCase() === titleNorm || (origNorm && s.item_name.trim().toLowerCase() === origNorm))) ??
+          (rfqSkus.length === rfq.items.length ? rfqSkus[idx] : undefined);
+
+        if (!matchedSku) return item;
+        matchedSkuIds.add(matchedSku.id);
+        const itemSplits = splitsBySkuId.get(matchedSku.id) ?? [];
+        const dg = ([0, 1, 2].includes(Number(matchedSku.dg_level))
+          ? Number(matchedSku.dg_level)
+          : item.dgLevel ?? 0) as DgLevel;
+        return {
+          ...item,
+          dgLevel: dg,
+          hasMultipleLocations: itemSplits.length > 1 || Boolean(item.hasMultipleLocations),
+          shipmentSplits: itemSplits.length > 0 ? itemSplits : item.shipmentSplits,
+        };
+      });
+
+      return { ...rfq, items: nextItems };
+    });
+  } catch {
+    return rfqs;
+  }
+}
+
 // === FULL HYDRATION ===
 export interface SupabaseHydrationResult {
   configured: boolean;
@@ -1095,9 +1201,10 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       itemsByRfqId.set(rawItem.rfq_id, list);
     }
 
-    const mappedRfqs = rfqRows.map((r) =>
+    const baseMappedRfqs = rfqRows.map((r) =>
       mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], customerBundle.lookup, userLookupByEmail),
     );
+    const mappedRfqs = await attachShipmentSplitsToRfqs(baseMappedRfqs);
 
     const webhookSettings: TeamsWebhookSettings = { ...EMPTY_WEBHOOK_SETTINGS };
     const brandingSettings: BrandingSettings = { ...EMPTY_BRANDING_SETTINGS };
@@ -1313,9 +1420,10 @@ export async function fetchPaginatedRfqsFromDb(
     ]);
 
     const emptyUsers = new Map<string, AppUser>();
-    const mappedRfqs = rfqRows.map((r) =>
+    const baseMappedRfqs = rfqRows.map((r) =>
       mapDbRfqToRfq(r, itemsByRfqId.get(r.id) ?? [], customerBundle.lookup, emptyUsers),
     );
+    const mappedRfqs = await attachShipmentSplitsToRfqs(baseMappedRfqs);
 
     return {
       ok: true,
@@ -1385,7 +1493,9 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
     const rawItems = (itemsRes.data ?? []) as unknown as DbRfqItem[];
     const mappedItems = rawItems.map(mapDbItemToRfqItem);
 
-    return mapDbRfqToRfq(rawRfq, mappedItems, customerBundle.lookup, new Map());
+    const mapped = mapDbRfqToRfq(rawRfq, mappedItems, customerBundle.lookup, new Map());
+    const [withSplits] = await attachShipmentSplitsToRfqs([mapped]);
+    return withSplits ?? mapped;
   } catch {
     return null;
   }

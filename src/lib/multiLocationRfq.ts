@@ -512,6 +512,141 @@ export async function searchSkuCatalog(query: string): Promise<SkuCatalogEntry[]
   );
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function mapDbSplitRow(sp: Record<string, unknown>): RfqShipmentSplit {
+  return {
+    id: String(sp.id),
+    rfq_sku_item_id: String(sp.rfq_sku_item_id),
+    rfq_id: String(sp.rfq_id),
+    destination_province: String(sp.destination_province ?? ''),
+    destination_city: String(sp.destination_city ?? ''),
+    postal_code: String(sp.postal_code ?? ''),
+    delivery_address: String(sp.delivery_address ?? ''),
+    split_qty: Number(sp.split_qty ?? 0),
+    fulfillment_method: sp.fulfillment_method === 'DROPSHIP' ? 'DROPSHIP' : 'WAREHOUSE',
+    courier_service: sp.courier_service ? String(sp.courier_service) : null,
+    base_rate_per_kg: Number(sp.base_rate_per_kg ?? 0),
+    corporate_discount_pct: Number(sp.corporate_discount_pct ?? 0),
+    use_insurance: Boolean(sp.use_insurance),
+    wooden_packing: Boolean(sp.wooden_packing),
+    require_physical_pod: Boolean(sp.require_physical_pod),
+    net_logistics_cost: Number(sp.net_logistics_cost ?? 0),
+    final_selling_price_unit: Number(sp.final_selling_price_unit ?? 0),
+    final_selling_price_total: Number(sp.final_selling_price_total ?? 0),
+    created_at: sp.created_at ? String(sp.created_at) : undefined,
+  };
+}
+
+function makeUniqueSkuCode(
+  rawSku: string | undefined,
+  rfqNumber: string,
+  idx: number,
+  usedCodes: Set<string>,
+): string {
+  const base = (rawSku || `SKU-${rfqNumber}-${idx + 1}`).trim() || `SKU-${rfqNumber}-${idx + 1}`;
+  let candidate = base;
+  let suffix = 2;
+  while (usedCodes.has(candidate.toLowerCase())) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  usedCodes.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function buildSkuAndSplitsFromRfq(rfq: RFQ): {
+  header: MultiLocationRfqHeader;
+  skus: RfqSkuItem[];
+  splits: RfqShipmentSplit[];
+} {
+  const now = rfq.createdAt || new Date().toISOString();
+  const header: MultiLocationRfqHeader = {
+    id: rfq.id,
+    rfq_number: rfq.rfqNumber,
+    title: rfq.title,
+    customer_name: rfq.customerName,
+    sales_id: rfq.salesId,
+    sales_name: rfq.salesName,
+    assigned_sales_admin_id: null,
+    cost_calc_status: 'UNASSIGNED',
+    assigned_at: null,
+    cost_completed_at: null,
+    top_days: rfq.topDays !== null && rfq.topDays !== undefined ? Number(rfq.topDays) : 0,
+    created_at: now,
+  };
+
+  const skus: RfqSkuItem[] = [];
+  const splits: RfqShipmentSplit[] = [];
+  const usedCodes = new Set<string>();
+
+  for (let idx = 0; idx < rfq.items.length; idx += 1) {
+    const item = rfq.items[idx];
+    const skuCode = makeUniqueSkuCode(item.blibliSku, rfq.rfqNumber, idx, usedCodes);
+    const skuId = `sku-${item.id}`;
+    const hasExplicitSplits = Array.isArray(item.shipmentSplits) && item.shipmentSplits.length > 0;
+    const itemSplits: RfqShipmentSplit[] = hasExplicitSplits
+      ? item.shipmentSplits!.map((sp, sIdx) => ({
+          ...sp,
+          id: sp.id || `split-${item.id}-${sIdx + 1}`,
+          rfq_sku_item_id: skuId,
+          rfq_id: rfq.id,
+          fulfillment_method:
+            item.isNonPhysical || sp.fulfillment_method === 'DROPSHIP' ? 'DROPSHIP' : 'WAREHOUSE',
+        }))
+      : [
+          {
+            id: `split-${item.id}-1`,
+            rfq_sku_item_id: skuId,
+            rfq_id: rfq.id,
+            destination_province: '',
+            destination_city: 'Jakarta',
+            postal_code: '',
+            delivery_address: rfq.customerAddress || '',
+            split_qty: Math.max(1, item.quantity || 1),
+            fulfillment_method: item.isNonPhysical || item.isDropship ? 'DROPSHIP' : 'WAREHOUSE',
+            courier_service: null,
+            base_rate_per_kg: 0,
+            corporate_discount_pct: 0,
+            use_insurance: false,
+            wooden_packing: false,
+            require_physical_pod: false,
+            net_logistics_cost: 0,
+            final_selling_price_unit: 0,
+            final_selling_price_total: 0,
+            created_at: now,
+          },
+        ];
+
+    skus.push({
+      id: skuId,
+      rfq_id: rfq.id,
+      sku_code: skuCode,
+      item_name: item.title,
+      total_qty: itemSplits.reduce((s, sp) => s + Math.max(1, sp.split_qty || 1), 0),
+      actual_weight_kg: item.weightKg ?? 1,
+      length_cm: item.lengthCm ?? 1,
+      width_cm: item.widthCm ?? 1,
+      height_cm: item.heightCm ?? 1,
+      dg_level: item.dgLevel ?? 0,
+      unit_cogs: item.cogsIdr ?? 0,
+      target_margin_pct: item.requestedMarginPercent ?? item.markupPercent ?? 8,
+      include_ppn: rfq.includeTaxPpn !== false,
+      pricing_mode: 'ITEMIZED',
+      assigned_sales_admin_id: null,
+      calc_status: 'PENDING',
+      created_at: now,
+      updated_at: now,
+    });
+
+    for (const sp of itemSplits) {
+      splits.push(sp);
+    }
+  }
+
+  return { header, skus, splits };
+}
+
 // === WORKSPACE SNAPSHOT LOADERS ===
 export async function fetchMultiLocationSnapshot(seedRfqs?: RFQ[]): Promise<LocalMultiLocStore> {
   const local = loadLocalStore(seedRfqs);
@@ -532,12 +667,14 @@ export async function fetchMultiLocationSnapshot(seedRfqs?: RFQ[]): Promise<Loca
         .from('rfq_sku_items')
         .select(
           'id,rfq_id,sku_code,item_name,total_qty,actual_weight_kg,length_cm,width_cm,height_cm,dg_level,unit_cogs,target_margin_pct,include_ppn,pricing_mode,assigned_sales_admin_id,calc_status,created_at,updated_at',
-        ),
+        )
+        .order('created_at', { ascending: true }),
       supabase
         .from('rfq_shipment_splits')
         .select(
           'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
-        ),
+        )
+        .order('created_at', { ascending: true }),
     ]);
 
     if (rfqRes.error || skuRes.error || splitRes.error) {
@@ -588,41 +725,172 @@ export async function fetchMultiLocationSnapshot(seedRfqs?: RFQ[]): Promise<Loca
       updated_at: s.updated_at ? String(s.updated_at) : undefined,
     }));
 
-    const dbSplits: RfqShipmentSplit[] = (splitRes.data ?? []).map((sp) => ({
-      id: String(sp.id),
-      rfq_sku_item_id: String(sp.rfq_sku_item_id),
-      rfq_id: String(sp.rfq_id),
-      destination_province: String(sp.destination_province ?? ''),
-      destination_city: String(sp.destination_city ?? ''),
-      postal_code: String(sp.postal_code ?? ''),
-      delivery_address: String(sp.delivery_address ?? ''),
-      split_qty: Number(sp.split_qty ?? 0),
-      fulfillment_method: sp.fulfillment_method === 'DROPSHIP' ? 'DROPSHIP' : 'WAREHOUSE',
-      courier_service: sp.courier_service ? String(sp.courier_service) : null,
-      base_rate_per_kg: Number(sp.base_rate_per_kg ?? 0),
-      corporate_discount_pct: Number(sp.corporate_discount_pct ?? 0),
-      use_insurance: Boolean(sp.use_insurance),
-      wooden_packing: Boolean(sp.wooden_packing),
-      require_physical_pod: Boolean(sp.require_physical_pod),
-      net_logistics_cost: Number(sp.net_logistics_cost ?? 0),
-      final_selling_price_unit: Number(sp.final_selling_price_unit ?? 0),
-      final_selling_price_total: Number(sp.final_selling_price_total ?? 0),
-      created_at: sp.created_at ? String(sp.created_at) : undefined,
-    }));
+    const dbSplits: RfqShipmentSplit[] = (
+      (splitRes.data ?? []) as Array<Record<string, unknown>>
+    ).map(mapDbSplitRow);
 
     if (dbHeaders.length === 0 && dbSkus.length === 0) {
       return local;
     }
 
+    // Preserve any local or seed SKU/splits for RFQs whose rfq_sku_items haven't reached DB yet
+    const mergedHeaders = [...dbHeaders];
+    const dbHeaderIds = new Set(dbHeaders.map((h) => h.id));
+    for (const lh of local.headers) {
+      if (!dbHeaderIds.has(lh.id)) {
+        mergedHeaders.push(lh);
+        dbHeaderIds.add(lh.id);
+      }
+    }
+
+    const dbSkuRfqIds = new Set(dbSkus.map((s) => s.rfq_id));
+    const mergedSkus = [...dbSkus];
+    const mergedSplits = [...dbSplits];
+
+    for (const h of mergedHeaders) {
+      if (dbSkuRfqIds.has(h.id)) continue;
+      const localSkusForRfq = local.skuItems.filter((s) => s.rfq_id === h.id);
+      const localSplitsForRfq = local.splits.filter((sp) => sp.rfq_id === h.id);
+      if (localSkusForRfq.length > 0 && localSplitsForRfq.length > 0) {
+        mergedSkus.push(...localSkusForRfq);
+        mergedSplits.push(...localSplitsForRfq);
+        continue;
+      }
+      const seedMatch = seedRfqs?.find((r) => r.id === h.id);
+      if (seedMatch && seedMatch.items.length > 0) {
+        const built = buildSkuAndSplitsFromRfq(seedMatch);
+        mergedSkus.push(...built.skus);
+        mergedSplits.push(...built.splits);
+      }
+    }
+
     const synced = recalculateLocalTotals({
-      headers: dbHeaders,
-      skuItems: dbSkus,
-      splits: dbSplits,
+      headers: mergedHeaders,
+      skuItems: mergedSkus,
+      splits: mergedSplits,
     });
     saveLocalStore(synced);
     return synced;
   } catch {
     return local;
+  }
+}
+
+export async function fetchAllSplitsForSku(skuItemId: string): Promise<RfqShipmentSplit[]> {
+  const local = loadLocalStore().splits.filter((sp) => sp.rfq_sku_item_id === skuItemId);
+  if (!isSupabaseConfigured || !supabase || !UUID_RE.test(skuItemId)) {
+    return local;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('rfq_shipment_splits')
+      .select(
+        'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+      )
+      .eq('rfq_sku_item_id', skuItemId)
+      .order('created_at', { ascending: true });
+
+    if (error || !data) return local;
+    return (data as Array<Record<string, unknown>>).map(mapDbSplitRow);
+  } catch {
+    return local;
+  }
+}
+
+export async function fetchWarehouseSplitsForSku(skuItemId: string): Promise<RfqShipmentSplit[]> {
+  const local = loadLocalStore().splits.filter(
+    (sp) => sp.rfq_sku_item_id === skuItemId && sp.fulfillment_method === 'WAREHOUSE',
+  );
+  if (!isSupabaseConfigured || !supabase || !UUID_RE.test(skuItemId)) {
+    return local;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('rfq_shipment_splits')
+      .select(
+        'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+      )
+      .eq('rfq_sku_item_id', skuItemId)
+      .eq('fulfillment_method', 'WAREHOUSE')
+      .order('created_at', { ascending: true });
+
+    if (error || !data) return local;
+    return (data as Array<Record<string, unknown>>).map(mapDbSplitRow);
+  } catch {
+    return local;
+  }
+}
+
+export async function fetchSplitsForRfqFromDb(rfqId: string): Promise<{
+  skuItems: RfqSkuItem[];
+  splits: RfqShipmentSplit[];
+}> {
+  const localStore = loadLocalStore();
+  const localSkus = localStore.skuItems.filter((s) => s.rfq_id === rfqId);
+  const localSplits = localStore.splits.filter((sp) => sp.rfq_id === rfqId);
+  if (!isSupabaseConfigured || !supabase) {
+    return { skuItems: localSkus, splits: localSplits };
+  }
+
+  try {
+    const [skuRes, splitRes] = await Promise.all([
+      supabase
+        .from('rfq_sku_items')
+        .select(
+          'id,rfq_id,sku_code,item_name,total_qty,actual_weight_kg,length_cm,width_cm,height_cm,dg_level,unit_cogs,target_margin_pct,include_ppn,pricing_mode,assigned_sales_admin_id,calc_status,created_at,updated_at',
+        )
+        .eq('rfq_id', rfqId)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('rfq_shipment_splits')
+        .select(
+          'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+        )
+        .eq('rfq_id', rfqId)
+        .order('created_at', { ascending: true }),
+    ]);
+
+    if (skuRes.error || splitRes.error) {
+      return { skuItems: localSkus, splits: localSplits };
+    }
+
+    const dbSkus: RfqSkuItem[] = (skuRes.data ?? []).map((s) => ({
+      id: String(s.id),
+      rfq_id: String(s.rfq_id),
+      sku_code: String(s.sku_code ?? ''),
+      item_name: String(s.item_name ?? ''),
+      total_qty: Number(s.total_qty ?? 0),
+      actual_weight_kg: Number(s.actual_weight_kg ?? 0),
+      length_cm: Number(s.length_cm ?? 0),
+      width_cm: Number(s.width_cm ?? 0),
+      height_cm: Number(s.height_cm ?? 0),
+      dg_level: ([0, 1, 2].includes(Number(s.dg_level)) ? Number(s.dg_level) : 0) as DgLevel,
+      unit_cogs: Number(s.unit_cogs ?? 0),
+      target_margin_pct: Number(s.target_margin_pct ?? 8),
+      include_ppn: s.include_ppn !== false,
+      pricing_mode: s.pricing_mode === 'BLENDED' ? 'BLENDED' : 'ITEMIZED',
+      assigned_sales_admin_id: s.assigned_sales_admin_id
+        ? String(s.assigned_sales_admin_id)
+        : null,
+      calc_status:
+        s.calc_status === 'IN_PROGRESS' || s.calc_status === 'DONE' ? s.calc_status : 'PENDING',
+      created_at: s.created_at ? String(s.created_at) : undefined,
+      updated_at: s.updated_at ? String(s.updated_at) : undefined,
+    }));
+
+    const dbSplits: RfqShipmentSplit[] = (
+      (splitRes.data ?? []) as Array<Record<string, unknown>>
+    ).map(mapDbSplitRow);
+
+    if (dbSkus.length === 0 && dbSplits.length === 0) {
+      return { skuItems: localSkus, splits: localSplits };
+    }
+
+    return { skuItems: dbSkus, splits: dbSplits };
+  } catch {
+    return { skuItems: localSkus, splits: localSplits };
   }
 }
 
@@ -911,98 +1179,22 @@ export function getLocalSkuItemsForRfq(rfqId: string): RfqSkuItem[] {
 }
 
 export async function syncCreatedRfqToMultiLoc(rfq: RFQ): Promise<void> {
-  const now = rfq.createdAt || new Date().toISOString();
+  const { header, skus: newSkus, splits: newSplits } = buildSkuAndSplitsFromRfq(rfq);
   const store = loadLocalStore();
 
-  const header: MultiLocationRfqHeader = {
-    id: rfq.id,
-    rfq_number: rfq.rfqNumber,
-    title: rfq.title,
-    customer_name: rfq.customerName,
-    sales_id: rfq.salesId,
-    sales_name: rfq.salesName,
-    assigned_sales_admin_id: null,
-    cost_calc_status: 'UNASSIGNED',
-    assigned_at: null,
-    cost_completed_at: null,
-    top_days: rfq.topDays ?? 0,
-    created_at: now,
-  };
-
   store.headers = [header, ...store.headers.filter((h) => h.id !== rfq.id)];
-  const newSkus: RfqSkuItem[] = [];
-  const newSplits: RfqShipmentSplit[] = [];
-
-  for (let idx = 0; idx < rfq.items.length; idx += 1) {
-    const item = rfq.items[idx];
-    const skuCode = (item.blibliSku || `SKU-${rfq.rfqNumber}-${idx + 1}`).trim();
-    const skuId = `sku-${item.id}`;
-    const itemSplits =
-      item.shipmentSplits && item.shipmentSplits.length > 0
-        ? item.shipmentSplits
-        : [
-            {
-              id: `split-${item.id}-1`,
-              rfq_sku_item_id: skuId,
-              rfq_id: rfq.id,
-              destination_province: '',
-              destination_city: 'Jakarta',
-              postal_code: '',
-              delivery_address: rfq.customerAddress || '',
-              split_qty: item.quantity,
-              fulfillment_method: 'WAREHOUSE' as FulfillmentMethod,
-              courier_service: null,
-              base_rate_per_kg: 0,
-              corporate_discount_pct: 0,
-              use_insurance: false,
-              wooden_packing: false,
-              require_physical_pod: false,
-              net_logistics_cost: 0,
-              final_selling_price_unit: 0,
-              final_selling_price_total: 0,
-              created_at: now,
-            },
-          ];
-
-    newSkus.push({
-      id: skuId,
-      rfq_id: rfq.id,
-      sku_code: skuCode,
-      item_name: item.title,
-      total_qty: itemSplits.reduce((s, sp) => s + Math.max(1, sp.split_qty || 1), 0),
-      actual_weight_kg: item.weightKg ?? 1,
-      length_cm: item.lengthCm ?? 1,
-      width_cm: item.widthCm ?? 1,
-      height_cm: item.heightCm ?? 1,
-      dg_level: item.dgLevel ?? 0,
-      unit_cogs: item.cogsIdr ?? 0,
-      target_margin_pct: item.requestedMarginPercent ?? item.markupPercent ?? 8,
-      include_ppn: rfq.includeTaxPpn !== false,
-      pricing_mode: 'ITEMIZED',
-      assigned_sales_admin_id: null,
-      calc_status: 'PENDING',
-      created_at: now,
-      updated_at: now,
-    });
-
-    for (const sp of itemSplits) {
-      newSplits.push({
-        ...sp,
-        rfq_sku_item_id: skuId,
-        rfq_id: rfq.id,
-        fulfillment_method: sp.fulfillment_method ?? 'WAREHOUSE',
-      });
-    }
-  }
-
   store.skuItems = [...store.skuItems.filter((s) => s.rfq_id !== rfq.id), ...newSkus];
   store.splits = [...store.splits.filter((sp) => sp.rfq_id !== rfq.id), ...newSplits];
   saveLocalStore(recalculateLocalTotals(store));
 
   if (isSupabaseConfigured && supabase) {
     try {
+      const persistedSkus: RfqSkuItem[] = [];
+      const persistedSplits: RfqShipmentSplit[] = [];
+
       for (const sku of newSkus) {
-        const { data: upSku } = await supabase
+        const relatedSplits = newSplits.filter((sp) => sp.rfq_sku_item_id === sku.id);
+        const { data: upSku, error: skuErr } = await supabase
           .from('rfq_sku_items')
           .upsert(
             {
@@ -1026,10 +1218,20 @@ export async function syncCreatedRfqToMultiLoc(rfq: RFQ): Promise<void> {
           .select('id')
           .single();
 
-        const resolvedSkuId = upSku?.id ? String(upSku.id) : sku.id;
-        const relatedSplits = newSplits.filter((sp) => sp.rfq_sku_item_id === sku.id);
-        for (const sp of relatedSplits) {
-          await supabase.from('rfq_shipment_splits').insert({
+        if (skuErr || !upSku?.id) {
+          persistedSkus.push(sku);
+          persistedSplits.push(...relatedSplits);
+          continue;
+        }
+
+        const resolvedSkuId = String(upSku.id);
+        persistedSkus.push({ ...sku, id: resolvedSkuId });
+
+        // Replace existing splits for this SKU so retries never duplicate or lose splits
+        await supabase.from('rfq_shipment_splits').delete().eq('rfq_sku_item_id', resolvedSkuId);
+
+        if (relatedSplits.length > 0) {
+          const splitPayloads = relatedSplits.map((sp) => ({
             rfq_sku_item_id: resolvedSkuId,
             rfq_id: rfq.id,
             destination_province: sp.destination_province,
@@ -1038,11 +1240,39 @@ export async function syncCreatedRfqToMultiLoc(rfq: RFQ): Promise<void> {
             delivery_address: sp.delivery_address,
             split_qty: sp.split_qty,
             fulfillment_method: sp.fulfillment_method,
-          });
+          }));
+
+          const { data: insertedRows, error: insertErr } = await supabase
+            .from('rfq_shipment_splits')
+            .insert(splitPayloads)
+            .select(
+              'id,rfq_sku_item_id,rfq_id,destination_province,destination_city,postal_code,delivery_address,split_qty,fulfillment_method,courier_service,base_rate_per_kg,corporate_discount_pct,use_insurance,wooden_packing,require_physical_pod,net_logistics_cost,final_selling_price_unit,final_selling_price_total,created_at',
+            );
+
+          if (!insertErr && insertedRows && insertedRows.length > 0) {
+            persistedSplits.push(
+              ...(insertedRows as Array<Record<string, unknown>>).map(mapDbSplitRow),
+            );
+          } else {
+            persistedSplits.push(
+              ...relatedSplits.map((sp) => ({ ...sp, rfq_sku_item_id: resolvedSkuId })),
+            );
+          }
         }
       }
+
+      const refreshed = loadLocalStore();
+      refreshed.skuItems = [
+        ...refreshed.skuItems.filter((s) => s.rfq_id !== rfq.id),
+        ...persistedSkus,
+      ];
+      refreshed.splits = [
+        ...refreshed.splits.filter((sp) => sp.rfq_id !== rfq.id),
+        ...persistedSplits,
+      ];
+      saveLocalStore(recalculateLocalTotals(refreshed));
     } catch {
-      // local state persisted
+      // local state already persisted
     }
   }
 }
@@ -1055,68 +1285,109 @@ export async function syncProductPricingToMultiLoc(
   const store = loadLocalStore();
 
   const existingHeader = store.headers.find((h) => h.id === rfq.id);
-  if (!existingHeader) {
+  const existingSkus = store.skuItems.filter((s) => s.rfq_id === rfq.id);
+  if (!existingHeader || existingSkus.length === 0) {
     await syncCreatedRfqToMultiLoc({ ...rfq, items: updatedItems });
   }
 
   const nextStore = loadLocalStore();
   let hasAnyWarehouseSplit = false;
+  const dbSkuUpdates: Array<{
+    sku: RfqSkuItem;
+    splits: RfqShipmentSplit[];
+  }> = [];
+  const usedCodes = new Set<string>();
 
   for (let idx = 0; idx < updatedItems.length; idx += 1) {
     const item = updatedItems[idx];
-    const skuCode = (item.blibliSku || `SKU-${rfq.rfqNumber}-${idx + 1}`).trim();
+    const skuCode = makeUniqueSkuCode(item.blibliSku, rfq.rfqNumber, idx, usedCodes);
     const matchedSku = nextStore.skuItems.find(
       (s) =>
         s.rfq_id === rfq.id &&
-        (s.id === `sku-${item.id}` || s.sku_code.toLowerCase() === skuCode.toLowerCase()),
+        (s.id === `sku-${item.id}` ||
+          s.sku_code.toLowerCase() === skuCode.toLowerCase() ||
+          s.item_name.trim().toLowerCase() === (item.originalItemName || item.title).trim().toLowerCase() ||
+          s.item_name.trim().toLowerCase() === item.title.trim().toLowerCase()),
     );
     const skuId = matchedSku?.id ?? `sku-${item.id}`;
+    const updatedSkuObj: RfqSkuItem = {
+      id: skuId,
+      rfq_id: rfq.id,
+      sku_code: matchedSku?.sku_code ?? skuCode,
+      item_name: item.title,
+      total_qty: matchedSku?.total_qty ?? item.quantity,
+      unit_cogs: item.cogsIdr || 0,
+      actual_weight_kg: item.weightKg || 0,
+      length_cm: item.lengthCm || 0,
+      width_cm: item.widthCm || 0,
+      height_cm: item.heightCm || 0,
+      dg_level: item.dgLevel ?? matchedSku?.dg_level ?? 0,
+      target_margin_pct:
+        item.markupPercent ?? item.requestedMarginPercent ?? matchedSku?.target_margin_pct ?? 8,
+      include_ppn: rfq.includeTaxPpn !== false,
+      pricing_mode: matchedSku?.pricing_mode ?? 'ITEMIZED',
+      assigned_sales_admin_id: matchedSku?.assigned_sales_admin_id ?? null,
+      calc_status: matchedSku?.calc_status ?? 'PENDING',
+      created_at: matchedSku?.created_at ?? now,
+      updated_at: now,
+    };
 
     if (matchedSku) {
       nextStore.skuItems = nextStore.skuItems.map((s) =>
-        s.id === skuId
-          ? {
-              ...s,
-              item_name: item.title,
-              unit_cogs: item.cogsIdr || 0,
-              actual_weight_kg: item.weightKg || 0,
-              length_cm: item.lengthCm || 0,
-              width_cm: item.widthCm || 0,
-              height_cm: item.heightCm || 0,
-              dg_level: item.dgLevel ?? s.dg_level ?? 0,
-              updated_at: now,
-            }
-          : s,
+        s.id === skuId ? updatedSkuObj : s,
       );
+    } else {
+      nextStore.skuItems = [...nextStore.skuItems, updatedSkuObj];
     }
 
+    let skuSplitsResult: RfqShipmentSplit[] = [];
     if (item.shipmentSplits && item.shipmentSplits.length > 0) {
       const splitUpdatesMap = new Map(item.shipmentSplits.map((sp) => [sp.id, sp]));
       const existingForSku = nextStore.splits.filter((sp) => sp.rfq_sku_item_id === skuId);
       if (existingForSku.length > 0) {
         nextStore.splits = nextStore.splits.map((sp) => {
-          const upd = splitUpdatesMap.get(sp.id);
-          if (!upd) return sp;
-          const isDropship = upd.fulfillment_method === 'DROPSHIP';
-          if (!isDropship && !item.isNonPhysical) hasAnyWarehouseSplit = true;
-          return {
+          if (sp.rfq_sku_item_id !== skuId) return sp;
+          const upd =
+            splitUpdatesMap.get(sp.id) ??
+            item.shipmentSplits!.find(
+              (cand) =>
+                cand.destination_city.trim().toLowerCase() ===
+                  sp.destination_city.trim().toLowerCase() &&
+                cand.postal_code.trim() === sp.postal_code.trim() &&
+                cand.split_qty === sp.split_qty,
+            );
+          if (!upd) {
+            if (sp.fulfillment_method !== 'DROPSHIP' && !item.isNonPhysical) {
+              hasAnyWarehouseSplit = true;
+            }
+            skuSplitsResult.push(sp);
+            return sp;
+          }
+          const isDropship = item.isNonPhysical || upd.fulfillment_method === 'DROPSHIP';
+          if (!isDropship) hasAnyWarehouseSplit = true;
+          const mergedSp: RfqShipmentSplit = {
             ...sp,
-            fulfillment_method: upd.fulfillment_method,
+            fulfillment_method: isDropship ? 'DROPSHIP' : 'WAREHOUSE',
             courier_service: isDropship ? null : sp.courier_service,
             net_logistics_cost: isDropship ? 0 : sp.net_logistics_cost,
           };
+          skuSplitsResult.push(mergedSp);
+          return mergedSp;
         });
       } else {
         for (const sp of item.shipmentSplits) {
-          const isDropship = sp.fulfillment_method === 'DROPSHIP';
-          if (!isDropship && !item.isNonPhysical) hasAnyWarehouseSplit = true;
-          nextStore.splits.push({
+          const isDropship = item.isNonPhysical || sp.fulfillment_method === 'DROPSHIP';
+          if (!isDropship) hasAnyWarehouseSplit = true;
+          const newSp: RfqShipmentSplit = {
             ...sp,
             rfq_sku_item_id: skuId,
             rfq_id: rfq.id,
+            fulfillment_method: isDropship ? 'DROPSHIP' : 'WAREHOUSE',
             courier_service: isDropship ? null : sp.courier_service,
             net_logistics_cost: isDropship ? 0 : sp.net_logistics_cost,
-          });
+          };
+          nextStore.splits.push(newSp);
+          skuSplitsResult.push(newSp);
         }
       }
     } else {
@@ -1124,14 +1395,30 @@ export async function syncProductPricingToMultiLoc(
       if (!isDropship) hasAnyWarehouseSplit = true;
       nextStore.splits = nextStore.splits.map((sp) => {
         if (sp.rfq_sku_item_id !== skuId) return sp;
-        return {
+        const nextSp: RfqShipmentSplit = {
           ...sp,
           fulfillment_method: isDropship ? 'DROPSHIP' : 'WAREHOUSE',
           courier_service: isDropship ? null : sp.courier_service,
           net_logistics_cost: isDropship ? 0 : sp.net_logistics_cost,
         };
+        skuSplitsResult.push(nextSp);
+        return nextSp;
       });
     }
+
+    const skuAllDropship =
+      skuSplitsResult.length > 0 &&
+      skuSplitsResult.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+    updatedSkuObj.calc_status = skuAllDropship
+      ? 'DONE'
+      : updatedSkuObj.calc_status === 'DONE'
+      ? 'PENDING'
+      : updatedSkuObj.calc_status;
+    nextStore.skuItems = nextStore.skuItems.map((s) =>
+      s.id === skuId ? { ...s, calc_status: updatedSkuObj.calc_status } : s,
+    );
+
+    dbSkuUpdates.push({ sku: updatedSkuObj, splits: skuSplitsResult });
   }
 
   // If all splits are DROPSHIP, mark RFQ as COMPLETED so it's excluded from Sales Admin queue
@@ -1147,12 +1434,98 @@ export async function syncProductPricingToMultiLoc(
   } else {
     nextStore.headers = nextStore.headers.map((h) =>
       h.id === rfq.id && h.cost_calc_status === 'COMPLETED'
-        ? { ...h, cost_calc_status: h.assigned_sales_admin_id ? 'IN_PROGRESS' : 'UNASSIGNED', cost_completed_at: null }
+        ? {
+            ...h,
+            cost_calc_status: h.assigned_sales_admin_id ? 'IN_PROGRESS' : 'UNASSIGNED',
+            cost_completed_at: null,
+          }
         : h,
     );
   }
 
   saveLocalStore(recalculateLocalTotals(nextStore));
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      for (const entry of dbSkuUpdates) {
+        const { sku, splits: skuSplits } = entry;
+        let resolvedSkuId = sku.id;
+
+        if (UUID_RE.test(sku.id)) {
+          await supabase
+            .from('rfq_sku_items')
+            .update({
+              item_name: sku.item_name,
+              unit_cogs: sku.unit_cogs,
+              actual_weight_kg: sku.actual_weight_kg,
+              length_cm: sku.length_cm,
+              width_cm: sku.width_cm,
+              height_cm: sku.height_cm,
+              dg_level: sku.dg_level,
+              calc_status: sku.calc_status,
+              updated_at: now,
+            })
+            .eq('id', sku.id);
+        } else {
+          const { data: upSku } = await supabase
+            .from('rfq_sku_items')
+            .upsert(
+              {
+                rfq_id: rfq.id,
+                sku_code: sku.sku_code,
+                item_name: sku.item_name,
+                total_qty: sku.total_qty,
+                unit_cogs: sku.unit_cogs,
+                actual_weight_kg: sku.actual_weight_kg,
+                length_cm: sku.length_cm,
+                width_cm: sku.width_cm,
+                height_cm: sku.height_cm,
+                dg_level: sku.dg_level,
+                target_margin_pct: sku.target_margin_pct,
+                include_ppn: sku.include_ppn,
+                pricing_mode: sku.pricing_mode,
+                calc_status: sku.calc_status,
+                updated_at: now,
+              },
+              { onConflict: 'rfq_id,sku_code' },
+            )
+            .select('id')
+            .single();
+          if (upSku?.id) {
+            resolvedSkuId = String(upSku.id);
+          }
+        }
+
+        if (UUID_RE.test(resolvedSkuId)) {
+          for (const sp of skuSplits) {
+            const isDs = sp.fulfillment_method === 'DROPSHIP';
+            if (UUID_RE.test(sp.id)) {
+              await supabase
+                .from('rfq_shipment_splits')
+                .update({
+                  fulfillment_method: sp.fulfillment_method,
+                  ...(isDs ? { courier_service: null, net_logistics_cost: 0 } : {}),
+                })
+                .eq('id', sp.id);
+            }
+          }
+        }
+      }
+
+      if (!hasAnyWarehouseSplit) {
+        await supabase
+          .from('rfqs')
+          .update({
+            cost_calc_status: 'COMPLETED',
+            cost_completed_at: now,
+            updated_at: now,
+          })
+          .eq('id', rfq.id);
+      }
+    } catch {
+      // local store already synced
+    }
+  }
 }
 
 export async function updateSplitFulfillmentMethods(params: {
@@ -1179,12 +1552,18 @@ export async function updateSplitFulfillmentMethods(params: {
   const skuSplits = rfqSplits.filter((sp) => sp.rfq_sku_item_id === params.skuItemId);
   const skuAllDropship =
     skuSplits.length > 0 && skuSplits.every((sp) => sp.fulfillment_method === 'DROPSHIP');
+  const existingSku = store.skuItems.find((s) => s.id === params.skuItemId);
+  const nextSkuCalcStatus = skuAllDropship
+    ? 'DONE'
+    : existingSku?.calc_status === 'DONE'
+    ? 'PENDING'
+    : existingSku?.calc_status ?? 'PENDING';
 
   store.skuItems = store.skuItems.map((s) =>
     s.id === params.skuItemId
       ? {
           ...s,
-          calc_status: skuAllDropship ? 'DONE' : s.calc_status === 'DONE' ? 'PENDING' : s.calc_status,
+          calc_status: nextSkuCalcStatus,
           updated_at: now,
         }
       : s,
@@ -1197,12 +1576,23 @@ export async function updateSplitFulfillmentMethods(params: {
         ? { ...h, cost_calc_status: 'COMPLETED', cost_completed_at: now }
         : h,
     );
+  } else if (rfqHasWarehouse) {
+    store.headers = store.headers.map((h) =>
+      h.id === params.rfqId && h.cost_calc_status === 'COMPLETED'
+        ? {
+            ...h,
+            cost_calc_status: h.assigned_sales_admin_id ? 'IN_PROGRESS' : 'UNASSIGNED',
+            cost_completed_at: null,
+          }
+        : h,
+    );
   }
   saveLocalStore(store);
 
   if (isSupabaseConfigured && supabase) {
     try {
       for (const [splitId, method] of Object.entries(params.splitMethods)) {
+        if (!UUID_RE.test(splitId)) continue;
         await supabase
           .from('rfq_shipment_splits')
           .update({
@@ -1210,6 +1600,27 @@ export async function updateSplitFulfillmentMethods(params: {
             ...(method === 'DROPSHIP' ? { net_logistics_cost: 0, courier_service: null } : {}),
           })
           .eq('id', splitId);
+      }
+
+      if (UUID_RE.test(params.skuItemId)) {
+        await supabase
+          .from('rfq_sku_items')
+          .update({
+            calc_status: nextSkuCalcStatus,
+            updated_at: now,
+          })
+          .eq('id', params.skuItemId);
+      }
+
+      if (!rfqHasWarehouse && rfqSplits.length > 0) {
+        await supabase
+          .from('rfqs')
+          .update({
+            cost_calc_status: 'COMPLETED',
+            cost_completed_at: now,
+            updated_at: now,
+          })
+          .eq('id', params.rfqId);
       }
     } catch {
       // local store updated
@@ -1245,7 +1656,7 @@ export async function updateProductSkuCostAndDimensions(params: {
   );
   saveLocalStore(store);
 
-  if (isSupabaseConfigured && supabase) {
+  if (isSupabaseConfigured && supabase && UUID_RE.test(params.skuItemId)) {
     try {
       await supabase
         .from('rfq_sku_items')
@@ -1483,17 +1894,19 @@ export async function lookupShippingRatesFromJakarta(params: {
           for (const row of cityData as Array<Record<string, unknown>>) {
             const name = String(row.courier_service ?? '').trim();
             if (!name) continue;
+            const existing = rateMap.get(name.toLowerCase());
+            const dbRate = Number(row.rate_per_kg ?? 0);
             rateMap.set(name.toLowerCase(), {
               courier_service: name,
               origin_city: String(row.origin_city ?? 'JAKARTA'),
               destination_city: String(row.destination_city ?? cityClean),
               postal_code: null,
-              rate_per_kg: Number(row.rate_per_kg ?? 0),
-              min_weight_kg: Number(row.min_weight_kg ?? 1),
+              rate_per_kg: dbRate > 0 ? dbRate : existing?.rate_per_kg ?? 0,
+              min_weight_kg: Number(row.min_weight_kg ?? existing?.min_weight_kg ?? 1),
               min_charge:
                 row.min_charge !== null && row.min_charge !== undefined
                   ? Number(row.min_charge)
-                  : null,
+                  : existing?.min_charge ?? null,
               corporate_discount_pct: getCorporateDiscountDefault(name),
               source_table: 'shipping_rates_city',
             });
@@ -1515,17 +1928,19 @@ export async function lookupShippingRatesFromJakarta(params: {
           for (const row of postalData as Array<Record<string, unknown>>) {
             const name = String(row.courier_service ?? '').trim();
             if (!name) continue;
+            const existing = rateMap.get(name.toLowerCase());
+            const dbRate = Number(row.rate_per_kg ?? 0);
             rateMap.set(name.toLowerCase(), {
               courier_service: name,
               origin_city: String(row.origin_city ?? 'JAKARTA'),
               destination_city: String(row.destination_city ?? cityClean),
               postal_code: String(row.postal_code ?? postalClean),
-              rate_per_kg: Number(row.rate_per_kg ?? 0),
-              min_weight_kg: Number(row.min_weight_kg ?? 1),
+              rate_per_kg: dbRate > 0 ? dbRate : existing?.rate_per_kg ?? 0,
+              min_weight_kg: Number(row.min_weight_kg ?? existing?.min_weight_kg ?? 1),
               min_charge:
                 row.min_charge !== null && row.min_charge !== undefined
                   ? Number(row.min_charge)
-                  : null,
+                  : existing?.min_charge ?? null,
               corporate_discount_pct: getCorporateDiscountDefault(name),
               source_table: 'shipping_rates_postalcode',
             });
@@ -1588,6 +2003,7 @@ export async function saveSplitLogisticsAndMarkSkuDone(params: {
   if (isSupabaseConfigured && supabase) {
     try {
       for (const sp of params.splits) {
+        if (!UUID_RE.test(sp.id)) continue;
         await supabase
           .from('rfq_shipment_splits')
           .update({
@@ -1604,16 +2020,18 @@ export async function saveSplitLogisticsAndMarkSkuDone(params: {
           .eq('id', sp.id);
       }
 
-      await supabase
-        .from('rfq_sku_items')
-        .update({
-          target_margin_pct: params.targetMarginPct,
-          include_ppn: params.includePpn,
-          pricing_mode: params.pricingMode,
-          calc_status: nextStatus,
-          updated_at: now,
-        })
-        .eq('id', params.skuItemId);
+      if (UUID_RE.test(params.skuItemId)) {
+        await supabase
+          .from('rfq_sku_items')
+          .update({
+            target_margin_pct: params.targetMarginPct,
+            include_ppn: params.includePpn,
+            pricing_mode: params.pricingMode,
+            calc_status: nextStatus,
+            updated_at: now,
+          })
+          .eq('id', params.skuItemId);
+      }
 
       if (allSkusCompleted) {
         await supabase

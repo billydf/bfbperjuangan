@@ -597,14 +597,20 @@ export function MultiLocationRfqWorkspace({
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {rfqSkus.map((sku) => {
-                  const draft = productDrafts[sku.id];
+                  const draft = productDrafts[sku.id] ?? {
+                    unit_cogs: sku.unit_cogs,
+                    actual_weight_kg: sku.actual_weight_kg,
+                    length_cm: sku.length_cm,
+                    width_cm: sku.width_cm,
+                    height_cm: sku.height_cm,
+                    dg_level: sku.dg_level,
+                  };
                   const skuSplits = splits.filter((s) => s.rfq_sku_item_id === sku.id);
                   const dropshipCount = skuSplits.filter(
                     (s) => s.fulfillment_method === 'DROPSHIP',
                   ).length;
                   const allDropship =
                     skuSplits.length > 0 && dropshipCount === skuSplits.length;
-                  if (!draft) return null;
 
                   return (
                     <Fragment key={sku.id}>
@@ -745,17 +751,17 @@ export function MultiLocationRfqWorkspace({
                       </tr>
 
                       {/* Per-Location Dropship Checklist Table */}
-                      {skuSplits.length > 0 && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={7} className="px-4 py-3">
-                            <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                              <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                                  <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                                  <span>
-                                    Destination Splits ({skuSplits.length}) — Dropship vs Via Warehouse
-                                  </span>
-                                </div>
+                      <tr className="bg-slate-50/70">
+                        <td colSpan={7} className="px-4 py-3">
+                          <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                            <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                                <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                                <span>
+                                  Delivery Locations ({skuSplits.length}) — Dropship vs Via Warehouse
+                                </span>
+                              </div>
+                              {skuSplits.length > 0 && (
                                 <div className="flex items-center gap-2">
                                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-900 cursor-pointer">
                                     <input
@@ -786,8 +792,14 @@ export function MultiLocationRfqWorkspace({
                                     {skuSplits.length - dropshipCount} Warehouse · {dropshipCount} Dropship
                                   </span>
                                 </div>
-                              </div>
+                              )}
+                            </div>
 
+                            {skuSplits.length === 0 ? (
+                              <div className="px-4 py-3 text-xs text-slate-500">
+                                No delivery location splits found for this SKU yet.
+                              </div>
+                            ) : (
                               <table className="w-full text-left border-collapse text-xs">
                                 <thead className="bg-slate-50 text-slate-500 border-b border-slate-100">
                                   <tr>
@@ -863,10 +875,10 @@ export function MultiLocationRfqWorkspace({
                                   })}
                                 </tbody>
                               </table>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
+                            )}
+                          </div>
+                        </td>
+                      </tr>
                     </Fragment>
                   );
                 })}
