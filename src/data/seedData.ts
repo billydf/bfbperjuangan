@@ -16,48 +16,56 @@ export const INITIAL_PRODUCT_CATEGORIES: ProductCategoryConfig[] = [
     name: 'Server Storage',
     productGroup: 'HICE',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-laptop',
     name: 'Laptop',
     productGroup: 'HICE',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-pc-accessories',
     name: 'PC & Accessories',
     productGroup: 'HICE',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-cloud',
     name: 'Cloud',
     productGroup: 'HICE',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-electrical',
     name: 'Electrical',
     productGroup: 'General Industrial',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-voucher-lm',
     name: 'Voucher & LM',
     productGroup: 'General Industrial',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-otomotif',
     name: 'Otomotif',
     productGroup: 'General Industrial',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-gadget',
     name: 'Gadget',
     productGroup: 'HICE',
     sectorAccess: 'NON_PUPUK',
+    isActive: true,
   },
   {
     id: 'cat-pupuk',
@@ -65,8 +73,15 @@ export const INITIAL_PRODUCT_CATEGORIES: ProductCategoryConfig[] = [
     productGroup: 'General Industrial',
     sectorAccess: 'RESTRICTED_SECTOR',
     restrictedSector: 'Pupuk',
+    isActive: true,
   },
 ];
+
+export function isCategoryActive(
+  category?: Pick<ProductCategoryConfig, 'isActive'> | null,
+): boolean {
+  return category ? category.isActive !== false : true;
+}
 
 export const HICE_CATEGORIES: ProductCategory[] = INITIAL_PRODUCT_CATEGORIES.filter(
   (c) => c.productGroup === 'HICE',
@@ -81,17 +96,25 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = INITIAL_PRODUCT_CATEGORIES.
 export function getAllowedCategoriesForSalesSector(
   sector?: SalesSector,
   categoryConfigs: ProductCategoryConfig[] = INITIAL_PRODUCT_CATEGORIES,
+  activeOnly = false,
 ): {
   hice: ProductCategory[];
   generalIndustrial: ProductCategory[];
   all: ProductCategory[];
   isPupukLocked: boolean;
 } {
+  const sourceCategories = activeOnly
+    ? categoryConfigs.filter((c) => isCategoryActive(c))
+    : categoryConfigs;
+
   if (sector === 'Pupuk') {
-    const pupukAllowed = categoryConfigs.filter(
+    const pupukAllowed = sourceCategories.filter(
       (c) => c.sectorAccess === 'RESTRICTED_SECTOR' && c.restrictedSector === 'Pupuk',
     );
-    const fallback = pupukAllowed.length > 0 ? pupukAllowed : [{ name: 'Pupuk', productGroup: 'General Industrial' as ProductGroup }];
+    const fallback =
+      pupukAllowed.length > 0 || activeOnly
+        ? pupukAllowed
+        : [{ name: 'Pupuk', productGroup: 'General Industrial' as ProductGroup }];
     return {
       hice: fallback.filter((c) => c.productGroup === 'HICE').map((c) => c.name),
       generalIndustrial: fallback
@@ -102,7 +125,7 @@ export function getAllowedCategoriesForSalesSector(
     };
   }
 
-  const allowed = categoryConfigs.filter((c) => {
+  const allowed = sourceCategories.filter((c) => {
     if (c.sectorAccess === 'NON_PUPUK') return true;
     if (c.sectorAccess === 'RESTRICTED_SECTOR') {
       return Boolean(sector && c.restrictedSector === sector);

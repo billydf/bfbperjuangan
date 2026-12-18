@@ -377,6 +377,7 @@ interface DbProductCategory {
   product_group: string;
   sector_access?: string | null;
   restricted_sector?: string | null;
+  is_active?: boolean | null;
 }
 
 export function mapDbCategoryToConfig(row: DbProductCategory): ProductCategoryConfig {
@@ -393,6 +394,7 @@ export function mapDbCategoryToConfig(row: DbProductCategory): ProductCategoryCo
       : 'HICE',
     sectorAccess,
     restrictedSector,
+    isActive: row.is_active !== false,
   };
 }
 
@@ -403,6 +405,7 @@ export function mapConfigToDbCategory(cat: ProductCategoryConfig): DbProductCate
     product_group: cat.productGroup,
     sector_access: cat.sectorAccess,
     restricted_sector: cat.restrictedSector ?? null,
+    is_active: cat.isActive !== false,
   };
 }
 
@@ -1247,13 +1250,24 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
       return res;
     };
 
+    const selectCategoriesWithFallback = async () => {
+      const res = await supabase!
+        .from('product_categories')
+        .select('id,name,product_group,sector_access,restricted_sector,is_active')
+        .order('name', { ascending: true });
+      if (res.error && /is_active/i.test(res.error.message)) {
+        return supabase!
+          .from('product_categories')
+          .select('id,name,product_group,sector_access,restricted_sector')
+          .order('name', { ascending: true });
+      }
+      return res;
+    };
+
     const [usersRes, profilesRes, catsRes, rfqsRes, settingsRes, customerBundle] = await Promise.all([
       selectUsersWithFallback(),
       fetchProfilesWithStatusFromDb(),
-      supabase
-        .from('product_categories')
-        .select('id,name,product_group,sector_access,restricted_sector')
-        .order('name', { ascending: true }),
+      selectCategoriesWithFallback(),
       selectRfqColumns(RFQ_SUMMARY_COLUMNS),
       supabase.from('system_settings').select('key,value'),
       fetchCustomersLookupFromDb(),
@@ -2080,12 +2094,85 @@ export async function updateUserActivationInDb(
   }
 }
 
+export async function fetchCategoriesFromDb(): Promise<{
+  ok: boolean;
+  categories?: ProductCategoryConfig[];
+  error?: string;
+}> {
+  if (!supabase) {
+    return { ok: true };
+  }
+  try {
+    let { data, error } = await supabase
+      .from('product_categories')
+      .select('id,name,product_group,sector_access,restricted_sector,is_active')
+      .order('name', { ascending: true });
+
+    if (error && /is_active/i.test(error.message)) {
+      const retry = await supabase
+        .from('product_categories')
+        .select('id,name,product_group,sector_access,restricted_sector')
+        .order('name', { ascending: true });
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+
+    return {
+      ok: true,
+      categories: ((data ?? []) as DbProductCategory[]).map(mapDbCategoryToConfig),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to fetch product categories.',
+    };
+  }
+}
+
+export async function updateCategoryActiveStatusInDb(
+  categoryId: string,
+  isActive: boolean,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) {
+    return { ok: true };
+  }
+  try {
+    const { error } = await supabase
+      .from('product_categories')
+      .update({ is_active: isActive })
+      .eq('id', categoryId);
+
+    if (error) {
+      console.error('[updateCategoryActiveStatusInDb] Supabase error:', error);
+      return { ok: false, error: error.message };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to update product category status.';
+    console.error('[updateCategoryActiveStatusInDb] Unexpected error:', err);
+    return { ok: false, error: message };
+  }
+}
+
 export async function upsertCategoryInDb(cat: ProductCategoryConfig): Promise<void> {
   if (!supabase) return;
   try {
-    await supabase
+    const dbCat = mapConfigToDbCategory(cat);
+    const { error } = await supabase
       .from('product_categories')
-      .upsert(mapConfigToDbCategory(cat), { onConflict: 'id' });
+      .upsert(dbCat, { onConflict: 'id' });
+    if (error && /is_active/i.test(error.message)) {
+      const { is_active: _ia, ...legacyCat } = dbCat;
+      await supabase
+        .from('product_categories')
+        .upsert(legacyCat, { onConflict: 'id' });
+    }
   } catch {
     // Non-blocking fallback
   }
@@ -2499,7 +2586,16 @@ export async function seedDatabaseWithInitialData(params: {
         status: u.status ?? 'Active',
       }),
     );
-    const dbCats = params.categories.map(mapConfigToDbCategory);
+    const existingCatsRes = await fetchCategoriesFromDb();
+    const existingCatMap = new Map(
+      (existingCatsRes.categories ?? []).map((c) => [c.id, c.isActive !== false]),
+    );
+    const dbCats = params.categories.map((cat) =>
+      mapConfigToDbCategory({
+        ...cat,
+        isActive: existingCatMap.has(cat.id) ? existingCatMap.get(cat.id) : cat.isActive !== false,
+      }),
+    );
     const dbCustomers = params.customers.map(mapCustomerToDbCustomer);
     const dbRfqs = params.rfqs.map((r) => mapRfqToDbRfq(r, { includeTopDays: true }));
     const dbItems = params.rfqs.flatMap((r) =>
@@ -2524,9 +2620,14 @@ export async function seedDatabaseWithInitialData(params: {
     }
     if (uErr) return { ok: false, error: uErr.message };
 
-    const { error: cErr } = await supabase
+    let { error: cErr } = await supabase
       .from('product_categories')
       .upsert(dbCats, { onConflict: 'id' });
+    if (cErr && /is_active/i.test(cErr.message)) {
+      const legacyCats = dbCats.map(({ is_active: _ia, ...rest }) => rest);
+      const retry = await supabase.from('product_categories').upsert(legacyCats, { onConflict: 'id' });
+      cErr = retry.error;
+    }
     if (cErr) return { ok: false, error: cErr.message };
 
     let { error: custErr } = await supabase

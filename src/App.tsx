@@ -38,6 +38,7 @@ import {
   EMPTY_BRANDING_SETTINGS,
   EMPTY_WEBHOOK_SETTINGS,
   fetchAllAppData,
+  fetchCategoriesFromDb,
   fetchLatestCustomerTopDays,
   fetchLiveUsersWithProfilesFromDb,
   fetchRfqDetailFromDb,
@@ -46,6 +47,7 @@ import {
   saveWebhookSettingsInDb,
   seedDatabaseWithInitialData,
   subscribeToDatabaseChanges,
+  updateCategoryActiveStatusInDb,
   updateUserProfileActiveStatusInDb,
   upsertCategoryInDb,
   upsertRfqAndItemsInDb,
@@ -692,6 +694,41 @@ export default function App() {
         }),
       );
     }
+  };
+
+  const handleToggleCategoryActive = async (
+    targetCategory: ProductCategoryConfig,
+    nextIsActive: boolean,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const result = await updateCategoryActiveStatusInDb(targetCategory.id, nextIsActive);
+    if (!result.ok) {
+      const errorMsg =
+        result.error ||
+        `Failed to update status for ${targetCategory.name} in public.product_categories.`;
+      toast.error(errorMsg);
+      return { ok: false, error: errorMsg };
+    }
+
+    const refreshed = await fetchCategoriesFromDb();
+    if (refreshed.ok && refreshed.categories) {
+      setCategoryConfigs(refreshed.categories);
+    } else {
+      if (!refreshed.ok && refreshed.error) {
+        toast.error(refreshed.error);
+      }
+      setCategoryConfigs((prev) =>
+        prev.map((c) =>
+          c.id === targetCategory.id ? { ...c, isActive: nextIsActive } : c,
+        ),
+      );
+    }
+
+    toast.success(
+      nextIsActive
+        ? `Category "${targetCategory.name}" has been reactivated.`
+        : `Category "${targetCategory.name}" has been deactivated and hidden from new RFQ creation.`,
+    );
+    return { ok: true };
   };
 
   const resolveRfqTopDays = useCallback(
@@ -2974,6 +3011,7 @@ export default function App() {
               onToggleUserActive={handleToggleUserActive}
               onRefreshProfiles={refreshProfilesFromSupabase}
               onSaveCategory={handleSaveCategory}
+              onToggleCategoryActive={handleToggleCategoryActive}
               onOpenExport={() => setIsExportModalOpen(true)}
             />
           )}

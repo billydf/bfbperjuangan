@@ -25,6 +25,7 @@ import {
 import {
   DEFAULT_USER_PASSWORD,
   getProductGroupForCategory,
+  isCategoryActive,
   PRODUCT_GROUPS,
   SALES_SECTORS,
 } from '../data/seedData';
@@ -98,6 +99,10 @@ interface SuperAdminConsoleProps {
     assignedPicIds: string[],
     isNew: boolean,
   ) => void;
+  onToggleCategoryActive?: (
+    category: ProductCategoryConfig,
+    isActive: boolean,
+  ) => Promise<{ ok: boolean; error?: string }>;
   onOpenExport?: () => void;
   dataVersion?: number;
 }
@@ -144,6 +149,7 @@ export function SuperAdminConsole({
   onToggleUserActive,
   onRefreshProfiles,
   onSaveCategory,
+  onToggleCategoryActive,
   onOpenExport,
   dataVersion = 0,
 }: SuperAdminConsoleProps) {
@@ -210,6 +216,10 @@ export function SuperAdminConsole({
   const [cRestrictedSector, setCRestrictedSector] = useState<SalesSector>('Pupuk');
   const [cAssignedPicIds, setCAssignedPicIds] = useState<string[]>([]);
   const [cFormError, setCFormError] = useState('');
+  const [confirmDeactivateCategory, setConfirmDeactivateCategory] =
+    useState<ProductCategoryConfig | null>(null);
+  const [togglingCategoryId, setTogglingCategoryId] = useState<string | null>(null);
+  const [deactivateCatModalError, setDeactivateCatModalError] = useState('');
 
   // === TAB 4: MICROSOFT TEAMS INTEGRATION STATE ===
   const [draftWebhooks, setDraftWebhooks] = useState<TeamsWebhookSettings>(webhookSettings);
@@ -474,7 +484,9 @@ export function SuperAdminConsole({
     setUSectors(['FMCG']);
     setUProductGroup('HICE');
     setUProductGroups(['HICE']);
-    setUAssignedCategories(categoryConfigs[0] ? [categoryConfigs[0].name] : []);
+    const defaultActiveCat =
+      categoryConfigs.find((c) => isCategoryActive(c)) ?? categoryConfigs[0];
+    setUAssignedCategories(defaultActiveCat ? [defaultActiveCat.name] : []);
     setUDepartment('');
     setUManagerId('');
     setUFormError('');
@@ -853,6 +865,7 @@ export function SuperAdminConsole({
       sectorAccess: cSectorAccess,
       restrictedSector:
         cSectorAccess === 'RESTRICTED_SECTOR' ? cRestrictedSector : undefined,
+      isActive: editingCategory ? isCategoryActive(editingCategory) : true,
     };
 
     onSaveCategory(nextCat, cAssignedPicIds, !editingCategory);
@@ -2204,20 +2217,36 @@ export function SuperAdminConsole({
                                 {grp}
                               </div>
                               <div className="space-y-1.5">
-                                {groupCats.map((cat) => (
-                                  <label
-                                    key={cat.id}
-                                    className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={uAssignedCategories.includes(cat.name)}
-                                      onChange={() => toggleAssignedCategory(cat.name)}
-                                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                                    />
-                                    <span>{cat.name}</span>
-                                  </label>
-                                ))}
+                                {groupCats.map((cat) => {
+                                  const catActive = isCategoryActive(cat);
+                                  const isChecked = uAssignedCategories.includes(cat.name);
+                                  return (
+                                    <label
+                                      key={cat.id}
+                                      className={`flex items-center gap-2 text-xs ${
+                                        !catActive && !isChecked
+                                          ? 'text-slate-400 cursor-not-allowed'
+                                          : 'text-slate-800 cursor-pointer'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        disabled={!catActive && !isChecked}
+                                        checked={isChecked}
+                                        onChange={() => toggleAssignedCategory(cat.name)}
+                                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                      />
+                                      <span>
+                                        {cat.name}
+                                        {!catActive && (
+                                          <span className="ml-1 text-[11px] text-rose-600">
+                                            (Inactive)
+                                          </span>
+                                        )}
+                                      </span>
+                                    </label>
+                                  );
+                                })}
                               </div>
                             </div>
                           );
@@ -2644,6 +2673,7 @@ export function SuperAdminConsole({
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4">Category Name</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Product Group</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
                 <th className="py-2.5 px-4">Sales Sector Restriction</th>
                 <th className="py-2.5 px-4">Assigned Product PIC(s)</th>
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
@@ -2654,11 +2684,34 @@ export function SuperAdminConsole({
                 const assignedPics = productPics.filter((u) =>
                   (u.assignedCategories ?? []).includes(cat.name),
                 );
+                const active = isCategoryActive(cat);
+                const isToggling = togglingCategoryId === cat.id;
                 return (
-                  <tr key={cat.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="py-3 px-4 font-semibold text-slate-900">{cat.name}</td>
+                  <tr
+                    key={cat.id}
+                    className={`transition-colors ${active ? 'hover:bg-slate-50' : 'bg-slate-50/70'}`}
+                  >
+                    <td className="py-3 px-4 font-semibold text-slate-900">
+                      <span>{cat.name}</span>
+                      {!active && (
+                        <span className="ml-1.5 text-xs font-normal text-slate-500">
+                          (Hidden from new RFQs)
+                        </span>
+                      )}
+                    </td>
                     <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
                       {cat.productGroup}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex px-2.5 py-0.5 rounded-full border text-xs font-medium ${
+                          active
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}
+                      >
+                        {active ? 'Active' : 'Inactive'}
+                      </span>
                     </td>
                     <td className="py-3 px-4 text-slate-700">
                       {cat.sectorAccess === 'NON_PUPUK'
@@ -2682,14 +2735,49 @@ export function SuperAdminConsole({
                       )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => openEditCategoryModal(cat)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditCategoryModal(cat)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                        {onToggleCategoryActive && (
+                          active ? (
+                            <button
+                              type="button"
+                              disabled={isToggling}
+                              onClick={() => {
+                                setDeactivateCatModalError('');
+                                setConfirmDeactivateCategory(cat);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-rose-700 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Deactivate</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isToggling}
+                              onClick={async () => {
+                                setTogglingCategoryId(cat.id);
+                                try {
+                                  await onToggleCategoryActive(cat, true);
+                                } finally {
+                                  setTogglingCategoryId(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-xs font-medium text-emerald-700 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{isToggling ? 'Updating...' : 'Reactivate'}</span>
+                            </button>
+                          )
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -2708,6 +2796,102 @@ export function SuperAdminConsole({
           scrollTargetRef={categoriesTableRef}
         />
       </section>
+
+      {/* Deactivate Category Confirmation Modal */}
+      {confirmDeactivateCategory && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-slate-200 bg-rose-50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-rose-900 font-semibold text-base">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Deactivate Product Category</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeactivateCatModalError('');
+                  setConfirmDeactivateCategory(null);
+                }}
+                aria-label="Close confirmation modal"
+                className="p-1.5 rounded-lg text-rose-500 hover:text-rose-800 hover:bg-rose-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-3 text-sm text-slate-700">
+              <p>
+                Are you sure you want to deactivate{' '}
+                <strong className="text-slate-900">{confirmDeactivateCategory.name}</strong> (
+                <span className="text-slate-600">{confirmDeactivateCategory.productGroup}</span>)?
+              </p>
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
+                <div className="font-semibold">What happens next:</div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li>
+                    This category will be hidden from all new RFQ creation and new-item category dropdowns.
+                  </li>
+                  <li>
+                    All historical RFQs, line items, and published quotations referencing this category remain completely intact.
+                  </li>
+                  <li>You can reactivate it anytime from this matrix.</li>
+                </ul>
+              </div>
+              {deactivateCatModalError && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-xs text-rose-800 flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{deactivateCatModalError}</span>
+                </div>
+              )}
+            </div>
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeactivateCatModalError('');
+                  setConfirmDeactivateCategory(null);
+                }}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={togglingCategoryId === confirmDeactivateCategory.id}
+                onClick={async () => {
+                  const target = confirmDeactivateCategory;
+                  if (!onToggleCategoryActive) return;
+                  setTogglingCategoryId(target.id);
+                  setDeactivateCatModalError('');
+                  try {
+                    const res = await onToggleCategoryActive(target, false);
+                    if (!res.ok) {
+                      setDeactivateCatModalError(
+                        res.error ||
+                          `Failed to deactivate ${target.name} in public.product_categories.`,
+                      );
+                    } else {
+                      setConfirmDeactivateCategory(null);
+                    }
+                  } finally {
+                    setTogglingCategoryId(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-rose-400 text-white text-xs font-medium cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>
+                  {togglingCategoryId === confirmDeactivateCategory.id
+                    ? 'Deactivating...'
+                    : 'Confirm Deactivate'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create / Edit Category Modal */}
       {isCatModalOpen && (

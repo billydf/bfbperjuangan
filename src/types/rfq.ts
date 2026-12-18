@@ -14,6 +14,7 @@ export interface ProductCategoryConfig {
   productGroup: ProductGroup;
   sectorAccess: SectorAccessMode;
   restrictedSector?: SalesSector;
+  isActive?: boolean;
 }
 
 export type UserRole =

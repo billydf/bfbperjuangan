@@ -146,10 +146,10 @@ export function SalesCreateRfq({
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
 
   const allowedCategories = useMemo(
-    () => getAllowedCategoriesForSalesSector(currentUser.sector, categoryConfigs),
+    () => getAllowedCategoriesForSalesSector(currentUser.sector, categoryConfigs, true),
     [currentUser.sector, categoryConfigs],
   );
-  const defaultCategory = allowedCategories.all[0] ?? 'Server Storage';
+  const defaultCategory = allowedCategories.all[0] ?? '';
 
   const makeDefaultRow = (customer?: Customer | null): DraftItemRow => {
     const city = customer ? getCityFromAddress(customer.address) : '';
@@ -234,6 +234,22 @@ export function SalesCreateRfq({
     () => generateNextRfqNumber(existingRfqs, todayIso),
     [existingRfqs, todayIso],
   );
+
+  // Keep draft row categories aligned with currently active categories
+  useEffect(() => {
+    setRows((prev) =>
+      prev.map((r) => {
+        if (allowedCategories.all.includes(r.category)) return r;
+        const fallback = allowedCategories.all[0] ?? '';
+        const nextMin = fallback ? getMinMarginPercent(fallback) : r.requestedMarginPercent;
+        return {
+          ...r,
+          category: fallback,
+          requestedMarginPercent: r.marginManuallyEdited ? r.requestedMarginPercent : nextMin,
+        };
+      }),
+    );
+  }, [allowedCategories]);
 
   const handleSelectCustomer = (customer: Customer) => {
     setSelectedCustomer(customer);
@@ -449,6 +465,12 @@ export function SalesCreateRfq({
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
+      if (!row.category || !allowedCategories.all.includes(row.category)) {
+        setFormError(
+          `Item row #${i + 1} requires an active Product Category.`,
+        );
+        return;
+      }
       const minMargin = getMinMarginPercent(row.category);
       if (!row.title.trim()) {
         setFormError(`Item row #${i + 1} requires an Item Request Title / Spec.`);
@@ -1019,6 +1041,9 @@ export function SalesCreateRfq({
                             }
                             className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                           >
+                            {allowedCategories.all.length === 0 && (
+                              <option value="">No active categories available</option>
+                            )}
                             {allowedCategories.hice.length > 0 && (
                               <optgroup label="HICE">
                                 {allowedCategories.hice.map((cat) => (

@@ -51,8 +51,12 @@ export function SalesEditRfqModal({
   onSaveEdit,
 }: SalesEditRfqModalProps) {
   const defaultEstDate = getOffsetIsoDate(3);
-  const allowedCategories = getAllowedCategoriesForSalesSector(rfq.salesSector, categoryConfigs);
-  const defaultCategory = allowedCategories.all[0] ?? 'Server Storage';
+  const allowedCategories = getAllowedCategoriesForSalesSector(
+    rfq.salesSector,
+    categoryConfigs,
+    true,
+  );
+  const defaultCategory = allowedCategories.all[0] ?? '';
   const [title, setTitle] = useState(rfq.title);
   const [headerRefImageName, setHeaderRefImageName] = useState<string | undefined>(
     rfq.referenceImageName,
@@ -160,6 +164,10 @@ export function SalesEditRfqModal({
 
     for (let i = 0; i < rows.length; i += 1) {
       const r = rows[i];
+      if ((r.isNew || r.category !== r.originalCategory) && !allowedCategories.all.includes(r.category)) {
+        setErrorMsg(`Row #${i + 1} requires an active Product Category.`);
+        return;
+      }
       if (!r.title.trim()) {
         setErrorMsg(`Row #${i + 1} requires an Item Request Title / Spec.`);
         return;
@@ -442,9 +450,12 @@ export function SalesEditRfqModal({
                             }
                             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                           >
-                            {!allowedCategories.all.includes(row.category) && (
+                            {row.isNew && allowedCategories.all.length === 0 && (
+                              <option value="">No active categories available</option>
+                            )}
+                            {!row.isNew && !allowedCategories.all.includes(row.category) && (
                               <option value={row.category} disabled>
-                                {row.category} (Legacy)
+                                {row.category} (Inactive / Historical)
                               </option>
                             )}
                             {allowedCategories.hice.length > 0 && (
