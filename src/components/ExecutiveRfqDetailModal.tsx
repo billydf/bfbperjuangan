@@ -14,7 +14,7 @@ import {
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { ReferenceImageLink } from './ReferenceImageModal';
-import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
+import { ItemStatusBadge, RevisionBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface ExecutiveRfqDetailModalProps {
   rfq: RFQ;
@@ -64,6 +64,9 @@ export function ExecutiveRfqDetailModal({
               <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
                 {rfq.rfqNumber}
               </span>
+              <RevisionBadge
+                revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+              />
               <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
               {rfqNeedsReassignment(rfq, users) && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-medium border rounded-full bg-amber-50 text-amber-800 border-amber-300 whitespace-nowrap">
@@ -181,11 +184,17 @@ export function ExecutiveRfqDetailModal({
                     key={batch.id}
                     className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50 text-xs"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex flex-wrap items-center gap-2">
                       <span className="font-mono font-semibold text-blue-700 tabular-nums">
                         {batch.quotationNumber}
                       </span>
-                      <span className="text-slate-500 ml-2 tabular-nums">
+                      <RevisionBadge
+                        revisionNumber={
+                          rfq.revisionNumber ?? rfq.negotiationRound ?? batch.revisionNumber
+                        }
+                        compact
+                      />
+                      <span className="text-slate-500 tabular-nums">
                         · {batch.itemIds.length} item{batch.itemIds.length === 1 ? '' : 's'} ·{' '}
                         {formatCompactTimestamp(batch.createdAt)}
                         {batch.salesAdminName

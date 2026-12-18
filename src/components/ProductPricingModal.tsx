@@ -28,9 +28,11 @@ import {
   RfqShipmentSplit,
   ShippingType,
 } from '../types/rfq';
+import { toast } from '../lib/toast';
 import {
   calculateCofPercent,
   computeLinePricing,
+  formatCompactTimestamp,
   formatDisplayDate,
   formatFileSize,
   formatIdr,
@@ -38,7 +40,7 @@ import {
   getOffsetIsoDate,
 } from '../utils/formatters';
 import { ReferenceImageLink } from './ReferenceImageModal';
-import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
+import { ItemStatusBadge, RevisionBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface ProductPricingModalProps {
   rfq: RFQ;
@@ -174,6 +176,7 @@ export function ProductPricingModal({
   });
 
   const [errorMsg, setErrorMsg] = useState('');
+  const [invalidCogsItemIds, setInvalidCogsItemIds] = useState<string[]>([]);
   const [isAccepting, setIsAccepting] = useState(false);
   const [isLoadingSplits, setIsLoadingSplits] = useState(true);
 
@@ -374,6 +377,9 @@ export function ProductPricingModal({
   };
 
   const handleToggleDelayed = (itemId: string, checked: boolean) => {
+    if (checked) {
+      setInvalidCogsItemIds((prev) => prev.filter((id) => id !== itemId));
+    }
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== itemId) return item;
@@ -437,12 +443,26 @@ export function ProductPricingModal({
     setErrorMsg('');
 
     const myItems = items.filter(canEditItem);
+    const badCogsIds = myItems
+      .filter(
+        (item) =>
+          item.pricingStatus !== 'Unable to Quote / Delayed' &&
+          (!Number.isFinite(item.cogsIdr) || item.cogsIdr <= 0),
+      )
+      .map((item) => item.id);
+
+    if (badCogsIds.length > 0) {
+      setInvalidCogsItemIds(badCogsIds);
+      const msg =
+        'Unit COGS is mandatory and must be greater than Rp 0 before forwarding to Sales Admin.';
+      setErrorMsg(msg);
+      toast.error(msg);
+      return;
+    }
+    setInvalidCogsItemIds([]);
+
     for (const item of myItems) {
       if (item.pricingStatus === 'Unable to Quote / Delayed') continue;
-      if (item.cogsIdr < 0 || Number.isNaN(item.cogsIdr)) {
-        setErrorMsg(`Please enter a valid COGS (IDR) for "${item.title}".`);
-        return;
-      }
       if (!item.priceValidUntil) {
         setErrorMsg(`Please select a Price Valid Until date for "${item.title}".`);
         return;
@@ -553,13 +573,21 @@ export function ProductPricingModal({
               <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
                 {rfq.rfqNumber}
               </span>
+              <RevisionBadge
+                revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+              />
+              {rfq.quotations.length > 0 && (
+                <span className="font-mono text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-full px-2.5 py-0.5 tabular-nums">
+                  {rfq.quotations[rfq.quotations.length - 1].quotationNumber}
+                </span>
+              )}
               <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-xs font-sans font-medium text-amber-800">
                 TOP {effectiveTopDays} Days
               </span>
-              {(rfq.negotiationRound ?? 0) > 0 && (
+              {(rfq.revisionNumber ?? rfq.negotiationRound ?? 0) > 0 && (
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-orange-200 bg-orange-50 text-xs font-medium text-orange-800">
-                  Re-Negotiation Round #{rfq.negotiationRound}
+                  Re-Negotiation Round #{rfq.revisionNumber ?? rfq.negotiationRound}
                 </span>
               )}
             </div>
@@ -619,16 +647,79 @@ export function ProductPricingModal({
           onSubmit={handleSubmitPricing}
           className="flex-1 overflow-y-auto p-6 space-y-5"
         >
-          {rfq.hasRevisionRequest && (
-            <div className="bg-orange-50 border border-orange-200 rounded-xl p-4 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-semibold text-orange-900">
-                <AlertTriangle className="w-4 h-4 text-orange-600" />
-                <span>Sales Negotiation Revision Request</span>
+          {(rfq.hasRevisionRequest || (rfq.revisionHistory?.length ?? 0) > 0) && (
+            <div className="bg-orange-50 border border-orange-200 rounded-xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-orange-900">
+                  <AlertTriangle className="w-4 h-4 text-orange-600" />
+                  <span>Sales Negotiation Revision Request</span>
+                </div>
+                <RevisionBadge
+                  revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                  compact
+                />
               </div>
               <p className="text-xs text-orange-800">
                 {rfq.revisionSummary ||
                   'Sales flagged item(s) below for COGS adjustment or line-item removal.'}
               </p>
+              {(rfq.revisionHistory?.length ?? 0) > 0 && (
+                <div className="space-y-1.5 pt-1 border-t border-orange-200/80">
+                  {[...(rfq.revisionHistory ?? [])].reverse().map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="bg-white/90 border border-orange-200 rounded-lg px-3 py-2 text-[11px] text-orange-950 space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">
+                          <span className="font-mono text-orange-800 mr-1.5">
+                            {entry.revisionLabel || `Rev ${entry.revisionNumber}`}
+                          </span>
+                          requested by {entry.requestedByName}
+                        </span>
+                        <span className="text-slate-500 tabular-nums">
+                          {formatCompactTimestamp(entry.timestamp)}
+                        </span>
+                      </div>
+                      {entry.note && <div className="text-slate-700">Note: {entry.note}</div>}
+                      {entry.changes.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {entry.changes.map((chg) => (
+                            <span
+                              key={`${entry.id}-${chg.itemId}`}
+                              className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-900 tabular-nums"
+                            >
+                              <span className="font-semibold">{chg.itemTitle}:</span>
+                              {chg.oldQty !== undefined &&
+                                chg.newQty !== undefined &&
+                                chg.oldQty !== chg.newQty && (
+                                  <span>
+                                    Qty {chg.oldQty}&rarr;{chg.newQty}
+                                  </span>
+                                )}
+                              {chg.oldCogsIdr !== undefined &&
+                                chg.newCogsIdr !== undefined &&
+                                chg.oldCogsIdr !== chg.newCogsIdr && (
+                                  <span>
+                                    COGS {formatIdr(chg.oldCogsIdr)}&rarr;
+                                    {formatIdr(chg.newCogsIdr)}
+                                  </span>
+                                )}
+                              {chg.oldMarginPct !== undefined &&
+                                chg.newMarginPct !== undefined &&
+                                Math.abs(chg.oldMarginPct - chg.newMarginPct) > 0.001 && (
+                                  <span>
+                                    Margin {chg.oldMarginPct}%&rarr;{chg.newMarginPct}%
+                                  </span>
+                                )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -838,18 +929,32 @@ export function ProductPricingModal({
                               <input
                                 id={`cogs-input-${item.id}`}
                                 type="number"
-                                min={0}
+                                min={1}
                                 step={10000}
                                 value={item.cogsIdr}
-                                onChange={(e) =>
-                                  handleFieldChange(
-                                    item.id,
-                                    'cogsIdr',
-                                    Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                                  )
-                                }
-                                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-sans text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                onChange={(e) => {
+                                  const nextCogs = Math.max(
+                                    0,
+                                    Number.parseInt(e.target.value, 10) || 0,
+                                  );
+                                  handleFieldChange(item.id, 'cogsIdr', nextCogs);
+                                  if (nextCogs > 0) {
+                                    setInvalidCogsItemIds((prev) =>
+                                      prev.filter((id) => id !== item.id),
+                                    );
+                                  }
+                                }}
+                                className={`w-full h-10 rounded-lg border px-3 text-sm font-sans tabular-nums focus:outline-none focus:ring-2 ${
+                                  invalidCogsItemIds.includes(item.id)
+                                    ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
+                                    : 'border-slate-300 text-slate-900 focus:ring-blue-600'
+                                }`}
                               />
+                              {invalidCogsItemIds.includes(item.id) && (
+                                <div className="text-[11px] font-semibold text-rose-600 mt-1">
+                                  Unit COGS must be greater than Rp 0.
+                                </div>
+                              )}
                               <div className="text-xs font-sans text-slate-600 mt-1.5 tabular-nums">
                                 {formatIdr(item.cogsIdr)} / unit · Total{' '}
                                 {formatIdr(item.cogsIdr * item.quantity)}

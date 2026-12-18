@@ -797,7 +797,8 @@ export async function notifyTeamsQuotationPublished(params: {
     const effectiveWebhooks = await ensureEffectiveWebhooks(params.webhooks);
     const targetUrl = resolveWebhookForSales(effectiveWebhooks);
     if (!targetUrl) return;
-    const ppnRate = params.batch.ppn_rate ?? params.batch.ppnRate ?? 11;
+    const rawPpn = Number(params.batch.ppn_rate ?? params.batch.ppnRate ?? 0);
+    const ppnRate = params.batch.includeTaxPpn ? (rawPpn > 0 ? rawPpn : 11) : 0;
     const grandTotal = params.batch.grand_total_incl_ppn ?? params.batch.totalIdr;
 
     const card = buildAdaptiveCardPayload({

@@ -13,7 +13,7 @@ import {
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
 import { RfqSlaCell } from './RfqSlaBadge';
-import { StatusBadge } from './StatusBadge';
+import { RevisionBadge, StatusBadge } from './StatusBadge';
 import { TablePagination } from './TablePagination';
 
 interface SalesRfqListProps {
@@ -266,7 +266,13 @@ export function SalesRfqList({
                     className="hover:bg-slate-50 transition-colors cursor-pointer"
                   >
                     <td className="py-3 px-4 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
-                      <div>{rfq.rfqNumber}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{rfq.rfqNumber}</span>
+                        <RevisionBadge
+                          revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                          compact
+                        />
+                      </div>
                       {!editWindow.isClosed && (
                         <div
                           className={`inline-flex items-center gap-1 mt-1 text-[10px] font-sans font-medium ${

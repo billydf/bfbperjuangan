@@ -17,6 +17,7 @@ import {
   stepMarginPercent,
 } from '../utils/formatters';
 import { downloadQuotationPdf } from '../utils/pdfGenerator';
+import { RevisionBadge } from './StatusBadge';
 
 export interface QuotationBatchExtraMeta {
   otherCostIdr: number;
@@ -124,9 +125,16 @@ export function QuotationPreviewModal({
       .map((i) => i.id);
   });
 
-  const [includePpn, setIncludePpn] = useState<boolean>(
-    existingBatch ? existingBatch.includeTaxPpn : rfq.includeTaxPpn ?? true,
-  );
+  const [includePpn, setIncludePpn] = useState<boolean>(() => {
+    if (existingBatch) {
+      if (typeof existingBatch.includeTaxPpn === 'boolean') {
+        return existingBatch.includeTaxPpn;
+      }
+      const batchRate = Number(existingBatch.ppn_rate ?? existingBatch.ppnRate ?? 0);
+      if (batchRate > 0) return true;
+    }
+    return rfq.includeTaxPpn ?? true;
+  });
   const [otherCostIdr, setOtherCostIdr] = useState<number>(
     existingBatch?.otherCostIdr ?? rfq.otherCostIdr ?? 0,
   );
@@ -237,11 +245,8 @@ export function QuotationPreviewModal({
 
   const isPartialBatch = selectedItems.length > 0 && selectedItems.length < items.length;
 
-  const activePpnRate = existingBatch
-    ? existingBatch.ppn_rate ?? existingBatch.ppnRate ?? (includePpn ? 11 : 0)
-    : includePpn
-    ? 11
-    : 0;
+  const rawBatchPpnRate = Number(existingBatch?.ppn_rate ?? existingBatch?.ppnRate ?? 0);
+  const activePpnRate = includePpn ? (rawBatchPpnRate > 0 ? rawBatchPpnRate : 11) : 0;
 
   const financials = useMemo(() => {
     let itemsSellingSubtotal = 0;
@@ -369,11 +374,15 @@ export function QuotationPreviewModal({
         items,
       };
 
+      const resolvedRevisionNum =
+        rfq.revisionNumber ?? rfq.negotiationRound ?? existingBatch?.revisionNumber ?? 0;
+
       const batchForPdf: QuotationBatch = existingBatch
         ? {
             ...existingBatch,
             includeTaxPpn: includePpn,
             ppnRate: activePpnRate,
+            revisionNumber: resolvedRevisionNum,
             itemIds: effectiveSelectedIds,
             subtotalIdr: financials.subtotalExclPpn,
             shippingTotalIdr: financials.totalShipping,
@@ -392,6 +401,7 @@ export function QuotationPreviewModal({
             id: `quo-${Date.now()}`,
             quotationNumber,
             batchNumber: nextBatchNumber,
+            revisionNumber: resolvedRevisionNum,
             createdAt: new Date().toISOString(),
             validUntil: earliestValidity || undefined,
             includeTaxPpn: includePpn,
@@ -437,6 +447,11 @@ export function QuotationPreviewModal({
               <span className="font-mono text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2.5 py-0.5 tabular-nums">
                 {quotationNumber}
               </span>
+              <RevisionBadge
+                revisionNumber={
+                  rfq.revisionNumber ?? rfq.negotiationRound ?? existingBatch?.revisionNumber
+                }
+              />
               <span className="text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-full px-2.5 py-0.5">
                 TOP {effectiveTopDays} Days
               </span>
@@ -727,8 +742,15 @@ export function QuotationPreviewModal({
                   <div className="text-xs font-semibold text-blue-600">
                     {isPartialBatch ? 'OFFICIAL QUOTATION (PARTIAL BATCH)' : 'OFFICIAL QUOTATION'}
                   </div>
-                  <div className="text-lg font-mono font-bold text-slate-900 tabular-nums">
-                    {quotationNumber}
+                  <div className="flex flex-wrap items-center sm:justify-end gap-2">
+                    <span className="text-lg font-mono font-bold text-slate-900 tabular-nums">
+                      {quotationNumber}
+                    </span>
+                    <RevisionBadge
+                      revisionNumber={
+                        rfq.revisionNumber ?? rfq.negotiationRound ?? existingBatch?.revisionNumber
+                      }
+                    />
                   </div>
                   <div className="text-xs text-slate-600">
                     RFQ Reference: <span className="font-mono tabular-nums">{rfq.rfqNumber}</span>

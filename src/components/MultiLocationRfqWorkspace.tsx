@@ -18,6 +18,7 @@ import {
   updateProductSkuCostAndDimensions,
   updateSplitFulfillmentMethods,
 } from '../lib/multiLocationRfq';
+import { toast } from '../lib/toast';
 import {
   AppUser,
   Customer,
@@ -84,6 +85,7 @@ export function MultiLocationRfqWorkspace({
   const [selectedSkuId, setSelectedSkuId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+  const [invalidCogsSkuIds, setInvalidCogsSkuIds] = useState<string[]>([]);
 
   // Product PIC consolidated edits map (keyed by skuItemId)
   const [productDrafts, setProductDrafts] = useState<
@@ -224,6 +226,15 @@ export function MultiLocationRfqWorkspace({
   const handleSaveProductSku = async (skuItemId: string) => {
     const draft = productDrafts[skuItemId];
     if (!draft) return;
+    if (!Number.isFinite(draft.unit_cogs) || draft.unit_cogs <= 0) {
+      setInvalidCogsSkuIds((prev) => Array.from(new Set([...prev, skuItemId])));
+      const msg =
+        'Unit COGS is mandatory and must be greater than Rp 0 before forwarding to Sales Admin.';
+      setBannerMsg(msg);
+      toast.error(msg);
+      return;
+    }
+    setInvalidCogsSkuIds((prev) => prev.filter((id) => id !== skuItemId));
     await updateProductSkuCostAndDimensions({
       skuItemId,
       unit_cogs: draft.unit_cogs,
@@ -692,18 +703,28 @@ export function MultiLocationRfqWorkspace({
                         <td className="py-3 px-3 text-right">
                           <input
                             type="number"
-                            min="0"
+                            min="1"
                             value={draft.unit_cogs}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextCogs = Math.max(0, Number(e.target.value) || 0);
                               setProductDrafts((prev) => ({
                                 ...prev,
                                 [sku.id]: {
                                   ...prev[sku.id],
-                                  unit_cogs: Math.max(0, Number(e.target.value) || 0),
+                                  unit_cogs: nextCogs,
                                 },
-                              }))
-                            }
-                            className="w-36 rounded-lg border border-slate-300 px-2.5 py-1.5 text-right font-semibold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              }));
+                              if (nextCogs > 0) {
+                                setInvalidCogsSkuIds((prev) =>
+                                  prev.filter((id) => id !== sku.id),
+                                );
+                              }
+                            }}
+                            className={`w-36 rounded-lg border px-2.5 py-1.5 text-right font-semibold tabular-nums focus:outline-none focus:ring-2 ${
+                              invalidCogsSkuIds.includes(sku.id)
+                                ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
+                                : 'border-slate-300 text-slate-900 focus:ring-blue-500'
+                            }`}
                           />
                         </td>
                         <td className="py-3 px-3 text-right">

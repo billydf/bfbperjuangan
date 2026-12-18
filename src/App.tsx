@@ -72,6 +72,8 @@ import {
   QuotationRequestItemConfig,
   RFQ,
   RfqItem,
+  RfqRevisionChangeItem,
+  RfqRevisionHistoryEntry,
   TeamsWebhookSettings,
 } from './types/rfq';
 import { setPdfBrandingSettings } from './utils/pdfGenerator';
@@ -1580,6 +1582,7 @@ export default function App() {
       salesAdminName: currentUser.name,
       salesAdminEmail: currentUser.email,
       requestId: targetReq.id,
+      revisionNumber: target.revisionNumber ?? target.negotiationRound ?? 0,
     };
 
     const nextReqs = existingReq
@@ -1756,6 +1759,7 @@ export default function App() {
           ppn_rate: ppnRate,
           ppn_amount: ppnIdr,
           grand_total_incl_ppn: totalIdr,
+          revisionNumber: r.revisionNumber ?? r.negotiationRound ?? 0,
         };
 
         const nextQuotations = [...r.quotations, newBatch];
@@ -1922,8 +1926,9 @@ export default function App() {
       const cofTotalIdr = batchItems.reduce((sum, i) => sum + (i.cofAmountIdr || 0), 0);
       const marginTotalIdr = batchItems.reduce((sum, i) => sum + (i.marginAmountIdr || 0), 0);
       const subtotalIdr = itemsSubtotal;
-      const ppnRate = b.includeTaxPpn ? b.ppnRate ?? 11 : 0;
-      const ppnIdr = Math.round(subtotalIdr * (ppnRate / 100));
+      const batchRate = Number(b.ppn_rate ?? b.ppnRate ?? 0);
+      const ppnRate = b.includeTaxPpn ? (batchRate > 0 ? batchRate : 11) : 0;
+      const ppnIdr = b.includeTaxPpn ? Math.round(subtotalIdr * (ppnRate / 100)) : 0;
       const totalIdr = subtotalIdr + ppnIdr + shippingTotalIdr + otherCostIdr;
       return {
         ...b,
@@ -1962,15 +1967,33 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
-    const nextRound = (target.negotiationRound ?? 0) + 1;
+    const nextRound = (target.revisionNumber ?? target.negotiationRound ?? 0) + 1;
     const origMap = new Map(target.items.map((i) => [i.id, i]));
+    const revisionChanges: RfqRevisionChangeItem[] = [];
 
     const nextItems: RfqItem[] = updatedItems.map((item) => {
       const orig = origMap.get(item.id);
       const qtyChanged = orig ? item.quantity !== orig.quantity : false;
       const cogsChanged = orig ? (item.cogsIdr || 0) !== (orig.cogsIdr || 0) : false;
-      const needsReview = qtyChanged || cogsChanged || item.revisionRequested;
+      const oldMarginPct = orig
+        ? orig.markupPercent ?? orig.requestedMarginPercent ?? getMinMarginPercent(orig.category)
+        : 0;
+      const newMarginPct =
+        item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
+      const marginChanged = orig ? Math.abs(newMarginPct - oldMarginPct) > 0.001 : false;
+      const needsReview = qtyChanged || cogsChanged || marginChanged || item.revisionRequested;
       if (!needsReview || !orig) return item;
+
+      revisionChanges.push({
+        itemId: item.id,
+        itemTitle: item.title,
+        ...(qtyChanged ? { oldQty: orig.quantity, newQty: item.quantity } : {}),
+        ...(cogsChanged ? { oldCogsIdr: orig.cogsIdr, newCogsIdr: item.cogsIdr } : {}),
+        ...(marginChanged ? { oldMarginPct, newMarginPct } : {}),
+        flagged: Boolean(item.revisionRequested),
+        itemNote: item.revisionNote || undefined,
+      });
+
       return {
         ...item,
         previousQuantity: orig.quantity,
@@ -1982,10 +2005,29 @@ export default function App() {
       };
     });
 
+    const latestQuoNum =
+      target.quotations.length > 0
+        ? target.quotations[target.quotations.length - 1].quotationNumber
+        : undefined;
+    const historyEntry: RfqRevisionHistoryEntry = {
+      id: `rev-${Date.now()}`,
+      revisionNumber: nextRound,
+      revisionLabel: `Rev ${nextRound}`,
+      timestamp: now,
+      requestedById: currentUser.id,
+      requestedByName: currentUser.name,
+      requestedByEmail: currentUser.email,
+      quotationNumber: latestQuoNum,
+      changes: revisionChanges,
+      note: revisionSummary,
+    };
+
     const updatedRfq: RFQ = {
       ...target,
       status: 'Re-Negotiation (Product Review)',
       negotiationRound: nextRound,
+      revisionNumber: nextRound,
+      revisionHistory: [...(target.revisionHistory ?? []), historyEntry],
       hasRevisionRequest: true,
       revisionSummary,
       items: nextItems,
@@ -2117,6 +2159,8 @@ export default function App() {
       topDays,
       parentRfqId: sourceRfq.rfqNumber,
       negotiationRound: 0,
+      revisionNumber: 0,
+      revisionHistory: [],
       otherCostIdr: 0,
       otherCostDescription: '',
       needsShippingCalc: false,
@@ -2190,9 +2234,55 @@ export default function App() {
     if (!target) return;
 
     const now = new Date().toISOString();
+    const nextRev = (target.revisionNumber ?? target.negotiationRound ?? 0) + 1;
+    const origMap = new Map(target.items.map((i) => [i.id, i]));
+    const revisionChanges: RfqRevisionChangeItem[] = [];
+    for (const item of updatedItems) {
+      const orig = origMap.get(item.id);
+      if (!orig) continue;
+      const qtyChanged = item.quantity !== orig.quantity;
+      const cogsChanged = (item.cogsIdr || 0) !== (orig.cogsIdr || 0);
+      const oldMarginPct =
+        orig.markupPercent ?? orig.requestedMarginPercent ?? getMinMarginPercent(orig.category);
+      const newMarginPct =
+        item.markupPercent ?? item.requestedMarginPercent ?? getMinMarginPercent(item.category);
+      const marginChanged = Math.abs(newMarginPct - oldMarginPct) > 0.001;
+      if (qtyChanged || cogsChanged || marginChanged || item.revisionRequested) {
+        revisionChanges.push({
+          itemId: item.id,
+          itemTitle: item.title,
+          ...(qtyChanged ? { oldQty: orig.quantity, newQty: item.quantity } : {}),
+          ...(cogsChanged ? { oldCogsIdr: orig.cogsIdr, newCogsIdr: item.cogsIdr } : {}),
+          ...(marginChanged ? { oldMarginPct, newMarginPct } : {}),
+          flagged: Boolean(item.revisionRequested),
+          itemNote: item.revisionNote || undefined,
+        });
+      }
+    }
+
+    const latestQuoNum =
+      target.quotations.length > 0
+        ? target.quotations[target.quotations.length - 1].quotationNumber
+        : undefined;
+    const historyEntry: RfqRevisionHistoryEntry = {
+      id: `rev-${Date.now()}`,
+      revisionNumber: nextRev,
+      revisionLabel: `Rev ${nextRev}`,
+      timestamp: now,
+      requestedById: currentUser.id,
+      requestedByName: currentUser.name,
+      requestedByEmail: currentUser.email,
+      quotationNumber: latestQuoNum,
+      changes: revisionChanges,
+      note: revisionSummary,
+    };
+
     const updatedRfq: RFQ = {
       ...target,
       items: updatedItems,
+      negotiationRound: nextRev,
+      revisionNumber: nextRev,
+      revisionHistory: [...(target.revisionHistory ?? []), historyEntry],
       hasRevisionRequest: true,
       revisionSummary,
       updatedAt: now,

@@ -50,7 +50,7 @@ import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPrevi
 import { ReferenceImageLink } from './ReferenceImageModal';
 import { SalesEditRfqModal } from './SalesEditRfqModal';
 import { SalesRequestQuotationModal } from './SalesRequestQuotationModal';
-import { ItemStatusBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
+import { ItemStatusBadge, RevisionBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 
 interface SalesRfqModalProps {
   rfq: RFQ;
@@ -251,9 +251,13 @@ export function SalesRfqModal({
 
     const otherCost = Math.max(0, Math.round(rfq.otherCostIdr || 0));
     const subtotalExclPpn = itemsSell;
-    const includePpn = latestBatch?.includeTaxPpn ?? rfq.includeTaxPpn ?? true;
-    const ppnRate = includePpn ? latestBatch?.ppnRate ?? 11 : 0;
-    const ppnAmount = Math.round(subtotalExclPpn * (ppnRate / 100));
+    const includePpn =
+      typeof latestBatch?.includeTaxPpn === 'boolean'
+        ? latestBatch.includeTaxPpn
+        : rfq.includeTaxPpn ?? true;
+    const rawBatchPpnRate = Number(latestBatch?.ppn_rate ?? latestBatch?.ppnRate ?? 0);
+    const ppnRate = includePpn ? (rawBatchPpnRate > 0 ? rawBatchPpnRate : 11) : 0;
+    const ppnAmount = includePpn ? Math.round(subtotalExclPpn * (ppnRate / 100)) : 0;
     const grandTotal = subtotalExclPpn + ppnAmount + totalShip + otherCost;
 
     return {
@@ -263,6 +267,7 @@ export function SalesRfqModal({
       totalMargin,
       totalCof,
       subtotalExclPpn,
+      includePpn,
       ppnRate,
       ppnAmount,
       grandTotal,
@@ -379,14 +384,22 @@ export function SalesRfqModal({
     setRevisionError('');
     setNegotiationSuccessMsg('');
 
-    if (!negotiationDiff.requiresProductReview && !revisionSummary.trim()) {
+    if (
+      !negotiationDiff.requiresProductReview &&
+      !negotiationDiff.hasMarginChange &&
+      !revisionSummary.trim()
+    ) {
       setRevisionError(
-        'Modify Quantity / Target COGS or check at least one item for Product PIC revision.',
+        'Modify Quantity, Target COGS, Margin %, or enter a negotiation note before sending to Product PIC.',
       );
       return;
     }
 
-    if (negotiationDiff.hasQtyChange || negotiationDiff.hasCogsChange) {
+    if (
+      negotiationDiff.hasQtyChange ||
+      negotiationDiff.hasCogsChange ||
+      negotiationDiff.hasMarginChange
+    ) {
       onSendReNegotiationToProduct(rfq.id, editableItems, revisionSummary.trim());
     } else {
       onSendRevisionToProduct(rfq.id, editableItems, revisionSummary.trim());
@@ -419,13 +432,16 @@ export function SalesRfqModal({
                 <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
                   {rfq.rfqNumber}
                 </span>
+                <RevisionBadge
+                  revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                />
                 <StatusBadge status={rfq.status} hasRevisionRequest={rfq.hasRevisionRequest} />
                 <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-white text-slate-700 border-slate-200 whitespace-nowrap">
                   TOP {effectiveTopDays} Days
                 </span>
-                {(rfq.negotiationRound ?? 0) > 0 && (
+                {(rfq.revisionNumber ?? rfq.negotiationRound ?? 0) > 0 && (
                   <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-medium border rounded-full bg-orange-50 text-orange-800 border-orange-200 whitespace-nowrap">
-                    Re-Negotiation Round #{rfq.negotiationRound}
+                    Re-Negotiation Round #{rfq.revisionNumber ?? rfq.negotiationRound}
                   </span>
                 )}
                 {rfq.parentRfqId && (
@@ -567,11 +583,15 @@ export function SalesRfqModal({
                       key={req.id}
                       className="bg-white border border-violet-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex flex-wrap items-center gap-2">
                         <span className="font-mono font-semibold text-violet-800 tabular-nums">
                           {req.quotationNumber}
                         </span>
-                        <span className="text-slate-600 ml-2">
+                        <RevisionBadge
+                          revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                          compact
+                        />
+                        <span className="text-slate-600">
                           · {req.itemIds.length} item{req.itemIds.length === 1 ? '' : 's'} ·{' '}
                           {req.assignmentMode === 'BROADCAST'
                             ? req.claimedBySalesAdminName
@@ -627,11 +647,17 @@ export function SalesRfqModal({
                       key={batch.id}
                       className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50 text-xs"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex flex-wrap items-center gap-2">
                         <span className="font-mono font-semibold text-blue-700 tabular-nums">
                           {batch.quotationNumber}
                         </span>
-                        <span className="text-slate-500 ml-2 tabular-nums">
+                        <RevisionBadge
+                          revisionNumber={
+                            rfq.revisionNumber ?? rfq.negotiationRound ?? batch.revisionNumber
+                          }
+                          compact
+                        />
+                        <span className="text-slate-500 tabular-nums">
                           · {batch.itemIds.length} item{batch.itemIds.length === 1 ? '' : 's'} ·{' '}
                           {formatCompactTimestamp(batch.createdAt)}
                           {batch.salesAdminName ? ` · Sales Admin: ${batch.salesAdminName}` : ''}
@@ -966,13 +992,28 @@ export function SalesRfqModal({
                   <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                     <SlidersHorizontal className="w-4 h-4 text-blue-600 shrink-0" />
                     <span>Edit / Negotiate Quotation</span>
+                    <RevisionBadge
+                      revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                      compact
+                    />
                   </div>
-                  <span className="text-sm font-bold text-slate-900 tabular-nums">
-                    Live Total (Incl. PPN {liveNegotiationPreview.ppnRate}%):{' '}
-                    <span className="text-blue-700">
-                      {formatIdr(liveNegotiationPreview.grandTotal)}
-                    </span>
-                  </span>
+                  <div className="text-right">
+                    <div className="text-sm font-bold text-slate-900 tabular-nums">
+                      Live Total (Incl. PPN {liveNegotiationPreview.ppnRate}%):{' '}
+                      <span className="text-blue-700">
+                        {formatIdr(liveNegotiationPreview.grandTotal)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                      Product: {formatIdr(liveNegotiationPreview.subtotalExclPpn)} · PPN{' '}
+                      {liveNegotiationPreview.ppnRate}%:{' '}
+                      {formatIdr(liveNegotiationPreview.ppnAmount)} · Shipping:{' '}
+                      {formatIdr(liveNegotiationPreview.totalShip)}
+                      {liveNegotiationPreview.otherCost > 0
+                        ? ` · Other: ${formatIdr(liveNegotiationPreview.otherCost)}`
+                        : ''}
+                    </div>
+                  </div>
                 </div>
 
                 {negotiationDiff.requiresProductReview && (
@@ -1032,11 +1073,93 @@ export function SalesRfqModal({
                   >
                     <Send className="w-3.5 h-3.5" />
                     <span>
-                      {negotiationDiff.hasQtyChange || negotiationDiff.hasCogsChange
+                      {negotiationDiff.hasQtyChange ||
+                      negotiationDiff.hasCogsChange ||
+                      negotiationDiff.hasMarginChange
                         ? 'Send Re-Negotiation to Product PIC'
                         : 'Send Revision to Product'}
                     </span>
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* Negotiation & Revision History Log */}
+            {(rfq.revisionHistory?.length ?? 0) > 0 && (
+              <div className="border border-orange-200 rounded-xl p-4 bg-orange-50/40 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-orange-950">
+                    <Clock className="w-4 h-4 text-orange-600 shrink-0" />
+                    <span>Revision &amp; Re-Negotiation History ({rfq.revisionHistory?.length})</span>
+                  </div>
+                  <RevisionBadge
+                    revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                    compact
+                  />
+                </div>
+                <div className="space-y-2.5">
+                  {[...(rfq.revisionHistory ?? [])].reverse().map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="bg-white border border-orange-200 rounded-lg px-3.5 py-2.5 text-xs space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-orange-100 border border-orange-300 font-mono font-semibold text-orange-900 text-[11px]">
+                            {entry.revisionLabel || `Rev ${entry.revisionNumber}`}
+                          </span>
+                          {entry.quotationNumber && (
+                            <span className="font-mono font-semibold text-blue-700 tabular-nums">
+                              {entry.quotationNumber}
+                            </span>
+                          )}
+                          <span className="text-slate-600">
+                            by <span className="font-medium text-slate-900">{entry.requestedByName}</span>
+                          </span>
+                        </div>
+                        <span className="text-slate-400 tabular-nums">
+                          {formatCompactTimestamp(entry.timestamp)}
+                        </span>
+                      </div>
+                      {entry.note && (
+                        <div className="text-slate-700">
+                          <span className="font-medium text-slate-900">Note:</span> {entry.note}
+                        </div>
+                      )}
+                      {entry.changes.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {entry.changes.map((chg) => (
+                            <span
+                              key={`${entry.id}-${chg.itemId}`}
+                              className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-[11px] text-orange-900 tabular-nums"
+                            >
+                              <span className="font-semibold">{chg.itemTitle}:</span>
+                              {chg.oldQty !== undefined && chg.newQty !== undefined && chg.oldQty !== chg.newQty && (
+                                <span>
+                                  Qty {chg.oldQty}&rarr;{chg.newQty}
+                                </span>
+                              )}
+                              {chg.oldCogsIdr !== undefined &&
+                                chg.newCogsIdr !== undefined &&
+                                chg.oldCogsIdr !== chg.newCogsIdr && (
+                                  <span>
+                                    COGS {formatIdr(chg.oldCogsIdr)}&rarr;{formatIdr(chg.newCogsIdr)}
+                                  </span>
+                                )}
+                              {chg.oldMarginPct !== undefined &&
+                                chg.newMarginPct !== undefined &&
+                                Math.abs(chg.oldMarginPct - chg.newMarginPct) > 0.001 && (
+                                  <span>
+                                    Margin {chg.oldMarginPct}%&rarr;{chg.newMarginPct}%
+                                  </span>
+                                )}
+                              {chg.itemNote && <span>({chg.itemNote})</span>}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

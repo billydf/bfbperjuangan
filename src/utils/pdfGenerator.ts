@@ -357,14 +357,16 @@ export async function downloadQuotationPdf(
   const issueDateIso = batch.createdAt ? batch.createdAt.slice(0, 10) : getTodayIsoDate();
   const indonesianDate = formatIndonesianDate(issueDateIso);
   const yymm = getYyMmFromDate(issueDateIso);
-  const batchSeq = batch.batchNumber || 1;
-  const noPenawaran = `B2B/211/${yymm}/${rfq.rfqNumber}/${batchSeq}/1`;
+  const batchSeq = String(batch.batchNumber || 1).padStart(2, '0');
+  const revNum = rfq.revisionNumber ?? rfq.negotiationRound ?? batch.revisionNumber ?? 0;
+  const revSuffix = revNum > 0 ? ` · Rev ${revNum}` : '';
+  const noPenawaran = `B2B/211/${yymm}/${rfq.rfqNumber}/${batchSeq}/1${revSuffix}`;
 
   const metaRows: Array<[string, string]> = [
     ['Tanggal', indonesianDate],
     ['No. Penawaran', noPenawaran],
     ['Reff RFQ', rfq.rfqNumber],
-    ['Perihal', 'Surat Penawaran'],
+    ['Perihal', revNum > 0 ? `Surat Penawaran (Rev ${revNum})` : 'Surat Penawaran'],
   ];
 
   const labelX = margin;
@@ -400,8 +402,12 @@ export async function downloadQuotationPdf(
   y += customerCompanyLines.length * 4.5 + 3;
 
   // === 3. 7-COLUMN BORDERED LINE-ITEM TABLE (jspdf-autotable) ===
-  const activePpnRate =
-    batch.ppn_rate ?? batch.ppnRate ?? (batch.includeTaxPpn ? 11 : 0);
+  const rawBatchPpn = Number(batch.ppn_rate ?? batch.ppnRate ?? 0);
+  const activePpnRate = batch.includeTaxPpn
+    ? rawBatchPpn > 0
+      ? rawBatchPpn
+      : 11
+    : 0;
 
   let computedItemsSubtotalExclPpn = 0;
   let computedShippingTotal = 0;

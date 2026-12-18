@@ -238,6 +238,33 @@ export interface QuotationBatch {
   salesAdminName?: string;
   salesAdminEmail?: string;
   requestId?: string;
+  revisionNumber?: number;
+}
+
+export interface RfqRevisionChangeItem {
+  itemId: string;
+  itemTitle: string;
+  oldQty?: number;
+  newQty?: number;
+  oldCogsIdr?: number;
+  newCogsIdr?: number;
+  oldMarginPct?: number;
+  newMarginPct?: number;
+  flagged?: boolean;
+  itemNote?: string;
+}
+
+export interface RfqRevisionHistoryEntry {
+  id: string;
+  revisionNumber: number;
+  revisionLabel: string;
+  timestamp: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedByEmail?: string;
+  quotationNumber?: string;
+  changes: RfqRevisionChangeItem[];
+  note: string;
 }
 
 export interface RFQ {
@@ -258,6 +285,8 @@ export interface RFQ {
   topDays?: number;
   parentRfqId?: string;
   negotiationRound?: number;
+  revisionNumber?: number;
+  revisionHistory?: RfqRevisionHistoryEntry[];
   otherCostIdr?: number;
   otherCostDescription?: string;
   needsShippingCalc?: boolean;

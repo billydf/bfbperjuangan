@@ -620,6 +620,8 @@ export function SalesCreateRfq({
       customerPicEmail: selectedCustomer.picEmail,
       topDays: activeTopDays,
       negotiationRound: 0,
+      revisionNumber: 0,
+      revisionHistory: [],
       status: 'Submitted',
       hasRevisionRequest: false,
       acceptedByPicIds: [],

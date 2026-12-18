@@ -68,7 +68,7 @@ import { MultiLocationRfqWorkspace } from './MultiLocationRfqWorkspace';
 import { QuotationBatchExtraMeta, QuotationPreviewModal } from './QuotationPreviewModal';
 import { ReferenceImageLink } from './ReferenceImageModal';
 import { ShipmentCalculatorView } from './ShipmentCalculatorView';
-import { ShippingTypeBadge, StatusBadge } from './StatusBadge';
+import { RevisionBadge, ShippingTypeBadge, StatusBadge } from './StatusBadge';
 import { TablePagination } from './TablePagination';
 
 export type SalesAdminTab = 'multiloc' | 'incoming' | 'builder' | 'calculator';
@@ -767,7 +767,7 @@ export function SalesAdminPortal({
     });
 
     if (isNewRfq) {
-      setPpnRate(request?.includeTaxPpn ? 11 : 0);
+      setPpnRate((request?.includeTaxPpn ?? rfq.includeTaxPpn ?? true) ? 11 : 0);
       setOtherCostIdr(request?.otherCostIdr ?? rfq.otherCostIdr ?? 0);
       setOtherCostDescription(request?.otherCostDescription ?? rfq.otherCostDescription ?? '');
       setOtherCostError('');
@@ -1493,8 +1493,12 @@ export function SalesAdminPortal({
                     return (
                       <tr key={`${rfq.id}-${request.id}`} className="hover:bg-slate-50 transition-colors">
                         <td className="py-3 px-4 whitespace-nowrap">
-                          <div className="font-mono font-semibold text-blue-700 tabular-nums">
-                            {request.quotationNumber}
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono font-semibold text-blue-700 tabular-nums">
+                            <span>{request.quotationNumber}</span>
+                            <RevisionBadge
+                              revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                              compact
+                            />
                           </div>
                           <div className="font-mono text-xs text-slate-500 mt-0.5 tabular-nums">
                             {rfq.rfqNumber}
@@ -1643,11 +1647,17 @@ export function SalesAdminPortal({
                   key={batch.id}
                   className="px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-50"
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex flex-wrap items-center gap-2">
                     <span className="font-mono font-semibold text-blue-700 tabular-nums">
                       {batch.quotationNumber}
                     </span>
-                    <span className="text-slate-500 ml-2">
+                    <RevisionBadge
+                      revisionNumber={
+                        rfq.revisionNumber ?? rfq.negotiationRound ?? batch.revisionNumber
+                      }
+                      compact
+                    />
+                    <span className="text-slate-500">
                       · <span className="font-mono tabular-nums">{rfq.rfqNumber}</span> · {rfq.customerName} · {formatCompactTimestamp(batch.createdAt)}
                     </span>
                   </div>
@@ -2200,7 +2210,13 @@ export function SalesAdminPortal({
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
-                  <span className="font-mono tabular-nums">{request.quotationNumber}</span> · {rfq.customerName}
+                  <span className="font-mono tabular-nums">{request.quotationNumber}</span>
+                  {(rfq.revisionNumber ?? rfq.negotiationRound ?? 0) > 0 && (
+                    <span className="ml-1 font-mono text-[11px] font-semibold text-orange-500">
+                      Rev {rfq.revisionNumber ?? rfq.negotiationRound}
+                    </span>
+                  )}{' '}
+                  · {rfq.customerName}
                 </button>
               ))}
             </div>
@@ -2214,6 +2230,12 @@ export function SalesAdminPortal({
                   <span className="font-mono text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2.5 py-0.5 tabular-nums">
                     {activeBuilderTarget.request.quotationNumber}
                   </span>
+                  <RevisionBadge
+                    revisionNumber={
+                      activeBuilderTarget.rfq.revisionNumber ??
+                      activeBuilderTarget.rfq.negotiationRound
+                    }
+                  />
                   <span className="font-mono text-xs text-slate-500 tabular-nums">
                     {activeBuilderTarget.rfq.rfqNumber}
                   </span>
@@ -2273,6 +2295,33 @@ export function SalesAdminPortal({
                 >
                   Retry
                 </button>
+              </div>
+            )}
+
+            {(activeBuilderTarget.rfq.revisionHistory?.length ?? 0) > 0 && (
+              <div className="px-3.5 py-2.5 rounded-lg bg-orange-50 border border-orange-200 text-xs text-orange-900 space-y-1">
+                <div className="flex flex-wrap items-center gap-2 font-semibold">
+                  <span>Revision &amp; Re-Negotiation Log</span>
+                  <RevisionBadge
+                    revisionNumber={
+                      activeBuilderTarget.rfq.revisionNumber ??
+                      activeBuilderTarget.rfq.negotiationRound
+                    }
+                    compact
+                  />
+                </div>
+                <div className="space-y-1">
+                  {[...(activeBuilderTarget.rfq.revisionHistory ?? [])]
+                    .slice(-3)
+                    .reverse()
+                    .map((entry) => (
+                      <div key={entry.id} className="text-[11px] text-orange-900">
+                        <span className="font-mono font-semibold">{entry.revisionLabel}</span> ·{' '}
+                        {entry.requestedByName} ({formatCompactTimestamp(entry.timestamp)})
+                        {entry.note ? `: ${entry.note}` : ''}
+                      </div>
+                    ))}
+                </div>
               </div>
             )}
 
@@ -3357,11 +3406,17 @@ export function SalesAdminPortal({
                 key={batch.id}
                 className="px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-50"
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex flex-wrap items-center gap-2">
                   <span className="font-mono font-semibold text-blue-700 tabular-nums">
                     {batch.quotationNumber}
                   </span>
-                  <span className="text-slate-500 ml-2">
+                  <RevisionBadge
+                    revisionNumber={
+                      rfq.revisionNumber ?? rfq.negotiationRound ?? batch.revisionNumber
+                    }
+                    compact
+                  />
+                  <span className="text-slate-500">
                     · <span className="font-mono tabular-nums">{rfq.rfqNumber}</span> · {rfq.customerName} · {formatCompactTimestamp(batch.createdAt)}
                   </span>
                 </div>

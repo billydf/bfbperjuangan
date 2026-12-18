@@ -14,6 +14,7 @@ import {
   RFQ,
   RfqAttachment,
   RfqItem,
+  RfqRevisionHistoryEntry,
   RfqShipmentSplit,
   RfqStatus,
   ShippingType,
@@ -58,6 +59,8 @@ export const RFQ_SUMMARY_COLUMNS = [
   'top_days',
   'parent_rfq_id',
   'negotiation_round',
+  'revision_number',
+  'revision_history',
   'other_cost_idr',
   'other_cost_description',
   'needs_shipping_calc',
@@ -489,6 +492,35 @@ interface DbRfq {
   created_date?: string | null;
   created_at: string;
   updated_at?: string | null;
+  revision_number?: number | null;
+  revision_history?: RfqRevisionHistoryEntry[] | null;
+}
+
+const REVISION_HISTORY_CACHE_KEY = 'bfbperjuangan_revision_history_v1';
+
+function loadRevisionHistoryCache(): Record<string, { revisionNumber: number; history: RfqRevisionHistoryEntry[] }> {
+  try {
+    const raw = localStorage.getItem(REVISION_HISTORY_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveRevisionHistoryCache(
+  rfqId: string,
+  revisionNumber: number,
+  history: RfqRevisionHistoryEntry[],
+): void {
+  try {
+    const cache = loadRevisionHistoryCache();
+    cache[rfqId] = { revisionNumber, history };
+    localStorage.setItem(REVISION_HISTORY_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage write errors
+  }
 }
 
 interface DbRfqItem {
@@ -728,6 +760,11 @@ function mapRfqToDbRfq(
     latestReq?.assignedSalesAdminName ||
     null;
 
+  const resolvedRevisionNumber = rfq.revisionNumber ?? rfq.negotiationRound ?? 0;
+  const resolvedIncludePpn = latestBatch?.includeTaxPpn ?? rfq.includeTaxPpn ?? true;
+  const rawLatestPpn = Number(latestBatch?.ppn_rate ?? latestBatch?.ppnRate ?? 0);
+  const resolvedDbPpnRate = resolvedIncludePpn ? (rawLatestPpn > 0 ? rawLatestPpn : 11) : 0;
+
   const basePayload: Omit<DbRfq, 'top_days'> = {
     id: rfq.id,
     rfq_number: rfq.rfqNumber,
@@ -737,7 +774,9 @@ function mapRfqToDbRfq(
     customer_address: rfq.customerAddress,
     customer_pic_email: rfq.customerPicEmail,
     parent_rfq_id: rfq.parentRfqId ?? null,
-    negotiation_round: rfq.negotiationRound ?? 0,
+    negotiation_round: resolvedRevisionNumber,
+    revision_number: resolvedRevisionNumber,
+    revision_history: rfq.revisionHistory ?? [],
     other_cost_idr: Number(rfq.otherCostIdr ?? latestBatch?.otherCostIdr ?? 0),
     other_cost_description:
       rfq.otherCostDescription ?? latestBatch?.otherCostDescription ?? '',
@@ -748,8 +787,8 @@ function mapRfqToDbRfq(
     sales_sector: rfq.salesSector,
     status: rfq.status,
     assigned_sales_admin: assignedAdmin,
-    include_tax_ppn: rfq.includeTaxPpn ?? true,
-    ppn_rate: latestBatch?.ppn_rate ?? latestBatch?.ppnRate ?? 11,
+    include_tax_ppn: resolvedIncludePpn,
+    ppn_rate: resolvedDbPpnRate,
     ppn_amount: latestBatch?.ppn_amount ?? latestBatch?.ppnIdr ?? 0,
     grand_total_incl_ppn: latestBatch?.grand_total_incl_ppn ?? latestBatch?.totalIdr ?? 0,
     win_loss_reason: rfq.winLossReason ?? null,
@@ -870,10 +909,38 @@ function mapDbRfqToRfq(
       ? INITIAL_CUSTOMERS.find((c) => c.companyName.trim().toLowerCase() === custNameKey)
       : undefined);
   const matchedSales = userLookupByEmail.get(row.sales_email.toLowerCase());
-  const quotations = Array.isArray(row.quotations) ? row.quotations : [];
+  const rawQuotations = Array.isArray(row.quotations) ? row.quotations : [];
+  const quotations = rawQuotations.map((b) => {
+    const bIncludePpn =
+      typeof b.includeTaxPpn === 'boolean' ? b.includeTaxPpn : row.include_tax_ppn ?? true;
+    const rawRate = Number(b.ppn_rate ?? b.ppnRate ?? 0);
+    const syncedRate = bIncludePpn ? (rawRate > 0 ? rawRate : 11) : 0;
+    return {
+      ...b,
+      includeTaxPpn: bIncludePpn,
+      ppnRate: syncedRate,
+      ppn_rate: syncedRate,
+    };
+  });
   const latestBatch = quotations[quotations.length - 1];
   const quotationRequests = Array.isArray(row.quotation_requests) ? row.quotation_requests : [];
   const latestReq = quotationRequests[quotationRequests.length - 1];
+  const cachedRev = loadRevisionHistoryCache()[row.id];
+  const dbHistory = Array.isArray(row.revision_history) ? row.revision_history : [];
+  const mergedHistory =
+    dbHistory.length >= (cachedRev?.history?.length ?? 0)
+      ? dbHistory
+      : cachedRev?.history ?? [];
+  const resolvedRevisionNumber = Math.max(
+    Number(row.revision_number ?? 0) || 0,
+    Number(row.negotiation_round ?? 0) || 0,
+    Number(cachedRev?.revisionNumber ?? 0) || 0,
+    mergedHistory.length,
+  );
+  const resolvedIncludeTaxPpn =
+    row.include_tax_ppn !== null && row.include_tax_ppn !== undefined
+      ? Boolean(row.include_tax_ppn)
+      : latestBatch?.includeTaxPpn ?? true;
 
   const effectiveTopDays =
     row.top_days !== null && row.top_days !== undefined
@@ -913,8 +980,9 @@ function mapDbRfqToRfq(
     customerPicEmail: row.customer_pic_email || matchedCustomer?.picEmail || '',
     topDays: effectiveTopDays,
     parentRfqId: row.parent_rfq_id ?? undefined,
-    negotiationRound:
-      row.negotiation_round != null ? Number(row.negotiation_round) : undefined,
+    negotiationRound: resolvedRevisionNumber,
+    revisionNumber: resolvedRevisionNumber,
+    revisionHistory: mergedHistory,
     otherCostIdr:
       row.other_cost_idr != null
         ? Number(row.other_cost_idr)
@@ -936,7 +1004,7 @@ function mapDbRfqToRfq(
     acceptedByPicIds: row.accepted_by_pic_ids ?? [],
     winLossReason: row.win_loss_reason ?? undefined,
     quotationGeneratedAt: row.quotation_generated_at ?? undefined,
-    includeTaxPpn: row.include_tax_ppn ?? true,
+    includeTaxPpn: resolvedIncludeTaxPpn,
     quotationRequests,
     quotations,
     assignedSalesAdminId: row.assigned_sales_admin_id ?? null,
@@ -1148,7 +1216,7 @@ export async function fetchAllAppData(): Promise<SupabaseHydrationResult> {
           cols = cols.filter((c) => c !== missing);
           continue;
         }
-        if (/column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(res.error.message)) {
+        if (/column|top_days|parent_rfq_id|negotiation_round|revision_number|revision_history|other_cost|needs_shipping_calc/i.test(res.error.message)) {
           return supabase!
             .from('rfqs')
             .select(LEGACY_RFQ_SUMMARY_COLUMNS)
@@ -1520,7 +1588,7 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
           res = await supabase!.from('rfqs').select(cols.join(',')).eq('id', rfqId).single();
           continue;
         }
-        if (/column|top_days|parent_rfq_id|negotiation_round|other_cost|needs_shipping_calc/i.test(res.error.message)) {
+        if (/column|top_days|parent_rfq_id|negotiation_round|revision_number|revision_history|other_cost|needs_shipping_calc/i.test(res.error.message)) {
           res = await supabase!.from('rfqs').select(LEGACY_RFQ_DETAIL_COLUMNS).eq('id', rfqId).single();
         }
         break;
@@ -2121,6 +2189,8 @@ function stripLegacyRfqColumns(dbRfq: DbRfq, includeAccepted: boolean): Record<s
     top_days: _td,
     parent_rfq_id: _pr,
     negotiation_round: _nr,
+    revision_number: _rn,
+    revision_history: _rh,
     other_cost_idr: _oci,
     other_cost_description: _ocd,
     needs_shipping_calc: _nsc,
@@ -2249,6 +2319,13 @@ export async function upsertRfqAndItemsInDb(
   rfq: RFQ,
   options?: { includeTopDays?: boolean },
 ): Promise<{ ok: boolean; error?: string }> {
+  if (rfq.revisionNumber != null || (rfq.revisionHistory && rfq.revisionHistory.length > 0)) {
+    saveRevisionHistoryCache(
+      rfq.id,
+      rfq.revisionNumber ?? rfq.negotiationRound ?? 0,
+      rfq.revisionHistory ?? [],
+    );
+  }
   if (!supabase) return { ok: true };
   try {
     if (options?.includeTopDays) {

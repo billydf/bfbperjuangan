@@ -12,7 +12,7 @@ import {
 } from '../utils/formatters';
 import { RfqSlaCell } from './RfqSlaBadge';
 import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
-import { StatusBadge } from './StatusBadge';
+import { RevisionBadge, StatusBadge } from './StatusBadge';
 import { TablePagination } from './TablePagination';
 
 interface ProductQueueProps {
@@ -279,7 +279,13 @@ export function ProductQueue({
                     }`}
                   >
                     <td className="py-3 px-4 font-mono text-xs font-medium text-blue-700 whitespace-nowrap tabular-nums">
-                      {rfq.rfqNumber}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{rfq.rfqNumber}</span>
+                        <RevisionBadge
+                          revisionNumber={rfq.revisionNumber ?? rfq.negotiationRound}
+                          compact
+                        />
+                      </div>
                     </td>
                     <td className="py-3 px-4">
                       <div className="font-medium text-slate-900 text-xs sm:text-sm line-clamp-1">
