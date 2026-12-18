@@ -163,11 +163,25 @@ export default function App() {
   const [salesStatusFilter, setSalesStatusFilter] = useState<UnifiedStatusFilter>('All');
   const [productStatusFilter, setProductStatusFilter] = useState<UnifiedStatusFilter>('All');
   const [selectedRfqId, setSelectedRfqId] = useState<string | null>(null);
+  const [deepLinkedRfqFallback, setDeepLinkedRfqFallback] = useState<RFQ | null>(null);
+  const [pendingDeepLinkRfqKey, setPendingDeepLinkRfqKey] = useState<string | null>(() => {
+    try {
+      const param = new URLSearchParams(window.location.search).get('rfq');
+      return param ? param.trim() : null;
+    } catch {
+      return null;
+    }
+  });
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rfqDataVersion, setRfqDataVersion] = useState(0);
   const [sessionErrorMsg, setSessionErrorMsg] = useState('');
   const userStatusEpochRef = useRef(0);
+  const handledDeepLinkKeyRef = useRef<string | null>(null);
+  const rfqsRef = useRef<RFQ[]>(rfqs);
+  useEffect(() => {
+    rfqsRef.current = rfqs;
+  }, [rfqs]);
 
   const refreshProfilesFromSupabase = useCallback(async (): Promise<{
     ok: boolean;
@@ -438,8 +452,12 @@ export default function App() {
   }, [rfqs, currentUser]);
 
   const selectedRfq = useMemo(
-    () => rfqs.find((r) => r.id === selectedRfqId) ?? null,
-    [rfqs, selectedRfqId],
+    () =>
+      rfqs.find((r) => r.id === selectedRfqId) ??
+      (deepLinkedRfqFallback && deepLinkedRfqFallback.id === selectedRfqId
+        ? deepLinkedRfqFallback
+        : null),
+    [rfqs, selectedRfqId, deepLinkedRfqFallback],
   );
 
   const handleEnsureRfqDetail = useCallback((rfqId: string, summaryFallback?: RFQ) => {
@@ -482,11 +500,92 @@ export default function App() {
 
   const handleOpenRfqDetail = useCallback(
     (rfq: RFQ) => {
+      setDeepLinkedRfqFallback(null);
       handleEnsureRfqDetail(rfq.id, rfq);
       setSelectedRfqId(rfq.id);
     },
     [handleEnsureRfqDetail],
   );
+
+  // Deep-link routing for ?rfq=<id|rfqNumber> links (e.g. Microsoft Teams "Open RFQ" Action.OpenUrl)
+  useEffect(() => {
+    if (isActivationRoute || !currentUser || !pendingDeepLinkRfqKey) return;
+    if (handledDeepLinkKeyRef.current === pendingDeepLinkRfqKey) return;
+    handledDeepLinkKeyRef.current = pendingDeepLinkRfqKey;
+
+    let cancelled = false;
+    const targetKey = pendingDeepLinkRfqKey;
+
+    void (async () => {
+      const normalized = targetKey.toLowerCase();
+      const localMatch =
+        rfqsRef.current.find(
+          (r) => r.id === targetKey || r.rfqNumber.toLowerCase() === normalized,
+        ) ?? null;
+
+      const remoteMatch = isSupabaseConfigured
+        ? await fetchRfqDetailFromDb(targetKey)
+        : null;
+
+      if (cancelled) return;
+
+      const resolvedRfq = remoteMatch ?? localMatch;
+      if (!resolvedRfq) {
+        toast.error(`Unable to locate RFQ "${targetKey}".`);
+      } else {
+        setDeepLinkedRfqFallback(resolvedRfq);
+        setRfqs((prev) =>
+          prev.some((r) => r.id === resolvedRfq.id)
+            ? prev.map((r) => (r.id === resolvedRfq.id ? resolvedRfq : r))
+            : [resolvedRfq, ...prev],
+        );
+
+        if (currentUser.role === 'SALES') {
+          setSalesTab('ongoing');
+          setSelectedRfqId(resolvedRfq.id);
+        } else if (currentUser.role === 'PRODUCT_PIC') {
+          setProductTab('queue');
+          setSelectedRfqId(resolvedRfq.id);
+        } else if (currentUser.role === 'SALES_ADMIN') {
+          const matchingReq =
+            (resolvedRfq.quotationRequests ?? []).find(
+              (q) =>
+                q.status === 'Quotation In Progress' &&
+                (q.claimedBySalesAdminId === currentUser.id ||
+                  q.assignedSalesAdminId === currentUser.id),
+            ) ??
+            (resolvedRfq.quotationRequests ?? []).find((q) => q.status !== 'Completed');
+          setSelectedBuilderRfqId(resolvedRfq.id);
+          setSelectedSalesAdminRequestId(
+            matchingReq ? matchingReq.id : `pool-req-${resolvedRfq.id}`,
+          );
+          setSalesAdminTab('builder');
+        } else if (currentUser.role === 'SUPER_ADMIN') {
+          setSuperAdminTab('overview');
+          setSelectedRfqId(resolvedRfq.id);
+        } else {
+          setExecutiveTab('overview');
+          setSelectedRfqId(resolvedRfq.id);
+        }
+      }
+
+      setPendingDeepLinkRfqKey(null);
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('rfq')) {
+          url.searchParams.delete('rfq');
+          const cleanPath = `${url.pathname}${url.search}${url.hash}`;
+          window.history.replaceState({}, '', cleanPath || '/');
+        }
+      } catch {
+        // Ignore history API errors in restricted frames
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isActivationRoute, currentUser, pendingDeepLinkRfqKey]);
 
   const handleLogin = (user: AppUser) => {
     if (!isUserActive(user)) {
@@ -503,6 +602,7 @@ export default function App() {
     );
     setCurrentUserId(user.id);
     setSelectedRfqId(null);
+    setDeepLinkedRfqFallback(null);
     setSelectedSalesAdminRequestId(null);
     setSelectedBuilderRfqId(null);
     setIsExportModalOpen(false);
@@ -538,6 +638,7 @@ export default function App() {
     }
     setCurrentUserId(null);
     setSelectedRfqId(null);
+    setDeepLinkedRfqFallback(null);
     setSelectedSalesAdminRequestId(null);
     setSelectedBuilderRfqId(null);
     setIsExportModalOpen(false);

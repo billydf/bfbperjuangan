@@ -166,6 +166,26 @@ function buildMentionEntities(recipients: TeamsMentionRecipient[]): TeamsMention
   return entities;
 }
 
+function getAppBaseUrl(customBaseUrl?: string): string {
+  const trimmed = customBaseUrl?.trim();
+  if (trimmed) return trimmed.replace(/\/+$/, '');
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return '';
+}
+
+export function buildRfqDeepLinkUrl(
+  rfqOrId: Pick<RFQ, 'id' | 'rfqNumber'> | string,
+  baseUrlOverride?: string,
+): string {
+  const baseUrl = getAppBaseUrl(baseUrlOverride);
+  const rfqKey =
+    typeof rfqOrId === 'string' ? rfqOrId : rfqOrId.id || rfqOrId.rfqNumber;
+  if (!baseUrl || !rfqKey) return '';
+  return `${baseUrl}/?rfq=${encodeURIComponent(rfqKey)}`;
+}
+
 function buildAdaptiveCardPayload(params: {
   badge: string;
   accentColor: 'Accent' | 'Good' | 'Attention' | 'Warning';
@@ -179,6 +199,8 @@ function buildAdaptiveCardPayload(params: {
   detailSectionBody?: string;
   summaryText?: string;
   mentions?: TeamsMentionRecipient[];
+  actionUrl?: string;
+  actionTitle?: string;
 }) {
   const body: AdaptiveCardBlock[] = [
     {
@@ -266,6 +288,16 @@ function buildAdaptiveCardPayload(params: {
   const entities = params.mentions ? buildMentionEntities(params.mentions) : [];
   const msteams: { width: 'Full'; entities?: TeamsMentionEntity[] } =
     entities.length > 0 ? { width: 'Full', entities } : { width: 'Full' };
+  const trimmedActionUrl = params.actionUrl?.trim();
+  const actions = trimmedActionUrl
+    ? [
+        {
+          type: 'Action.OpenUrl' as const,
+          title: params.actionTitle || 'Open RFQ',
+          url: trimmedActionUrl,
+        },
+      ]
+    : undefined;
 
   return {
     type: 'message',
@@ -277,6 +309,7 @@ function buildAdaptiveCardPayload(params: {
           type: 'AdaptiveCard',
           version: '1.4',
           body,
+          ...(actions ? { actions } : {}),
           msteams,
         },
       },
@@ -648,6 +681,8 @@ export async function sendTeamsNotification(
             channelItems.length > 0 ? `Requested Items (${channelItems.length})` : undefined,
           detailSectionBody: itemLines.length > 0 ? itemLines.join('\n\n') : undefined,
           mentions: mentionRecipients,
+          actionUrl: buildRfqDeepLinkUrl(rfq),
+          actionTitle: 'Open RFQ',
         });
 
         await postTeamsCard(
@@ -720,6 +755,8 @@ export async function sendTeamsNotification(
         summaryText:
           'The 24-hour acceptance SLA clock is now frozen. Product PIC is preparing COGS pricing.',
         mentions: mentionRecipients,
+        actionUrl: buildRfqDeepLinkUrl(rfq),
+        actionTitle: 'Open RFQ',
       });
 
       await postTeamsCard(targetUrl, card, `RFQ_ACCEPTED:${rfq.rfqNumber}`);
@@ -776,6 +813,8 @@ export async function notifyTeamsProductPriced(params: {
       ],
       summaryText:
         'Sales can now review COGS and request a Customer Quotation via Sales Admin.',
+      actionUrl: buildRfqDeepLinkUrl(params.rfq),
+      actionTitle: 'Open RFQ',
     });
 
     await postTeamsCard(targetUrl, card, `PRODUCT_PRICED:${params.rfq.rfqNumber}`);
@@ -815,6 +854,8 @@ export async function notifyTeamsQuotationRequested(params: {
         { title: 'Items in Batch', value: `${params.itemCount} item(s)` },
         { title: 'Status', value: 'Waiting Sales Admin' },
       ],
+      actionUrl: buildRfqDeepLinkUrl(params.rfq),
+      actionTitle: 'Open RFQ',
     });
 
     await postTeamsCard(targetUrl, card, `QUOTATION_REQUESTED:${params.quotationNumber}`);
@@ -851,6 +892,8 @@ export async function notifyTeamsQuotationPublished(params: {
         },
       ],
       summaryText: 'Download the Customer Quotation PDF directly from On-Going RFQs.',
+      actionUrl: buildRfqDeepLinkUrl(params.rfq),
+      actionTitle: 'Open RFQ',
     });
 
     await postTeamsCard(targetUrl, card, `QUOTATION_PUBLISHED:${params.batch.quotationNumber}`);
@@ -889,6 +932,8 @@ export async function notifyTeamsOutcomeClosed(params: {
         { title: 'Deal Value', value: valueLabel },
         { title: 'Notes / Reason', value: params.reason || '-' },
       ],
+      actionUrl: buildRfqDeepLinkUrl(params.rfq),
+      actionTitle: 'Open RFQ',
     });
 
     const targets = new Set<string>();
@@ -987,6 +1032,8 @@ export async function notifyTeamsReNegotiation(params: {
         detailSectionTitle: 'Re-Negotiated Items',
         detailSectionBody: detailLines.join('\n\n'),
         mentions: mentionRecipients,
+        actionUrl: buildRfqDeepLinkUrl(params.rfq),
+        actionTitle: 'Open RFQ',
       });
 
       await postTeamsCard(targetUrl, card, `RENEGOTIATION:${params.rfq.rfqNumber}`);

@@ -1588,34 +1588,48 @@ export async function fetchPaginatedRfqsFromDb(
 }
 
 // === ON-DEMAND SINGLE RFQ DETAIL FETCH (full line-item details & reference images) ===
-export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
+export async function fetchRfqDetailFromDb(rfqIdOrNumber: string): Promise<RFQ | null> {
   if (!isSupabaseConfigured || !supabase) return null;
+  const lookupKey = rfqIdOrNumber.trim();
+  if (!lookupKey) return null;
 
   try {
-    const fetchRfqRow = async () => {
+    const fetchRfqRowByColumn = async (column: 'id' | 'rfq_number', value: string) => {
       let cols = RFQ_DETAIL_COLUMNS.split(',');
-      let res = await supabase!.from('rfqs').select(cols.join(',')).eq('id', rfqId).single();
+      let res = await supabase!
+        .from('rfqs')
+        .select(cols.join(','))
+        .eq(column, value)
+        .maybeSingle();
       for (let attempt = 0; attempt < 8 && res.error; attempt += 1) {
         const missing = extractMissingColumn(res.error.message, cols);
         if (missing) {
           cols = cols.filter((c) => c !== missing);
-          res = await supabase!.from('rfqs').select(cols.join(',')).eq('id', rfqId).single();
+          res = await supabase!
+            .from('rfqs')
+            .select(cols.join(','))
+            .eq(column, value)
+            .maybeSingle();
           continue;
         }
         if (/column|top_days|parent_rfq_id|negotiation_round|revision_number|revision_history|other_cost|needs_shipping_calc/i.test(res.error.message)) {
-          res = await supabase!.from('rfqs').select(LEGACY_RFQ_DETAIL_COLUMNS).eq('id', rfqId).single();
+          res = await supabase!
+            .from('rfqs')
+            .select(LEGACY_RFQ_DETAIL_COLUMNS)
+            .eq(column, value)
+            .maybeSingle();
         }
         break;
       }
       return res;
     };
 
-    const fetchItemRows = async () => {
+    const fetchItemRows = async (targetRfqId: string) => {
       let cols = RFQ_ITEM_DETAIL_COLUMNS.split(',');
       let res = await supabase!
         .from('rfq_items')
         .select(cols.join(','))
-        .eq('rfq_id', rfqId)
+        .eq('rfq_id', targetRfqId)
         .order('id', { ascending: true });
       for (let attempt = 0; attempt < 10 && res.error; attempt += 1) {
         const missing = extractMissingColumn(res.error.message, cols);
@@ -1624,7 +1638,7 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
           res = await supabase!
             .from('rfq_items')
             .select(cols.join(','))
-            .eq('rfq_id', rfqId)
+            .eq('rfq_id', targetRfqId)
             .order('id', { ascending: true });
           continue;
         }
@@ -1632,7 +1646,7 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
           res = await supabase!
             .from('rfq_items')
             .select(LEGACY_RFQ_ITEM_DETAIL_COLUMNS)
-            .eq('rfq_id', rfqId)
+            .eq('rfq_id', targetRfqId)
             .order('id', { ascending: true });
         }
         break;
@@ -1640,15 +1654,22 @@ export async function fetchRfqDetailFromDb(rfqId: string): Promise<RFQ | null> {
       return res;
     };
 
-    const [rfqRes, itemsRes, customerBundle] = await Promise.all([
-      fetchRfqRow(),
-      fetchItemRows(),
-      fetchCustomersLookupFromDb(),
-    ]);
+    let rfqRes = await fetchRfqRowByColumn('id', lookupKey);
+    if (!rfqRes.data) {
+      const byNumberRes = await fetchRfqRowByColumn('rfq_number', lookupKey);
+      if (byNumberRes.data) {
+        rfqRes = byNumberRes;
+      }
+    }
 
     if (rfqRes.error || !rfqRes.data) return null;
 
     const rawRfq = rfqRes.data as unknown as DbRfq;
+    const [itemsRes, customerBundle] = await Promise.all([
+      fetchItemRows(rawRfq.id),
+      fetchCustomersLookupFromDb(),
+    ]);
+
     const rawItems = sortDbRfqItems((itemsRes.data ?? []) as unknown as DbRfqItem[]);
     const mappedItems = rawItems.map(mapDbItemToRfqItem);
 
