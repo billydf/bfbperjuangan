@@ -42,6 +42,7 @@ import {
   fetchLatestCustomerTopDays,
   fetchLiveUsersWithProfilesFromDb,
   fetchRfqDetailFromDb,
+  fetchWebhookSettingsWithStatusFromDb,
   mergeProfilesIntoUsers,
   saveBrandingSettingsInDb,
   saveWebhookSettingsInDb,
@@ -633,11 +634,49 @@ export default function App() {
     return { ok: true };
   };
 
+  const refreshWebhookSettingsFromSupabase = useCallback(async (): Promise<{
+    ok: boolean;
+    settings?: TeamsWebhookSettings | null;
+    error?: string;
+  }> => {
+    if (!isSupabaseConfigured) {
+      return { ok: true, settings: null };
+    }
+    const res = await fetchWebhookSettingsWithStatusFromDb();
+    if (!res.ok) {
+      return {
+        ok: false,
+        settings: null,
+        error: res.error || 'Failed to load webhook URLs from public.system_settings.',
+      };
+    }
+    if (res.settings) {
+      setWebhookSettings(res.settings);
+    }
+    return { ok: true, settings: res.settings };
+  }, []);
+
   const handleSaveWebhookSettings = async (
     nextSettings: TeamsWebhookSettings,
   ): Promise<{ ok: boolean; error?: string }> => {
-    setWebhookSettings(nextSettings);
-    return saveWebhookSettingsInDb(nextSettings);
+    const trimmed: TeamsWebhookSettings = {
+      webhook_hice: (nextSettings.webhook_hice || '').trim(),
+      webhook_genind: (nextSettings.webhook_genind || '').trim(),
+      webhook_sales_admin: (nextSettings.webhook_sales_admin || '').trim(),
+      webhook_sales: (nextSettings.webhook_sales || '').trim(),
+      webhook_global: (nextSettings.webhook_global || '').trim(),
+    };
+    const saveRes = await saveWebhookSettingsInDb(trimmed);
+    if (!saveRes.ok) {
+      return saveRes;
+    }
+    const refreshed = await fetchWebhookSettingsWithStatusFromDb();
+    if (refreshed.ok && refreshed.settings) {
+      setWebhookSettings(refreshed.settings);
+    } else {
+      setWebhookSettings(trimmed);
+    }
+    return { ok: true };
   };
 
   const handleSaveBrandingSettings = async (
@@ -813,9 +852,15 @@ export default function App() {
     }
 
     setRfqDataVersion((v) => v + 1);
+    const liveWebhookRes = await fetchWebhookSettingsWithStatusFromDb();
+    const latestWebhooks =
+      liveWebhookRes.ok && liveWebhookRes.settings ? liveWebhookRes.settings : webhookSettings;
+    if (liveWebhookRes.ok && liveWebhookRes.settings) {
+      setWebhookSettings(liveWebhookRes.settings);
+    }
     await sendTeamsNotification({
       event: 'RFQ_CREATED',
-      webhooks: webhookSettings,
+      webhooks: latestWebhooks,
       rfq: finalRfqToStore,
       users,
       categoryConfigs,
@@ -3004,6 +3049,7 @@ export default function App() {
               dataVersion={rfqDataVersion}
               webhookSettings={webhookSettings}
               onSaveWebhookSettings={handleSaveWebhookSettings}
+              onRefreshWebhookSettings={refreshWebhookSettingsFromSupabase}
               brandingSettings={brandingSettings}
               onSaveBrandingSettings={handleSaveBrandingSettings}
               onSelectRfq={handleOpenRfqDetail}

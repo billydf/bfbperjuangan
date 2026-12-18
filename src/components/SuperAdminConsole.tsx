@@ -32,6 +32,7 @@ import {
 import {
   EMPTY_BRANDING_SETTINGS,
   EMPTY_WEBHOOK_SETTINGS,
+  fetchWebhookSettingsWithStatusFromDb,
   sendUserEmailInvite,
 } from '../lib/supabaseData';
 import { toast } from '../lib/toast';
@@ -83,6 +84,11 @@ interface SuperAdminConsoleProps {
   onSaveWebhookSettings?: (
     settings: TeamsWebhookSettings,
   ) => Promise<{ ok: boolean; error?: string }>;
+  onRefreshWebhookSettings?: () => Promise<{
+    ok: boolean;
+    settings?: TeamsWebhookSettings | null;
+    error?: string;
+  }>;
   brandingSettings?: BrandingSettings;
   onSaveBrandingSettings?: (
     settings: BrandingSettings,
@@ -142,6 +148,7 @@ export function SuperAdminConsole({
   categoryConfigs,
   webhookSettings = EMPTY_WEBHOOK_SETTINGS,
   onSaveWebhookSettings,
+  onRefreshWebhookSettings,
   brandingSettings = EMPTY_BRANDING_SETTINGS,
   onSaveBrandingSettings,
   onSelectRfq,
@@ -223,6 +230,7 @@ export function SuperAdminConsole({
 
   // === TAB 4: MICROSOFT TEAMS INTEGRATION STATE ===
   const [draftWebhooks, setDraftWebhooks] = useState<TeamsWebhookSettings>(webhookSettings);
+  const [loadingWebhooks, setLoadingWebhooks] = useState(false);
   const [savingWebhooks, setSavingWebhooks] = useState(false);
   const [webhookSaveStatus, setWebhookSaveStatus] = useState<{
     ok: boolean;
@@ -264,6 +272,34 @@ export function SuperAdminConsole({
       });
     }
   }, [activeTab, onRefreshProfiles]);
+
+  useEffect(() => {
+    if (activeTab !== 'teams') return;
+    let cancelled = false;
+    setLoadingWebhooks(true);
+    const loader = onRefreshWebhookSettings
+      ? onRefreshWebhookSettings()
+      : fetchWebhookSettingsWithStatusFromDb();
+
+    void Promise.resolve(loader).then((res) => {
+      if (cancelled) return;
+      setLoadingWebhooks(false);
+      if (!res.ok) {
+        const msg =
+          res.error || 'Failed to load webhook URLs from public.system_settings.';
+        setWebhookSaveStatus({ ok: false, message: msg });
+        toast.error(msg);
+        return;
+      }
+      if (res.settings) {
+        setDraftWebhooks(res.settings);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, onRefreshWebhookSettings]);
 
   // Dynamic sector list across seed + users + RFQs + categories
   const availableSectors = useMemo(() => {
@@ -669,31 +705,49 @@ export function SuperAdminConsole({
   const handleSaveWebhooksSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setWebhookSaveStatus(null);
+    const normalizedWebhooks: TeamsWebhookSettings = {
+      webhook_hice: (draftWebhooks.webhook_hice || '').trim(),
+      webhook_genind: (draftWebhooks.webhook_genind || '').trim(),
+      webhook_sales_admin: (draftWebhooks.webhook_sales_admin || '').trim(),
+      webhook_sales: (draftWebhooks.webhook_sales || '').trim(),
+      webhook_global: (draftWebhooks.webhook_global || '').trim(),
+    };
     for (const channel of TEAMS_WEBHOOK_CHANNELS) {
-      const check = validateTeamsWebhookUrl(draftWebhooks[channel.key]);
+      const check = validateTeamsWebhookUrl(normalizedWebhooks[channel.key]);
       if (!check.valid) {
+        const errMsg = `${channel.label}: ${check.error}`;
         setWebhookSaveStatus({
           ok: false,
-          message: `${channel.label}: ${check.error}`,
+          message: errMsg,
         });
+        toast.error(errMsg);
         return;
       }
     }
 
     setSavingWebhooks(true);
+    setDraftWebhooks(normalizedWebhooks);
     if (onSaveWebhookSettings) {
-      const res = await onSaveWebhookSettings(draftWebhooks);
+      const res = await onSaveWebhookSettings(normalizedWebhooks);
+      const msg = res.ok
+        ? 'Microsoft Teams Webhook URLs saved to public.system_settings.'
+        : res.error || 'Failed to save webhook URLs to public.system_settings.';
       setWebhookSaveStatus({
         ok: res.ok,
-        message: res.ok
-          ? 'Microsoft Teams Webhook URLs saved to system_settings.'
-          : res.error || 'Failed to save webhook URLs.',
+        message: msg,
       });
+      if (res.ok) {
+        toast.success(msg);
+      } else {
+        toast.error(msg);
+      }
     } else {
+      const msg = 'Microsoft Teams Webhook URLs saved locally.';
       setWebhookSaveStatus({
         ok: true,
-        message: 'Microsoft Teams Webhook URLs saved locally.',
+        message: msg,
       });
+      toast.success(msg);
     }
     setSavingWebhooks(false);
   };
@@ -2424,15 +2478,17 @@ export function SuperAdminConsole({
 
             <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-4 flex-wrap">
               <span className="text-xs text-slate-500">
-                Stored securely in system settings. Only HTTPS Teams/Workflow URLs are permitted.
+                {loadingWebhooks
+                  ? 'Syncing saved webhook URLs from public.system_settings...'
+                  : 'Stored in public.system_settings. Only HTTPS Teams/Workflow URLs are permitted.'}
               </span>
               <button
                 type="submit"
-                disabled={savingWebhooks}
+                disabled={savingWebhooks || loadingWebhooks}
                 className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>{savingWebhooks ? 'Saving...' : 'Save Webhook Settings'}</span>
+                <span>{savingWebhooks ? 'Saving...' : 'Save Webhook URLs'}</span>
               </button>
             </div>
           </form>

@@ -298,24 +298,43 @@ function getAnyConfiguredWebhook(webhooks: TeamsWebhookSettings): string {
 async function ensureEffectiveWebhooks(
   webhooks: TeamsWebhookSettings,
 ): Promise<TeamsWebhookSettings> {
-  if (getAnyConfiguredWebhook(webhooks)) {
-    return webhooks;
-  }
   const fromDb = await fetchWebhookSettingsFromDb();
-  return fromDb ?? webhooks;
+  if (fromDb) {
+    return fromDb;
+  }
+  return webhooks;
+}
+
+function normalizeProductGroup(
+  group: ProductGroup | string | undefined,
+): 'HICE' | 'GI' | 'OTHER' {
+  const normalized = String(group ?? '').trim().toUpperCase();
+  if (normalized === 'HICE') return 'HICE';
+  if (normalized === 'GENERAL INDUSTRIAL' || normalized === 'GI') return 'GI';
+  return 'OTHER';
 }
 
 function resolveWebhookForProductGroup(
   group: ProductGroup | string | undefined,
   webhooks: TeamsWebhookSettings,
-): string {
-  if (group === 'HICE' && webhooks.webhook_hice.trim()) {
-    return webhooks.webhook_hice.trim();
+): { url: string; channelKey: TeamsWebhookKey | null } {
+  const normalized = normalizeProductGroup(group);
+  if (normalized === 'HICE') {
+    return {
+      url: webhooks.webhook_hice.trim(),
+      channelKey: 'webhook_hice',
+    };
   }
-  if (group === 'General Industrial' && webhooks.webhook_genind.trim()) {
-    return webhooks.webhook_genind.trim();
+  if (normalized === 'GI') {
+    return {
+      url: webhooks.webhook_genind.trim(),
+      channelKey: 'webhook_genind',
+    };
   }
-  return getAnyConfiguredWebhook(webhooks);
+  return {
+    url: getAnyConfiguredWebhook(webhooks),
+    channelKey: null,
+  };
 }
 
 function resolveWebhookForSales(webhooks: TeamsWebhookSettings): string {
@@ -351,12 +370,12 @@ async function postTeamsCard(
 ): Promise<{ ok: boolean; note: string }> {
   const trimmed = webhookUrl.trim();
   if (!trimmed) {
-    console.log('[Teams Webhook] Status:', 'Skipped (empty webhook URL)', contextLabel);
+    console.log('[Teams Webhook] Status:', `Skipped ${contextLabel} — empty webhook URL`);
     return { ok: false, note: 'Webhook URL is empty.' };
   }
   const check = validateTeamsWebhookUrl(trimmed);
   if (!check.valid) {
-    console.log('[Teams Webhook] Status:', `Skipped (${check.error})`, contextLabel);
+    console.log('[Teams Webhook] Status:', `Skipped ${contextLabel} — ${check.error}`);
     return { ok: false, note: check.error || 'Invalid webhook URL.' };
   }
 
@@ -368,18 +387,20 @@ async function postTeamsCard(
       },
       body: JSON.stringify(payload),
     });
-    console.log(
-      '[Teams Webhook] Status:',
-      response.status,
-      response.ok ? 'OK' : 'ERROR',
-      contextLabel,
-    );
     if (!response.ok) {
+      console.error(
+        '[Teams Webhook] Status:',
+        `Failed (HTTP ${response.status}) — ${contextLabel}`,
+      );
       return {
         ok: false,
         note: `Teams endpoint returned HTTP ${response.status}.`,
       };
     }
+    console.log(
+      '[Teams Webhook] Status:',
+      `Sent (HTTP ${response.status}) — ${contextLabel}`,
+    );
     return {
       ok: true,
       note: 'Adaptive Card delivered to Microsoft Teams.',
@@ -398,19 +419,16 @@ async function postTeamsCard(
       });
       console.log(
         '[Teams Webhook] Status:',
-        'Dispatched (no-cors opaque response)',
-        contextLabel,
+        `Sent (no-cors opaque response) — ${contextLabel}`,
       );
       return {
         ok: true,
         note: 'Webhook POST dispatched (browser CORS prevented reading response status).',
       };
     } catch (fallbackErr) {
-      console.log(
+      console.error(
         '[Teams Webhook] Status:',
-        'FAILED',
-        contextLabel,
-        fallbackErr instanceof Error ? fallbackErr.message : err,
+        `Failed (${fallbackErr instanceof Error ? fallbackErr.message : String(err)}) — ${contextLabel}`,
       );
       return {
         ok: false,
@@ -514,6 +532,7 @@ export async function sendTeamsNotification(
 
       // Group items by resolved target webhook URL so we send ONE consolidated card per target channel
       const channelBuckets = new Map<string, RfqItem[]>();
+      const missingChannels = new Set<string>();
 
       if (rfq.items.length === 0) {
         const fallbackUrl = getAnyConfiguredWebhook(effectiveWebhooks);
@@ -523,18 +542,35 @@ export async function sendTeamsNotification(
       } else {
         for (const item of rfq.items) {
           const group = getProductGroupForCategory(item.category, categoryConfigs);
-          const targetUrl = resolveWebhookForProductGroup(group, effectiveWebhooks);
-          if (!targetUrl) continue;
+          const { url: targetUrl, channelKey } = resolveWebhookForProductGroup(
+            group,
+            effectiveWebhooks,
+          );
+          if (!targetUrl) {
+            missingChannels.add(
+              channelKey ? `${channelKey} (${group})` : String(group || 'Unknown'),
+            );
+            continue;
+          }
           const existing = channelBuckets.get(targetUrl) ?? [];
           existing.push(item);
           channelBuckets.set(targetUrl, existing);
         }
       }
 
+      if (missingChannels.size > 0 && channelBuckets.size > 0) {
+        console.log(
+          '[Teams Webhook] Status:',
+          `Skipped partial ${payload.event} (${rfq.rfqNumber}) — missing webhook URL in system_settings for: ${Array.from(missingChannels).join(', ')}`,
+        );
+      }
+
       if (channelBuckets.size === 0) {
         console.log(
           '[Teams Webhook] Status:',
-          `Skipped ${payload.event} (${rfq.rfqNumber}) — no webhook URL configured in system_settings`,
+          `Skipped ${payload.event} (${rfq.rfqNumber}) — no webhook URL configured in system_settings${
+            missingChannels.size > 0 ? ` (${Array.from(missingChannels).join(', ')})` : ''
+          }`,
         );
         return;
       }
@@ -891,7 +927,7 @@ export async function notifyTeamsReNegotiation(params: {
 
     for (const item of params.changedItems) {
       const group = getProductGroupForCategory(item.category, params.categoryConfigs);
-      const targetUrl = resolveWebhookForProductGroup(group, effectiveWebhooks);
+      const { url: targetUrl } = resolveWebhookForProductGroup(group, effectiveWebhooks);
       if (!targetUrl) continue;
       const list = channelBuckets.get(targetUrl) ?? [];
       list.push(item);

@@ -2489,21 +2489,41 @@ export async function upsertRfqAndItemsInDb(
   }
 }
 
-export async function fetchWebhookSettingsFromDb(): Promise<TeamsWebhookSettings | null> {
-  if (!isSupabaseConfigured || !supabase) return null;
+export async function fetchWebhookSettingsWithStatusFromDb(): Promise<{
+  ok: boolean;
+  settings: TeamsWebhookSettings | null;
+  error?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true, settings: null };
+  }
   try {
-    const { data, error } = await supabase.from('system_settings').select('key,value');
-    if (error || !data) return null;
+    const { data, error } = await supabase
+      .from('system_settings')
+      .select('key,value')
+      .in('key', WEBHOOK_KEYS);
+    if (error) {
+      console.error('[supabaseData] fetchWebhookSettingsWithStatusFromDb error:', error);
+      return { ok: false, settings: null, error: error.message };
+    }
     const settings: TeamsWebhookSettings = { ...EMPTY_WEBHOOK_SETTINGS };
-    for (const row of data as Array<{ key: string; value: string }>) {
+    for (const row of (data ?? []) as Array<{ key: string; value: string }>) {
       if (WEBHOOK_KEYS.includes(row.key as TeamsWebhookKey)) {
         settings[row.key as TeamsWebhookKey] = (row.value || '').trim();
       }
     }
-    return settings;
-  } catch {
-    return null;
+    return { ok: true, settings };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to load webhook settings from system_settings.';
+    console.error('[supabaseData] fetchWebhookSettingsWithStatusFromDb exception:', err);
+    return { ok: false, settings: null, error: message };
   }
+}
+
+export async function fetchWebhookSettingsFromDb(): Promise<TeamsWebhookSettings | null> {
+  const res = await fetchWebhookSettingsWithStatusFromDb();
+  return res.ok ? res.settings : null;
 }
 
 export async function saveWebhookSettingsInDb(
@@ -2512,20 +2532,68 @@ export async function saveWebhookSettingsInDb(
   if (!supabase) return { ok: true };
   try {
     const now = new Date().toISOString();
-    const rows = WEBHOOK_KEYS.map((key) => ({
+    const rowsWithTimestamp = WEBHOOK_KEYS.map((key) => ({
       key,
-      value: settings[key].trim(),
+      value: (settings[key] || '').trim(),
       updated_at: now,
     }));
-    const { error } = await supabase
+
+    let { error } = await supabase
       .from('system_settings')
-      .upsert(rows, { onConflict: 'key' });
-    if (error) return { ok: false, error: error.message };
+      .upsert(rowsWithTimestamp, { onConflict: 'key' });
+
+    if (error && /updated_at|column/i.test(error.message)) {
+      const rowsWithoutTimestamp = WEBHOOK_KEYS.map((key) => ({
+        key,
+        value: (settings[key] || '').trim(),
+      }));
+      const retry = await supabase
+        .from('system_settings')
+        .upsert(rowsWithoutTimestamp, { onConflict: 'key' });
+      error = retry.error;
+    }
+
+    if (error && /on_conflict|unique|constraint/i.test(error.message)) {
+      for (const key of WEBHOOK_KEYS) {
+        const value = (settings[key] || '').trim();
+        const { data: existingRows } = await supabase
+          .from('system_settings')
+          .select('key')
+          .eq('key', key)
+          .limit(1);
+        if (existingRows && existingRows.length > 0) {
+          const upd = await supabase
+            .from('system_settings')
+            .update({ value })
+            .eq('key', key);
+          if (upd.error) {
+            error = upd.error;
+            break;
+          }
+        } else {
+          const ins = await supabase
+            .from('system_settings')
+            .insert({ key, value });
+          if (ins.error) {
+            error = ins.error;
+            break;
+          }
+        }
+        error = null;
+      }
+    }
+
+    if (error) {
+      console.error('[supabaseData] saveWebhookSettingsInDb error:', error);
+      return { ok: false, error: error.message };
+    }
     return { ok: true };
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to save webhook settings.';
+    console.error('[supabaseData] saveWebhookSettingsInDb exception:', err);
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Failed to save webhook settings.',
+      error: message,
     };
   }
 }
