@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,7 +9,9 @@ import {
   ShieldCheck,
   Truck,
 } from 'lucide-react';
-import { RFQ, RfqItem, UserRole } from '../types/rfq';
+import { fetchActiveBuilderDataFromDb } from '../lib/multiLocationRfq';
+import { fetchRfqDetailFromDb } from '../lib/supabaseData';
+import { RFQ, RfqItem, RfqSkuItem, UserRole } from '../types/rfq';
 import { formatIdr, roundMarginPercent, stepMarginPercent } from '../utils/formatters';
 import {
   calculateRfqPricing,
@@ -68,6 +70,16 @@ export function ShipmentCalculatorView({
   const [courierCatalog, setCourierCatalog] = useState<CourierPreset[]>(COURIER_RATE_PRESETS);
   const [selectedRfqId, setSelectedRfqId] = useState('');
   const [selectedItemId, setSelectedItemId] = useState('');
+  const [loadingRfqSku, setLoadingRfqSku] = useState(false);
+
+  const loadedRfqCacheRef = useRef<
+    Record<string, { skuItems: RfqSkuItem[]; detailRfq?: RFQ | null }>
+  >({});
+  const activeFetchSeqRef = useRef(0);
+  const selectedRfqIdRef = useRef('');
+  const selectedItemIdRef = useRef('');
+  selectedRfqIdRef.current = selectedRfqId;
+  selectedItemIdRef.current = selectedItemId;
 
   const [input, setInput] = useState<ShipmentCalculationInput>(() => ({
     ...DEFAULT_INPUT,
@@ -94,20 +106,117 @@ export function ShipmentCalculatorView({
     [selectableRfqs, selectedRfqId],
   );
 
-  const applyRfqItem = (rfq: RFQ, item: RfqItem) => {
+  const matchSkuForRfqItem = (
+    rfq: RFQ,
+    item: RfqItem,
+    itemIdx: number,
+    skuItems: RfqSkuItem[],
+  ): RfqSkuItem | undefined => {
+    if (!skuItems || skuItems.length === 0) return undefined;
+    const expectedCode = `sku-${rfq.rfqNumber ?? rfq.id}-${itemIdx + 1}`.toLowerCase();
+    const itemSkuCode = (item.blibliSku || '').trim().toLowerCase();
+    const titleNorm = (item.title || '').trim().toLowerCase();
+    const origNorm = (item.originalItemName || '').trim().toLowerCase();
+
+    return (
+      skuItems.find((s) => itemSkuCode && (s.sku_code ?? '').toLowerCase() === itemSkuCode) ??
+      skuItems.find(
+        (s) =>
+          (s.item_name ?? '').trim().toLowerCase() === titleNorm ||
+          (origNorm && (s.item_name ?? '').trim().toLowerCase() === origNorm),
+      ) ??
+      skuItems.find((s) => (s.sku_code ?? '').toLowerCase() === expectedCode) ??
+      skuItems[itemIdx]
+    );
+  };
+
+  const applyRfqItem = (
+    rfq: RFQ,
+    item: RfqItem,
+    itemIdx: number,
+    cachedData?: { skuItems: RfqSkuItem[]; detailRfq?: RFQ | null },
+  ) => {
+    const effectiveRfq = cachedData?.detailRfq ?? rfq;
+    const detailItem =
+      cachedData?.detailRfq?.items?.find((i) => i.id === item.id) ??
+      cachedData?.detailRfq?.items?.[itemIdx] ??
+      item;
+    const matchedSku = cachedData?.skuItems
+      ? matchSkuForRfqItem(effectiveRfq, detailItem, itemIdx, cachedData.skuItems)
+      : undefined;
+
+    const skuUnitCogs = Number(matchedSku?.unit_cogs ?? 0);
+    const resolvedUnitCogs =
+      skuUnitCogs > 0 ? skuUnitCogs : Math.max(0, Number(detailItem.cogsIdr || 0));
+
+    const skuWeight = Number(matchedSku?.actual_weight_kg ?? 0);
+    const resolvedWeight =
+      skuWeight > 0 ? skuWeight : Math.max(0, Number(detailItem.weightKg || 1));
+
+    const skuLength = Number(matchedSku?.length_cm ?? 0);
+    const resolvedLength =
+      skuLength > 0 ? skuLength : Math.max(0, Number(detailItem.lengthCm || 1));
+
+    const skuWidth = Number(matchedSku?.width_cm ?? 0);
+    const resolvedWidth =
+      skuWidth > 0 ? skuWidth : Math.max(0, Number(detailItem.widthCm || 1));
+
+    const skuHeight = Number(matchedSku?.height_cm ?? 0);
+    const resolvedHeight =
+      skuHeight > 0 ? skuHeight : Math.max(0, Number(detailItem.heightCm || 1));
+
     setInput((prev) => ({
       ...prev,
-      qty: Math.max(1, item.quantity || 1),
-      unitCogs: Math.max(0, item.cogsIdr || 0),
-      actualWeightKg: Math.max(0, item.weightKg || 1),
-      lengthCm: Math.max(0, item.lengthCm || 1),
-      widthCm: Math.max(0, item.widthCm || 1),
-      heightCm: Math.max(0, item.heightCm || 1),
+      qty: Math.max(1, detailItem.quantity || Number(matchedSku?.total_qty ?? 1) || 1),
+      unitCogs: Math.max(0, resolvedUnitCogs),
+      actualWeightKg: resolvedWeight,
+      lengthCm: resolvedLength,
+      widthCm: resolvedWidth,
+      heightCm: resolvedHeight,
+      dgLevel: matchedSku ? matchedSku.dg_level : (detailItem.dgLevel ?? prev.dgLevel),
       targetMarginPct: roundMarginPercent(
-        item.markupPercent ?? item.requestedMarginPercent ?? prev.targetMarginPct ?? 8,
+        detailItem.markupPercent ??
+          detailItem.requestedMarginPercent ??
+          matchedSku?.target_margin_pct ??
+          prev.targetMarginPct ??
+          8,
       ),
-      includePpn: rfq.includeTaxPpn ?? prev.includePpn,
+      includePpn: effectiveRfq.includeTaxPpn ?? matchedSku?.include_ppn ?? prev.includePpn,
     }));
+  };
+
+  const hydrateRfqSkuAndApply = (rfq: RFQ, initialItem: RfqItem, initialIdx: number) => {
+    const cached = loadedRfqCacheRef.current[rfq.id];
+    applyRfqItem(rfq, initialItem, initialIdx, cached);
+
+    const seq = ++activeFetchSeqRef.current;
+    setLoadingRfqSku(true);
+    void Promise.all([
+      fetchActiveBuilderDataFromDb(rfq.id),
+      fetchRfqDetailFromDb(rfq.id),
+    ])
+      .then(([builderData, detailRfq]) => {
+        if (seq !== activeFetchSeqRef.current) return;
+        const entry = {
+          skuItems: builderData.skuItems ?? [],
+          detailRfq,
+        };
+        loadedRfqCacheRef.current[rfq.id] = entry;
+
+        if (selectedRfqIdRef.current !== rfq.id) return;
+        const currentItemId = selectedItemIdRef.current || initialItem.id;
+        const currentIdx = Math.max(
+          0,
+          rfq.items.findIndex((i) => i.id === currentItemId),
+        );
+        const currentItem = rfq.items[currentIdx] ?? initialItem;
+        applyRfqItem(rfq, currentItem, currentIdx, entry);
+      })
+      .finally(() => {
+        if (seq === activeFetchSeqRef.current) {
+          setLoadingRfqSku(false);
+        }
+      });
   };
 
   const handleSelectCourierPreset = (
@@ -229,7 +338,10 @@ export function ShipmentCalculatorView({
                   const found = selectableRfqs.find((r) => r.id === nextId);
                   if (found && found.items.length > 0) {
                     setSelectedItemId(found.items[0].id);
-                    applyRfqItem(found, found.items[0]);
+                    hydrateRfqSkuAndApply(found, found.items[0], 0);
+                  } else {
+                    activeFetchSeqRef.current += 1;
+                    setLoadingRfqSku(false);
                   }
                 }}
                 aria-label="Load RFQ into calculator"
@@ -249,8 +361,16 @@ export function ShipmentCalculatorView({
                   onChange={(e) => {
                     const itemId = e.target.value;
                     setSelectedItemId(itemId);
-                    const foundItem = selectedRfq.items.find((i) => i.id === itemId);
-                    if (foundItem) applyRfqItem(selectedRfq, foundItem);
+                    const foundIdx = selectedRfq.items.findIndex((i) => i.id === itemId);
+                    const foundItem = foundIdx >= 0 ? selectedRfq.items[foundIdx] : undefined;
+                    if (foundItem) {
+                      const cached = loadedRfqCacheRef.current[selectedRfq.id];
+                      if (cached) {
+                        applyRfqItem(selectedRfq, foundItem, foundIdx, cached);
+                      } else {
+                        hydrateRfqSkuAndApply(selectedRfq, foundItem, foundIdx);
+                      }
+                    }
                   }}
                   aria-label="Load RFQ line item"
                   className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 max-w-[220px] focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -262,12 +382,19 @@ export function ShipmentCalculatorView({
                   ))}
                 </select>
               )}
+              {loadingRfqSku && (
+                <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                  Loading SKU COGS...
+                </span>
+              )}
             </>
           )}
 
           <button
             type="button"
             onClick={() => {
+              activeFetchSeqRef.current += 1;
+              setLoadingRfqSku(false);
               setSelectedRfqId('');
               setSelectedItemId('');
               setInput({ ...DEFAULT_INPUT, ...initialValues });
@@ -859,21 +986,21 @@ export function ShipmentCalculatorView({
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-slate-600">
-                      <span>Total Base Cost (COGS + Logistics)</span>
-                      <span className="font-semibold text-slate-900 tabular-nums">
-                        {formatIdr(Math.round(result.totalBaseCost))}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-slate-600">
-                      <span>Selling Price (Excl. PPN · {input.targetMarginPct}% GM)</span>
+                      <span>Product Selling Price (Excl. PPN · {input.targetMarginPct}% GM)</span>
                       <span className="font-medium text-slate-900 tabular-nums">
                         {formatIdr(Math.round(result.sellingPriceExclPpn))}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-slate-600">
-                      <span>B2B PPN ({input.includePpn ? '11%' : '0%'})</span>
+                      <span>B2B PPN ({input.includePpn ? '11% of Product' : '0%'})</span>
                       <span className="font-medium text-slate-900 tabular-nums">
                         {formatIdr(Math.round(result.ppnAmount))}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Total Logistics Cost (Incl. 1.1% Freight VAT)</span>
+                      <span className="font-medium text-slate-900 tabular-nums">
+                        {formatIdr(Math.round(result.totalLogisticsCost))}
                       </span>
                     </div>
                     <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-slate-900">

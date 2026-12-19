@@ -256,9 +256,11 @@ export function calculateFinalQuotePrices(params: {
   const safeMarginDivisor = Math.max(0.01, 1 - targetMarginPct / 100);
 
   if (pricingMode === 'BLENDED') {
-    const grandTotalExclPpn = totalBaseCost / safeMarginDivisor;
+    const grandTotalExclPpn = totalCogsAll / safeMarginDivisor;
     const grandPpnAmount = includePpn ? grandTotalExclPpn * 0.11 : 0;
-    const grandTotalInclPpn = Math.ceil(grandTotalExclPpn + grandPpnAmount);
+    const grandTotalInclPpn = Math.ceil(
+      grandTotalExclPpn + grandPpnAmount + totalLogisticsAll,
+    );
     const blendedUnit = totalQty > 0 ? Math.ceil(grandTotalInclPpn / totalQty) : 0;
 
     return {
@@ -271,7 +273,7 @@ export function calculateFinalQuotePrices(params: {
       grandPpnAmount,
       grandTotalInclPpn: splits.reduce((sum, s) => sum + blendedUnit * s.qty, 0),
       blendedSellingPriceUnit: blendedUnit,
-      netProfitRp: grandTotalExclPpn - totalBaseCost,
+      netProfitRp: grandTotalExclPpn - totalCogsAll,
       splitQuotes: splits.map((s) => {
         const share = totalQty > 0 ? s.qty / totalQty : 0;
         const splitExclPpn = grandTotalExclPpn * share;
@@ -289,13 +291,13 @@ export function calculateFinalQuotePrices(params: {
     };
   }
 
-  // ITEMIZED mode: exact freight cost & margin applied per destination split
+  // ITEMIZED mode: exact margin & PPN on product COGS, with freight (incl. 1.1% VAT) added after PPN
   const splitQuotes: SplitQuoteOutput[] = splits.map((s) => {
     const safeQty = Math.max(1, s.qty);
     const splitCogs = s.qty * unitCogs;
-    const splitExclPpn = (splitCogs + s.netLogisticsCost) / safeMarginDivisor;
+    const splitExclPpn = splitCogs / safeMarginDivisor;
     const splitPpn = includePpn ? splitExclPpn * 0.11 : 0;
-    const splitTotal = Math.ceil(splitExclPpn + splitPpn);
+    const splitTotal = Math.ceil(splitExclPpn + splitPpn + s.netLogisticsCost);
     const splitUnit = s.qty > 0 ? Math.ceil(splitTotal / safeQty) : 0;
     return {
       splitId: s.splitId,
@@ -322,7 +324,7 @@ export function calculateFinalQuotePrices(params: {
     grandPpnAmount,
     grandTotalInclPpn,
     blendedSellingPriceUnit: totalQty > 0 ? Math.ceil(grandTotalInclPpn / totalQty) : 0,
-    netProfitRp: grandTotalExclPpn - totalBaseCost,
+    netProfitRp: grandTotalExclPpn - totalCogsAll,
     splitQuotes,
   };
 }
@@ -377,16 +379,16 @@ export function calculateRfqPricing(input: ShipmentCalculationInput): ShipmentCa
     };
   }
 
-  // B2B Gross Margin & 11% PPN Calculation
+  // B2B Gross Margin & 11% PPN Calculation (PPN applies strictly to Product Selling Price; Logistics already includes 1.1% Freight VAT)
   const totalCogs = input.qty * input.unitCogs;
   const totalLogisticsCost = logistics.netLogisticsCost;
   const totalBaseCost = totalCogs + totalLogisticsCost;
-  const sellingPriceExclPpn = totalBaseCost / (1 - targetMarginPct / 100);
+  const sellingPriceExclPpn = totalCogs / (1 - targetMarginPct / 100);
   const ppnAmount = includePpn ? sellingPriceExclPpn * 0.11 : 0;
-  const finalSellingPriceTotal = Math.ceil(sellingPriceExclPpn + ppnAmount);
+  const finalSellingPriceTotal = Math.ceil(sellingPriceExclPpn + ppnAmount + totalLogisticsCost);
   const safeQty = input.qty > 0 ? input.qty : 1;
   const finalSellingPriceUnit = Math.ceil(finalSellingPriceTotal / safeQty);
-  const netProfitRp = sellingPriceExclPpn - totalBaseCost;
+  const netProfitRp = sellingPriceExclPpn - totalCogs;
 
   return {
     eligible: true,
