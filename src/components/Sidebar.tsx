@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  BookOpen,
   Calculator,
   ClipboardList,
   FilePlus2,
@@ -192,6 +193,13 @@ export function Sidebar({
           active: superAdminTab === 'branding',
           icon: ImageIcon,
           onClick: () => onSelectSuperAdminTab('branding'),
+        },
+        {
+          id: 'guide',
+          label: 'System Flow & Guide',
+          active: superAdminTab === 'guide',
+          icon: BookOpen,
+          onClick: () => onSelectSuperAdminTab('guide'),
         },
       ]
     : isSales

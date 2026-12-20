@@ -23,6 +23,10 @@
 }
 
 @media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   body {
     background: #ffffff !important;
   }
@@ -37,5 +41,13 @@
     padding: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
+  }
+  .guide-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .guide-print-root svg {
+    max-width: 100% !important;
+    height: auto !important;
   }
 }

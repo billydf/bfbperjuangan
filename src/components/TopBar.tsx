@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, CheckCheck, Menu, Phone, UserCheck, X } from 'lucide-react';
+import { Bell, CheckCheck, HelpCircle, Menu, Phone, UserCheck, X } from 'lucide-react';
 import { AppNotification, AppUser } from '../types/rfq';
 import { formatCompactTimestamp } from '../utils/formatters';
 
@@ -11,6 +11,8 @@ interface TopBarProps {
   onClickNotification: (notification: AppNotification) => void;
   onOpenMobileSidebar: () => void;
   onUpdateMyPhone?: (phone: string) => void;
+  isGuideOpen?: boolean;
+  onToggleSystemGuide?: () => void;
 }
 
 export function TopBar({
@@ -21,6 +23,8 @@ export function TopBar({
   onClickNotification,
   onOpenMobileSidebar,
   onUpdateMyPhone,
+  isGuideOpen = false,
+  onToggleSystemGuide,
 }: TopBarProps) {
   const [openNotif, setOpenNotif] = useState(false);
   const [openProfile, setOpenProfile] = useState(false);
@@ -199,6 +203,24 @@ export function TopBar({
               </div>
             )}
           </div>
+
+          {onToggleSystemGuide && (
+            <button
+              type="button"
+              onClick={onToggleSystemGuide}
+              aria-label="Help / System Guide"
+              aria-pressed={isGuideOpen}
+              title="System Flow & User Guide"
+              className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isGuideOpen
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+              }`}
+            >
+              <HelpCircle className={`w-4 h-4 ${isGuideOpen ? 'text-white' : 'text-blue-600'}`} />
+              <span className="hidden sm:inline">System Guide</span>
+            </button>
+          )}
         </div>
       </header>
 

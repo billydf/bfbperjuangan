@@ -69,9 +69,10 @@ import {
 import { useClientPagination, usePaginatedRfqs } from '../hooks/usePaginatedRfqs';
 import { SlaAcceptanceWidget } from './SlaAcceptanceWidget';
 import { StatusBadge } from './StatusBadge';
+import { SystemFlowGuide } from './SystemFlowGuide';
 import { TablePagination } from './TablePagination';
 
-export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams' | 'branding';
+export type SuperAdminTab = 'overview' | 'users' | 'categories' | 'teams' | 'branding' | 'guide';
 
 interface SuperAdminConsoleProps {
   activeTab: SuperAdminTab;
@@ -997,6 +998,11 @@ export function SuperAdminConsole({
   );
 
   const categoriesPagination = useClientPagination(categoryConfigs, [activeTab], 20);
+
+  // ================= TAB: SYSTEM FLOW & GUIDE =================
+  if (activeTab === 'guide') {
+    return <SystemFlowGuide currentUser={currentUser} />;
+  }
 
   // ================= TAB 1: GLOBAL DASHBOARD =================
   if (activeTab === 'overview' || readOnly) {

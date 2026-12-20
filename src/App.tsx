@@ -15,6 +15,7 @@ import { SalesRfqModal } from './components/SalesRfqModal';
 import { ExecutiveTab, ProductTab, SalesTab, Sidebar } from './components/Sidebar';
 import { SummaryMetric, SummaryWidgets } from './components/SummaryWidgets';
 import { SuperAdminConsole, SuperAdminTab } from './components/SuperAdminConsole';
+import { SystemFlowGuide } from './components/SystemFlowGuide';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
 import {
@@ -173,6 +174,7 @@ export default function App() {
     }
   });
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [showSystemGuide, setShowSystemGuide] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [rfqDataVersion, setRfqDataVersion] = useState(0);
   const [sessionErrorMsg, setSessionErrorMsg] = useState('');
@@ -606,6 +608,7 @@ export default function App() {
     setSelectedSalesAdminRequestId(null);
     setSelectedBuilderRfqId(null);
     setIsExportModalOpen(false);
+    setShowSystemGuide(false);
     setSalesStatusFilter('All');
     setProductStatusFilter('All');
     if (user.role === 'SALES') {
@@ -642,6 +645,7 @@ export default function App() {
     setSelectedSalesAdminRequestId(null);
     setSelectedBuilderRfqId(null);
     setIsExportModalOpen(false);
+    setShowSystemGuide(false);
   };
 
   const handleResetDemoData = () => {
@@ -2551,6 +2555,7 @@ export default function App() {
   };
 
   const handleClickNotification = (notif: AppNotification) => {
+    setShowSystemGuide(false);
     setNotifications((prev) =>
       prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n)),
     );
@@ -2838,7 +2843,11 @@ export default function App() {
     ]
   : [];
 
-  const breadcrumb = isSales
+  const isGuideActive = showSystemGuide || (isSuperAdmin && superAdminTab === 'guide');
+
+  const breadcrumb = isGuideActive
+    ? 'System Flow & User Guide'
+    : isSales
     ? salesTab === 'create'
       ? 'Create RFQ'
       : salesTab === 'ongoing'
@@ -2867,6 +2876,8 @@ export default function App() {
       ? 'Manage Product Categories'
       : superAdminTab === 'teams'
       ? 'Microsoft Teams Integration'
+      : superAdminTab === 'guide'
+      ? 'System Flow & User Guide'
       : 'Quotation PDF Branding'
     : isB2BHead
     ? executiveTab === 'overview'
@@ -2886,11 +2897,26 @@ export default function App() {
         productTab={productTab}
         executiveTab={executiveTab}
         superAdminTab={superAdminTab}
-        onSelectSalesTab={setSalesTab}
-        onSelectSalesAdminTab={setSalesAdminTab}
-        onSelectProductTab={setProductTab}
-        onSelectExecutiveTab={setExecutiveTab}
-        onSelectSuperAdminTab={setSuperAdminTab}
+        onSelectSalesTab={(tab) => {
+          setShowSystemGuide(false);
+          setSalesTab(tab);
+        }}
+        onSelectSalesAdminTab={(tab) => {
+          setShowSystemGuide(false);
+          setSalesAdminTab(tab);
+        }}
+        onSelectProductTab={(tab) => {
+          setShowSystemGuide(false);
+          setProductTab(tab);
+        }}
+        onSelectExecutiveTab={(tab) => {
+          setShowSystemGuide(false);
+          setExecutiveTab(tab);
+        }}
+        onSelectSuperAdminTab={(tab) => {
+          setShowSystemGuide(false);
+          setSuperAdminTab(tab);
+        }}
         onSwitchUser={handleLogin}
         onRefreshProfiles={refreshProfilesFromSupabase}
         onLogout={handleLogout}
@@ -2912,18 +2938,31 @@ export default function App() {
               handleSaveUser({ ...currentUser, phone }, false);
             }
           }}
+          isGuideOpen={isGuideActive}
+          onToggleSystemGuide={() => {
+            if (isSuperAdmin) {
+              if (superAdminTab === 'guide' || showSystemGuide) {
+                setShowSystemGuide(false);
+                setSuperAdminTab('overview');
+              } else {
+                setSuperAdminTab('guide');
+              }
+            } else {
+              setShowSystemGuide((prev) => !prev);
+            }
+          }}
         />
 
         <main
           className={`flex-1 max-w-[1520px] w-full mx-auto ${
-            isSales && salesTab === 'create'
+            isSales && salesTab === 'create' && !isGuideActive
               ? 'px-4 sm:px-6 py-3 sm:py-4 space-y-4'
               : 'p-4 sm:p-6 space-y-6'
           }`}
         >
-          {/* Welcome Header (Create RFQ renders its own combined compact top bar with RFQ number badge) */}
-          {!(isSales && salesTab === 'create') && (
-            <div className="flex flex-wrap items-end justify-between gap-4">
+          {/* Welcome Header (Create RFQ & System Guide render their own compact header) */}
+          {!isGuideActive && !(isSales && salesTab === 'create') && (
+            <div className="flex flex-wrap items-end justify-between gap-4 no-print">
               <div className="min-w-0">
                 <h1 className="text-xl font-bold text-slate-900 tracking-tight">
                   {breadcrumb}
@@ -2943,30 +2982,37 @@ export default function App() {
             </div>
           )}
 
-          {/* Clickable Summary Widgets (Sales On-Going/Reports, Sales Admin & Product PIC) */}
-          {((isSales && salesTab !== 'create') ||
-            (isSalesAdmin && salesAdminTab !== 'calculator' && salesAdminTab !== 'multiloc') ||
-            (isProductPic && productTab !== 'multiloc')) && (
-            <SummaryWidgets
-              metrics={summaryMetrics}
-              activeFilter={isSales ? salesStatusFilter : isProductPic ? productStatusFilter : undefined}
-              onSelectMetric={
-                isSalesAdmin
-                  ? undefined
-                  : (filterKey) => {
-                      if (isSales) {
-                        setSalesStatusFilter((prev) =>
-                          prev === filterKey && filterKey !== 'All' ? 'All' : filterKey,
-                        );
-                        setSalesTab('ongoing');
-                      } else {
-                        setProductStatusFilter((prev) => (prev === filterKey ? 'All' : filterKey));
-                        setProductTab('queue');
-                      }
-                    }
-              }
+          {showSystemGuide && !(isSuperAdmin && superAdminTab === 'guide') ? (
+            <SystemFlowGuide
+              currentUser={currentUser}
+              onBackToWorkspace={() => setShowSystemGuide(false)}
             />
-          )}
+          ) : (
+            <>
+              {/* Clickable Summary Widgets (Sales On-Going/Reports, Sales Admin & Product PIC) */}
+              {((isSales && salesTab !== 'create') ||
+                (isSalesAdmin && salesAdminTab !== 'calculator' && salesAdminTab !== 'multiloc') ||
+                (isProductPic && productTab !== 'multiloc')) && (
+                <SummaryWidgets
+                  metrics={summaryMetrics}
+                  activeFilter={isSales ? salesStatusFilter : isProductPic ? productStatusFilter : undefined}
+                  onSelectMetric={
+                    isSalesAdmin
+                      ? undefined
+                      : (filterKey) => {
+                          if (isSales) {
+                            setSalesStatusFilter((prev) =>
+                              prev === filterKey && filterKey !== 'All' ? 'All' : filterKey,
+                            );
+                            setSalesTab('ongoing');
+                          } else {
+                            setProductStatusFilter((prev) => (prev === filterKey ? 'All' : filterKey));
+                            setProductTab('queue');
+                          }
+                        }
+                  }
+                />
+              )}
 
           {/* Active Workspace Tab */}
           {isSales && (
@@ -3161,6 +3207,8 @@ export default function App() {
               onToggleCategoryActive={handleToggleCategoryActive}
               onOpenExport={() => setIsExportModalOpen(true)}
             />
+          )}
+            </>
           )}
         </main>
       </div>
